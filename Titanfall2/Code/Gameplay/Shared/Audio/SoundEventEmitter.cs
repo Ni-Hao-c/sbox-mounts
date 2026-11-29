@@ -11,7 +11,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		internal SoundHandle Handle;
 		internal TimeSince Age = 0;
 		internal float Delay, VolumeRandom, PitchRandom, InitialSeek, MixGain;
-		internal bool FirstPerson, Sustain, Started;
+		internal bool FirstPerson, Sustain, Loop, Started;
 		internal int Remaining;
 	}
 	readonly List<Voice> _voices = [];
@@ -21,6 +21,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 	bool _transient;
 	internal bool HasSustain => _voices.Any( voice => voice.Sustain );
 	internal int VoiceCount => _voices.Count;
+	internal int LoopVoiceCount => _voices.Count( voice => voice.Loop );
 	internal Vector3 SourcePosition => GameObject.WorldTransform.PointToWorld( _localPosition );
 
 	internal void SetSource( Vector3 position, float ammoPercent = 100 )
@@ -30,7 +31,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 	MilesSoundContext Context( bool firstPerson ) => new( firstPerson || !Scene.Camera.IsValid()
 		? 0 : Scene.Camera.WorldPosition.Distance( SourcePosition ), _ammoPercent );
 
-	internal bool Play( string mountIdent, string name, bool firstPerson, Vector3 position, bool sustain = false, float ammoPercent = 100, float seekSeconds = 0, float mixGain = 0.65f )
+	internal bool Play( string mountIdent, string name, bool firstPerson, Vector3 position, bool sustain = false, float ammoPercent = 100, float seekSeconds = 0, float mixGain = 0.65f, Func<string, bool> loopSource = null, Func<string, bool> skipSource = null )
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer || string.IsNullOrWhiteSpace( name )
 			|| Sandbox.Mounting.Directory.Get( mountIdent ?? "titanfall2" ) is not Titanfall2Mount mount ) return false;
@@ -51,8 +52,9 @@ public sealed class Titanfall2SoundEventEmitter : Component
 			// does not mute the low-ammo or other intentionally uncullable layer.
 			if ( _voices.Count >= 192 ) continue;
 			var source = _selection.Select( layer.Choice );
-			if ( string.IsNullOrEmpty( source ) ) continue;
+			if ( string.IsNullOrEmpty( source ) || skipSource?.Invoke( source ) == true ) continue;
 			var voice = new Voice { Layer = layer, Source = source, EventName = definition.Name, Mount = mount, FirstPerson = firstPerson, Sustain = sustain,
+				Loop = sustain && (loopSource is null || loopSource( source )),
 				Delay = Math.Clamp( (layer.Delay.Evaluate( context ) + RandomSigned( layer.DelayRandom )) / 1000f, 0, 10 ),
 				VolumeRandom = RandomSigned( layer.VolumeRandom ), PitchRandom = RandomSigned( layer.PitchRandom ),
 				Remaining = Math.Clamp( layer.Repeats, 1, 8 ), InitialSeek = float.IsFinite( seekSeconds ) ? MathF.Max( 0, seekSeconds ) : 0,
@@ -76,7 +78,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		var pitch = MathF.Pow( 2, Math.Clamp( layer.Pitch.Evaluate( context ) + voice.PitchRandom, -40, 40 ) / 12f );
 		if ( !voice.Started )
 		{
-			if ( !voice.Mount.TryGetExactSound( voice.Source, voice.Sustain, out var file ) ) return false;
+			if ( !voice.Mount.TryGetExactSound( voice.Source, voice.Loop, out var file ) ) return false;
 			voice.Handle = Sound.PlayFile( file, volume, pitch, 0, 0 );
 			voice.Started = true;
 			if ( !voice.Handle.IsValid() ) return false;
@@ -93,7 +95,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		}
 		if ( !voice.Handle.IsValid() || voice.Handle.Finished )
 		{
-			if ( !voice.Sustain && --voice.Remaining > 0 ) { voice.Started = false; return UpdateVoice( voice ); }
+			if ( !voice.Loop && --voice.Remaining > 0 ) { voice.Started = false; return UpdateVoice( voice ); }
 			return false;
 		}
 		// ListenLocal uses an origin-space listener. A world-space muzzle here
@@ -121,6 +123,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		_voices.Clear();
 	}
 	protected override void OnDisabled() => StopAll();
+	protected override void OnDestroy() => StopAll();
 
 	internal static bool OneShot( Scene scene, string mount, string name, Vector3 position, bool firstPerson = false, float mixGain = 0.65f )
 	{

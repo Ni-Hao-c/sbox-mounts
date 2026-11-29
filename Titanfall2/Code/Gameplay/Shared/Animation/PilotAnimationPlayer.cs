@@ -39,6 +39,7 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 	readonly float[] _shotDurations = new float[2];
 	readonly float[] _actionDurations = new float[2];
 	readonly bool[] _actionLoops = new bool[2];
+	readonly float?[] _manualActionCycles = new float?[2];
 	readonly double _idleStart = Time.NowDouble;
 	int _actionSlot = 1, _shotSlot = 1;
 	string _actionKey = "base";
@@ -54,6 +55,7 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 	public bool IsReady => _graph.IsValid() && _renderer.IsValid() && _renderer.Animation.IsValid;
 	public float FireCycle => Cycle( Time.NowDouble, _shotStarts[_shotSlot], _shotDurations[_shotSlot], false );
 	public float ActionCycle => _actionKey == "base" ? Cycle( Time.NowDouble, _idleStart, _idle.Duration, true )
+		: _manualActionCycles[_actionSlot] is { } manual ? manual
 		: Cycle( Time.NowDouble, _actionStarts[_actionSlot], _actionDurations[_actionSlot], _actionLoops[_actionSlot] );
 	public float Duration( string role ) => role is Titanfall2PilotViewModel.Fire or Titanfall2PilotViewModel.SlideFire or Titanfall2PilotViewModel.WallFire ? (_shotDurations[_shotSlot] > 0
 		? _shotDurations[_shotSlot] : float.Lerp( _fire.Duration, _fireAds.Duration, Zoom ))
@@ -294,6 +296,7 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 			_actionSlot = 1 - _actionSlot;
 			_actionRoles[_actionSlot] = role;
 			_actionKey = ActionKeys[_actionSlot + 1];
+			_manualActionCycles[_actionSlot] = null;
 			_actionDurations[_actionSlot] = seconds is > 0.05f && float.IsFinite( seconds.Value ) ? seconds.Value : clip.Duration;
 			_actionStarts[_actionSlot] = Time.NowDouble - Math.Clamp( elapsed, 0, MathF.Max( 0, _actionDurations[_actionSlot] ) );
 			_actionLoops[_actionSlot] = role is Titanfall2PilotViewModel.Sprint or Titanfall2PilotViewModel.OneHandedIdle or Titanfall2PilotViewModel.Charge or Titanfall2PilotViewModel.TossHold;
@@ -305,6 +308,23 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 			_firing = false;
 		}
 		ApplyParameters();
+	}
+
+	/// <summary>Seeks a host-clocked action clip (such as Titan primary reload) to an exact normalized phase.</summary>
+	public bool SeekAction( string role, float cycle )
+	{
+		if ( string.IsNullOrEmpty( role ) || !_actions.ContainsKey( role ) ) return false;
+		if ( _actionKey == "base" || !string.Equals( _actionRoles[_actionSlot], role, StringComparison.OrdinalIgnoreCase ) )
+		{
+			_actionSlot = 1 - _actionSlot;
+			_actionRoles[_actionSlot] = role;
+			_actionKey = ActionKeys[_actionSlot + 1];
+			_actionLoops[_actionSlot] = false;
+		}
+		_firing = false;
+		_manualActionCycles[_actionSlot] = float.IsFinite( cycle ) ? Math.Clamp( cycle, 0f, 1f ) : 0f;
+		ApplyParameters();
+		return true;
 	}
 	public void ApplyParameters()
 	{
@@ -344,7 +364,7 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 			if ( _wallFire is not null ) parameters.TrySet( WallShotKeys[i], _wallShots[i] ? 1f : 0f );
 			parameters.TrySet( ActionRoleKeys[i], _actionRoles[i] );
 			parameters.TrySet( ShotTimeKeys[i], Cycle( now, _shotStarts[i], _shotDurations[i], false ) );
-			parameters.TrySet( ActionTimeKeys[i], Cycle( now, _actionStarts[i], _actionDurations[i], _actionLoops[i] ) );
+			parameters.TrySet( ActionTimeKeys[i], _manualActionCycles[i] ?? Cycle( now, _actionStarts[i], _actionDurations[i], _actionLoops[i] ) );
 		}
 	}
 	internal void SetWallPose( bool active )

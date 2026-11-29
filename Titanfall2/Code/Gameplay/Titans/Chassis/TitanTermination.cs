@@ -110,7 +110,6 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 	Vector3 _attackerStartPos;
 	bool _killTriggered;
 	bool _finished;
-	bool _animsStarted;
 
 	public float Progress => Duration > 0.01f ? Math.Clamp( Elapsed / Duration, 0f, 1f ) : 1f;
 
@@ -184,13 +183,6 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 	protected override void OnUpdate()
 	{
 		if ( _finished ) return;
-
-		if ( !_animsStarted && Attacker.IsValid() && Victim.IsValid() )
-		{
-			_animsStarted = true;
-			Attacker.StartTerminationAnimation( ModelLoader.ExecAttackerRole );
-			Victim.StartTerminationAnimation( Titanfall2TitanTerminationRules.VictimRoleFor( AttackerChassis ) );
-		}
 
 		if ( !Networking.IsHost ) return;
 

@@ -152,10 +152,12 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	internal bool UsesEngineSchedules => NavigationMode == Navigation.Ground && Role == FrontierRole.None;
 
+	bool CanFollowOnFoot => !Dead && !IsTitan && Friendly && NavigationMode == Navigation.Ground && MoveSpeed > 0;
+
 	Component.IPressable.Tooltip? Component.IPressable.GetTooltip( Component.IPressable.Event e )
 	{
 		if ( IsTitan ) return Seat.IsValid() ? ((Component.IPressable)Seat).GetTooltip( e ) : null;
-		if ( Dead || !Friendly ) return null;
+		if ( !CanFollowOnFoot ) return null;
 		return Leader.IsValid()
 			? new Component.IPressable.Tooltip( "Stop Following", "person_off", null )
 			: new Component.IPressable.Tooltip( "Follow", "follow_the_signs", null );
@@ -164,12 +166,12 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	// PlayerController may resolve a different IPressable on the same root between
 	// hover and press. Both Titan components must dispatch to the same cockpit.
 	bool Component.IPressable.CanPress( Component.IPressable.Event e ) => IsTitan
-		? Seat.IsValid() && ((Component.IPressable)Seat).CanPress( e ) : !Dead && Friendly;
+		? Seat.IsValid() && ((Component.IPressable)Seat).CanPress( e ) : CanFollowOnFoot;
 
 	bool Component.IPressable.Press( Component.IPressable.Event e )
 	{
 		if ( IsTitan ) return Seat.IsValid() && ((Component.IPressable)Seat).Press( e );
-		if ( Dead || !Friendly || !e.Source.IsValid() ) return false;
+		if ( !CanFollowOnFoot || !e.Source.IsValid() ) return false;
 		if ( Networking.IsHost ) ApplyToggleFollow( e.Source.GameObject, caller: null );
 		else RequestToggleFollow( e.Source.GameObject );
 		return true;
@@ -180,7 +182,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	void ApplyToggleFollow( GameObject presserObject, Connection caller )
 	{
-		if ( Dead || IsTitan || !Friendly || !presserObject.IsValid() ) return;
+		if ( !CanFollowOnFoot || !presserObject.IsValid() ) return;
 		var player = presserObject.GetComponentInParent<PlayerController>() ?? presserObject.GetComponent<PlayerController>();
 		if ( !player.IsValid() ) return;
 		if ( caller is not null && player.Network.Owner != caller ) return;
@@ -227,7 +229,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		{
 			GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
 			if ( _gun.IsValid() ) _gun.Enabled = false;
-			PlaySequence( ModelLoader.DeathRole, looping: false );
+			_animation.PlayDeath( this );
 			if ( Networking.IsHost && !IsProxy && _remove <= 0 ) GameObject.Destroy();
 			return;
 		}
@@ -302,24 +304,23 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( IsRushingHarvester )
 		{
 			// Nuke Titans march relentlessly toward the Harvester while laying down suppressive fire ahead.
-			var forwardThreat = FindTarget();
+			var forwardThreat = FindTarget( requireAttackable: true );
 			if ( forwardThreat.IsValid() && _nextShot <= 0 && HasLineOfSight( forwardThreat ) )
 			{
 				var toThreat = AimAt( forwardThreat ) - Eye;
 				if ( toThreat.LengthSquared <= AttackRange * AttackRange && Vector3.Dot( WorldRotation.Forward, toThreat.WithZ( 0 ).Normal ) > 0.45f )
-					Fire( new Ray( Eye, toThreat.Normal ), GameObject, piloted: false );
+					TryFireAtAiTarget( forwardThreat, AimAt( forwardThreat ) );
 			}
 			return;
 		}
-		if ( MeleeDamage > 0 && delta.LengthSquared <= MeleeRange * MeleeRange && HasLineOfSight( _target ) )
-		{
-			TryStartMelee( new Ray( Eye, (AimAt( _target ) - Eye).Normal ), GameObject );
-			return;
-		}
-		if ( _nextShot <= 0 && delta.LengthSquared <= AttackRange * AttackRange && HasLineOfSight( _target ) ) Fire( new Ray( Eye, (AimAt( _target ) - Eye).Normal ), GameObject, piloted: false );
+		if ( MeleeOwnsAction || !HasLineOfSight( _target ) ) return;
+		var aimPoint = AimAt( _target );
+		if ( MeleeDamage > 0 && delta.LengthSquared <= MeleeRange * MeleeRange
+			&& TryStartMelee( new Ray( Eye, (aimPoint - Eye).Normal ), GameObject ) ) return;
+		if ( !MeleeOnly && _nextShot <= 0 && delta.LengthSquared <= AttackRange * AttackRange ) TryFireAtAiTarget( _target, aimPoint );
 	}
 
-	GameObject FindTarget()
+	GameObject FindTarget( bool requireAttackable = false )
 	{
 		GameObject bestTarget = null;
 		var bestScore = float.MaxValue;
@@ -341,6 +342,9 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 			if ( (candidate.WorldPosition - WorldPosition).LengthSquared >= maxDistSq ) return;
 			var score = EvaluateTargetScore( candidate );
 			if ( score >= bestScore ) return;
+			if ( (requireAttackable || NavigationMode == Navigation.Stationary)
+				&& ((candidate.WorldPosition - WorldPosition).LengthSquared > AttackRange * AttackRange
+					|| !HasLineOfSight( candidate ) || !HasClearAiShot( candidate, AimAt( candidate ) )) ) return;
 			bestScore = score;
 			bestTarget = candidate;
 		}
@@ -371,7 +375,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	void UpdateMovement()
 	{
-		if ( NavigationMode != Navigation.Ground || !Agent.IsValid() || !Scene.NavMesh.IsEnabled ) return;
+		if ( NavigationMode != Navigation.Ground || MeleeOwnsAction || AiOwnsMovement || !Agent.IsValid() || !Scene.NavMesh.IsEnabled ) return;
 		if ( CanTarget( _target ) )
 		{
 			var distSq = (_target.WorldPosition - WorldPosition).LengthSquared;
@@ -419,7 +423,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	bool UpdateFollowLeader()
 	{
-		if ( !Friendly || !Leader.IsValid() || NavigationMode != Navigation.Ground || !Agent.IsValid() || !Scene.NavMesh.IsEnabled )
+		if ( !Friendly || !Leader.IsValid() || NavigationMode != Navigation.Ground || MoveSpeed <= 0 || !Agent.IsValid() || !Scene.NavMesh.IsEnabled )
 			return false;
 		var followers = Scene.GetAllComponents<Titanfall2Npc>()
 			.Where( ally => ally.Active && !ally.Dead && ally.Friendly && ally.Leader == Leader )
@@ -449,7 +453,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	{
 		var position = WorldPosition;
 		var goal = position.WithZ( _hoverHeight );
-		if ( CanTarget( _target ) )
+		if ( !MeleeOwnsAction && CanTarget( _target ) )
 		{
 			var target = AimAt( _target );
 			var offset = (target - position).WithZ( 0 );
@@ -469,6 +473,20 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	internal Vector3 PrimaryMuzzlePosition => _gun.IsValid() ? _gun.GetComponent<BaseWeaponModel>()?.GetMuzzleTransform().Position ?? Eye : Eye;
 
+	internal bool HasClearAiShot( GameObject target, Vector3 point )
+	{
+		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( PrimaryMuzzlePosition, point ).UseHitboxes()
+			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
+		if ( hit.StartedSolid ) return false;
+		if ( !hit.Hit ) return true;
+		if ( hit.GameObject?.GetComponentInParent<BaseNpc>() is { } other ) return IsHostileToFaction( other.Faction );
+		if ( hit.GameObject?.GetComponentInParent<PlayerController>() is not null ) return AttackPlayers && !Friendly;
+		return hit.GameObject?.GetComponentInParent<Titanfall2Harvester>() is { } objective && objective.GameObject == target;
+	}
+
+	internal bool TryFireAtAiTarget( GameObject target, Vector3 point ) => CanTarget( target ) && HasClearAiShot( target, point )
+		&& Fire( new Ray( PrimaryMuzzlePosition, (point - PrimaryMuzzlePosition).Normal ), GameObject, piloted: false );
+
 	internal bool Fire( Ray aim, GameObject attacker, bool piloted )
 	{
 		if ( !Networking.IsHost || IsProxy || !TitanCanAct || !CanFight || IsInTermination || IsTraversing ) return false;
@@ -478,7 +496,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( core is { BlocksPrimary: true } ) return piloted && core.TryPrimaryAttack( aim, attacker );
 		var kit = GetComponent<Titanfall2TitanKit>();
 		if ( kit is { BlocksTitanPrimary: true } ) return false;
-		if ( Reloading || MeleePending || _nextShot > 0 || Rounds <= 0 && core is not { UnlimitedAmmo: true } ) return false;
+		if ( Reloading || MeleeOwnsAction || ThrowingGrenade || _nextShot > 0 || Rounds <= 0 && core is not { UnlimitedAmmo: true } ) return false;
 		if ( !MeleeOnly && Rounds < Firing.Minimum && core is not { UnlimitedAmmo: true } ) { StartReload(); return false; }
 		var damageMultiplier = core?.PrimaryDamageMultiplier ?? 1;
 		aim = core?.AssistAim( aim ) ?? aim;
@@ -570,18 +588,36 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	internal void StartReload()
 	{
-		if ( IsInTermination || IsTraversing || GetComponent<Titanfall2TitanKit>() is { AiBlocksPrimary: true } ) return;
+		if ( !Networking.IsHost || IsProxy || IsInTermination || IsTraversing
+			|| GetComponent<Titanfall2TitanKit>() is { AiBlocksPrimary: true } or { BlocksTitanPrimary: true } ) return;
 		var core = GetComponent<Titanfall2TitanCore>();
-		if ( !TitanCanAct || Reloading || core is { UnlimitedAmmo: true } || Rounds >= (core?.MagazineCapacity ?? MagazineSize) ) return;
+		if ( !TitanCanAct || Reloading || MeleeOwnsAction || ThrowingGrenade
+			|| core is { UnlimitedAmmo: true } or { BlocksPrimary: true }
+			|| Rounds >= (core?.MagazineCapacity ?? MagazineSize) ) return;
+		var multiplier = core?.ReloadMultiplier ?? 1f;
+		_nextShot = IsTitan ? BeginTitanReload( multiplier ) : MathF.Max( 0.1f, ReloadSeconds * multiplier );
 		Reloading = true;
 		GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
 		_burst = 0;
-		_nextShot = MathF.Max( 0.1f, ReloadSeconds * (core?.ReloadMultiplier ?? 1) );
+	}
+
+	internal void CancelTitanReload()
+	{
+		if ( !Networking.IsHost || IsProxy || !IsTitan || !Reloading ) return;
+		Reloading = false;
+		_nextShot = 0;
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void PlayBulletTrace( Vector3 origin, BaseCombatWeapon.ShotEffect shot )
 	{
+		if ( Seat.IsValid() && Seat.LocalPilot is { ThirdPerson: false }
+			&& Seat.CockpitView is { IsValid: true } cockpitView
+			&& cockpitView.QueueFirstPersonTracer( shot.HitPosition ) )
+		{
+			Titanfall2CombatEffects.Impact( Scene, shot, MountIdent, WeaponPresentation.ImpactTable );
+			return;
+		}
 		if ( _gun.IsValid() && _gun.GetComponent<BaseWeaponModel>()?.MuzzleGameObject is { } muzzle )
 			Titanfall2RetailWeaponEffects.Spawn( muzzle, MountIdent, WeaponPresentation.TracerWorld, false, 0.5f, shot.HitPosition );
 		Titanfall2CombatEffects.Impact( Scene, shot, MountIdent, WeaponPresentation.ImpactTable );
@@ -721,6 +757,9 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		Movement?.Stop();
 		Ability = FrontierAbility.None;
 		SayVoice( VoiceCue.Death, bypassCooldown: true );
+		// Death must invalidate paired renderer ownership before seat teardown can
+		// restore its saved actor graph. Infantry ragdolls still use the last live pose.
+		if ( IsTitan ) _animation.PlayDeath( this );
 		if ( Seat.IsValid() ) Seat.ReleaseSeat();
 		Agent?.Stop();
 		if ( GetComponent<BoxCollider>() is { } collider ) collider.Enabled = false;

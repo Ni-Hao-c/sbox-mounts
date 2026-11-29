@@ -16,20 +16,29 @@ public partial class Titanfall2Mount
 		if ( name.StartsWith( "P_impact_exp_smll_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_exp_sm.pcf";
 		if ( name.StartsWith( "P_impact_exp_med_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_exp_med.pcf";
 		if ( name.StartsWith( "P_impact_exp_lrg_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_exp_lg.pcf";
-		if ( name.StartsWith( "P_wpn_lasercannon", StringComparison.OrdinalIgnoreCase ) ) return "particles/xo_core_lasercannon.pcf";
+		if ( name.StartsWith( "P_wpn_lasercannon", StringComparison.OrdinalIgnoreCase )
+			|| name.Equals( "P_lasercannon_core", StringComparison.OrdinalIgnoreCase ) ) return "particles/xo_core_lasercannon.pcf";
 		if ( name.StartsWith( "P_impact_lasercannon_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_lasercannon.pcf";
 		if ( name.StartsWith( "P_wpn_hand_laser_beam", StringComparison.OrdinalIgnoreCase ) || name == "P_handlaser_charge" ) return "particles/wpn_xo_handlaser.pcf";
 		if ( name.StartsWith( "P_wpn_monarch_", StringComparison.OrdinalIgnoreCase ) ) return "particles/monarch_beam.pcf";
 		if ( name.StartsWith( "P_xo_sword_core_hld", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_xo_sword.pcf";
 		if ( name.StartsWith( "P_xo_sword_melee_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_melee_titan.pcf";
-		if ( name.StartsWith( "P_wpn_meteor_wave", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_xo_meteor_wall.pcf";
+		if ( name.StartsWith( "P_wpn_meteor_wave", StringComparison.OrdinalIgnoreCase ) || name == "P_wpn_meteor_wall" ) return "particles/wpn_xo_meteor_wall.pcf";
+		if ( name.StartsWith( "P_meteor_trap_", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_xo_meteor_trap.pcf";
+		if ( name.StartsWith( "P_arcwave_exp", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_xo_arcwave.pcf";
+		if ( name.StartsWith( "P_muzzleflash_predator", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_muzzleflash_xo_predator.pcf";
+		if ( name.StartsWith( "wpn_mflash_xo_rocket_shoulder", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_muzzleflash_xo_rocket_sh.pcf";
+		if ( name.Equals( "P_FlightCore_trail", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_flightcore_trail.pcf";
 		if ( name.StartsWith( "P_SalvoCore_trail", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_salvocore_trail.pcf";
 		if ( name.StartsWith( "wpn_muzzleflash_xo_elec", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_muzzleflash_xo16_mod.pcf";
 		if ( name == "P_wpn_tracer_xo16_elec" ) return "particles/wpn_xo16_mod.pcf";
-		if ( name.StartsWith( "wpn_vortex_chargingCP_titan", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_vortex_titan_cp.pcf";
+		if ( name.StartsWith( "wpn_vortex_chargingCP_titan", StringComparison.OrdinalIgnoreCase )
+			|| name.StartsWith( "wpn_muzzleflash_vortex_titan", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_vortex_titan_cp.pcf";
 		if ( name.StartsWith( "P_wpn_HeatShield", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_vortex_titan_heat.pcf";
+		if ( name.Equals( "P_xo_shield_wall", StringComparison.OrdinalIgnoreCase )
+			|| name.Equals( "P_xo_amped_wall", StringComparison.OrdinalIgnoreCase ) ) return "particles/xo_shield_wall.pcf";
 		if ( name == "Rocket_Smoke_SMALL_Titan_2" ) return "particles/wpn_rocket_fx.pcf";
-		if ( name == "P_xo_armor_impact" ) return "particles/xo_armor.pcf";
+		if ( name.StartsWith( "P_xo_armor_", StringComparison.OrdinalIgnoreCase ) ) return "particles/xo_armor.pcf";
 		if ( name.StartsWith( "impact_flesh", StringComparison.OrdinalIgnoreCase ) || name.StartsWith( "impact_alienflesh", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_flesh.pcf";
 		if ( name.StartsWith( "impact_", StringComparison.OrdinalIgnoreCase ) || name == "P_impact_metal_spectre" ) return "particles/impact_fx.pcf";
 		if ( name.StartsWith( "P_impact_exp_XLG_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_exp_xl.pcf";

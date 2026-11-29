@@ -31,25 +31,9 @@ public sealed partial class Titanfall2Npc
 		if ( !Networking.IsHost || IsProxy ) return;
 		GetComponent<Titanfall2NpcNavigationLayer>( true )?.CancelTraversal( reason, immediate );
 	}
-	internal bool TryPlayTraversalAnimation()
+	internal bool TryGetTraversalBodyPlayback( out Titanfall2NpcBodyPlayback playback )
 	{
-		if ( TraversalPhase == Titanfall2TraversalPhase.None ) return false;
-		if ( !Renderer.IsValid() ) return true;
-		var role = TraversalClip;
-		if ( string.IsNullOrEmpty( role ) || !HasActorClip( role ) ) return true;
-		if ( LayeredAnimation is { } layered )
-		{
-			layered.ClearOverlays();
-			layered.Play( role, loop: false );
-			layered.SetCycle( TraversalCycle );
-			layered.Tick();
-		}
-		else
-		{
-			PlaySequence( role, looping: false );
-			Renderer.Sequence.PlaybackRate = 0;
-			Renderer.Sequence.TimeNormalized = TraversalCycle;
-		}
-		return true;
+		playback = new( TraversalClip, TraversalCycle );
+		return TraversalPhase != Titanfall2TraversalPhase.None;
 	}
 }

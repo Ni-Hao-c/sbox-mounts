@@ -136,6 +136,9 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 			ViewModelOffsetAds = ReadViewModelOffset( Get( "viewmodel_offset_ads" ) ),
 			MuzzleView = Get( "fx_muzzle_flash_view" ), MuzzleWorld = Get( "fx_muzzle_flash_world" ), MuzzleAttachment = Get( "fx_muzzle_flash_attach" ),
 			MuzzleAttachmentScoped = Get( "fx_muzzle_flash_attach_scoped" ),
+			ReloadClipBodyGroup = titan ? Get( "clip_bodygroup" ) : null,
+			ReloadClipShown = titan ? (int)Math.Clamp( Number( "clip_bodygroup_index_shown" ), 0, 32 ) : 0,
+			ReloadClipHidden = titan ? (int)Math.Clamp( Number( "clip_bodygroup_index_hidden", 1 ), 0, 32 ) : 0,
 			ScopeReticle = Get( "bodygroup_ads_scope_name" ) == "ads_scopes" && Number( "bodygroup_ads_scope_set" ) == 3
 				&& Enumerable.Range( 1, 16 ).Any( i => Get( $"bodygroup{i}_name" ) == "scope_dcom" && Number( $"bodygroup{i}_set" ) == 1 )
 				? "models/weapons/attachments/dcom_rifle_scope_crosshair" : null,

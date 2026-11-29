@@ -2,7 +2,7 @@ using Sandbox.UI;
 
 public sealed partial class Titanfall2TitanCockpitHud
 {
-	void UpdateRetailArtwork( Titanfall2Npc actor, Titanfall2TitanKit kit )
+	void UpdateRetailArtwork( Titanfall2Npc actor, Titanfall2TitanKit kit, Titanfall2TitanReticleShape weaponShape )
 	{
 		var chassis = kit?.Kit ?? Titanfall2TitanKit.Chassis.None;
 		if ( _artKit != chassis )
@@ -18,9 +18,6 @@ public sealed partial class Titanfall2TitanCockpitHud
 			SetRetailImage( _damageArt, "vgui/hud/damage/damage_overlay_orangebloom_col" );
 			const string cockpit = "models/titans_r2/titan_cockpit/titan_cockpit_rui_";
 			SetRetailImage( _dashArt, cockpit + "dash_bar" );
-			SetRetailImage( _reticleArt, "rui/hud/crosshairs/crosshair_bracket" );
-			SetRetailImage( _reticleRight, "rui/hud/crosshairs/crosshair_bracket" );
-			SetRetailImage( _reticleDot, "rui/hud/crosshairs/crosshair_dot" );
 		}
 		var healthSegments = actor.MaxHealth <= 7500 ? 3 : actor.MaxHealth <= 10000 ? 4 : 5;
 		if ( _artHealthSegments != healthSegments )
@@ -38,15 +35,26 @@ public sealed partial class Titanfall2TitanCockpitHud
 			SetRetailImage( _hullArt, cockpit + "health_bar" + suffix );
 			SetRetailImage( _shieldArt, cockpit + "shield_bar" + suffix );
 		}
-		if ( _artWeapon != actor.GunModelPath )
+		if ( _artWeapon != actor.GunModelPath || _artWeaponShape != weaponShape )
 		{
 			_artWeapon = actor.GunModelPath;
-			SetRetailImage( _weaponArt, WeaponArt( _artWeapon ) );
+			_artWeaponShape = weaponShape;
+			SetRetailImage( _weaponArt, WeaponArt( weaponShape, _artWeapon ) );
 		}
 		if ( actor.Health < _lastHealth ) _damageFlash = 0.45f;
 		_lastHealth = actor.Health;
 		_damageArt.Style.Opacity = _damageFlash > 0 ? Math.Clamp( _damageFlash / 0.45f, 0, 0.65f )
-			: actor.Health < actor.MaxHealth * 0.25f ? 0.2f : 0;
+			: actor.IsDoomed || actor.Health < actor.MaxHealth * 0.25f ? 0.2f : 0;
+
+		// Shield-only hits never get a hull-damage flash. Distinguish a full break from chip damage.
+		if ( actor.Shield < _lastShield && !Seat.IsEmbarking )
+		{
+			_shieldBroken = actor.Shield <= 0f;
+			_shieldFlash = _shieldBroken ? 0.48f : 0.2f;
+		}
+		_lastShield = actor.Shield;
+		_shieldImpact.SetClass( "broken", _shieldBroken && _shieldFlash > 0f );
+		_shieldImpact.Style.Opacity = Math.Clamp( _shieldFlash / (_shieldBroken ? 0.48f : 0.2f), 0f, 1f );
 	}
 
 	// These are the retail textures already indexed by the mount, not copied UI assets.
@@ -80,60 +88,20 @@ public sealed partial class Titanfall2TitanCockpitHud
 		}
 	}
 
-	static string OffenseArt( Titanfall2TitanKit.Chassis chassis ) => chassis switch
+	static string OffenseArt( Titanfall2TitanKit.Chassis chassis ) => Titanfall2TitanChassisCatalog.Get( chassis ).OffenseArt;
+	static string DefenseArt( Titanfall2TitanKit.Chassis chassis ) => Titanfall2TitanChassisCatalog.Get( chassis ).DefenseArt;
+	static string UtilityArt( Titanfall2TitanKit.Chassis chassis ) => Titanfall2TitanChassisCatalog.Get( chassis ).UtilityArt;
+	static string CoreArt( Titanfall2TitanKit.Chassis chassis ) => Titanfall2TitanChassisCatalog.Get( chassis ).CoreArt;
+	static string WeaponArt( Titanfall2TitanReticleShape shape, string model ) => shape switch
 	{
-		Titanfall2TitanKit.Chassis.Monarch => "rui/titan_loadout/ordnance/multilock_rockets",
-		Titanfall2TitanKit.Chassis.Ion => "rui/titan_loadout/ordnance/laser_shot",
-		Titanfall2TitanKit.Chassis.Legion => "rui/titan_loadout/ordnance/concussive_shot_short",
-		Titanfall2TitanKit.Chassis.Tone => "rui/titan_loadout/ordnance/tracking_rockets",
-		Titanfall2TitanKit.Chassis.Scorch => "rui/titan_loadout/ordnance/flame_wall",
-		Titanfall2TitanKit.Chassis.Ronin => "rui/titan_loadout/ordnance/arc_wave",
-		Titanfall2TitanKit.Chassis.Northstar => "rui/titan_loadout/ordnance/cluster_missile",
-		_ => null
-	};
-	static string DefenseArt( Titanfall2TitanKit.Chassis chassis ) => chassis switch
-	{
-		Titanfall2TitanKit.Chassis.Monarch => "rui/titan_loadout/defensive/titan_defensive_energy_siphon",
-		Titanfall2TitanKit.Chassis.Ion => "rui/titan_loadout/defensive/titan_defensive_vortex",
-		Titanfall2TitanKit.Chassis.Legion => "rui/titan_loadout/defensive/titan_defensive_gun_shield",
-		Titanfall2TitanKit.Chassis.Tone => "rui/titan_loadout/defensive/titan_defensive_particle_wall",
-		Titanfall2TitanKit.Chassis.Scorch => "rui/titan_loadout/defensive/titan_defensive_heat_shield",
-		Titanfall2TitanKit.Chassis.Northstar => "rui/titan_loadout/ordnance/tether",
-		Titanfall2TitanKit.Chassis.Ronin => "rui/titan_loadout/defensive/titan_defensive_sword_block",
-		_ => null
-	};
-	static string UtilityArt( Titanfall2TitanKit.Chassis chassis ) => chassis switch
-	{
-		Titanfall2TitanKit.Chassis.Monarch => "rui/titan_loadout/tactical/titan_tactical_rearm",
-		Titanfall2TitanKit.Chassis.Ion => "rui/titan_loadout/tactical/titan_tactical_laser_trip",
-		Titanfall2TitanKit.Chassis.Legion => "rui/titan_loadout/tactical/titan_tactical_ammo_swap",
-		Titanfall2TitanKit.Chassis.Tone => "rui/titan_loadout/tactical/titan_tactical_sonar_pulse",
-		Titanfall2TitanKit.Chassis.Scorch => "rui/titan_loadout/tactical/titan_tactical_gas_canister",
-		Titanfall2TitanKit.Chassis.Northstar => "rui/titan_loadout/tactical/titan_tactical_hover",
-		Titanfall2TitanKit.Chassis.Ronin => "rui/titan_loadout/tactical/titan_tactical_phase_dash",
-		_ => null
-	};
-	static string CoreArt( Titanfall2TitanKit.Chassis chassis ) => chassis switch
-	{
-		Titanfall2TitanKit.Chassis.Monarch => "rui/titan_loadout/core/titan_core_vanguard",
-		Titanfall2TitanKit.Chassis.Ion => "rui/titan_loadout/core/titan_core_laser",
-		Titanfall2TitanKit.Chassis.Legion => "rui/titan_loadout/core/titan_core_smart",
-		Titanfall2TitanKit.Chassis.Tone => "rui/titan_loadout/core/titan_core_salvo",
-		Titanfall2TitanKit.Chassis.Scorch => "rui/titan_loadout/core/titan_core_flame_wave",
-		Titanfall2TitanKit.Chassis.Northstar => "rui/titan_loadout/core/titan_core_flight",
-		Titanfall2TitanKit.Chassis.Ronin => "rui/titan_loadout/core/titan_core_sword",
-		_ => null
-	};
-	static string WeaponArt( string path ) => path?.ToLowerInvariant() switch
-	{
-		{ } p when p.Contains( "xo16" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_xo16",
-		{ } p when p.Contains( "predator" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_predator",
-		{ } p when p.Contains( "particle_accelerator" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_particle_ac",
-		{ } p when p.Contains( "leadwall" ) || p.Contains( "triple_threat" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_leadwall",
-		{ } p when p.Contains( "sniper" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_railgun",
-		{ } p when p.Contains( "40mm" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_40mm",
-		{ } p when p.Contains( "meteor" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_thermite_cannon",
-		{ } p when p.Contains( "sword" ) => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_sword",
+		Titanfall2TitanReticleShape.Xo16 => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_xo16",
+		Titanfall2TitanReticleShape.Predator => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_predator",
+		Titanfall2TitanReticleShape.Splitter => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_particle_ac",
+		Titanfall2TitanReticleShape.Leadwall => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_leadwall",
+		Titanfall2TitanReticleShape.Railgun => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_railgun",
+		Titanfall2TitanReticleShape.Tracker => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_40mm",
+		Titanfall2TitanReticleShape.Thermite => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_thermite_cannon",
+		_ when model?.Contains( "sword", StringComparison.OrdinalIgnoreCase ) == true => "r2_ui/menus/loadout_icons/titan_weapon/titan_weapon_sword",
 		_ => null
 	};
 }

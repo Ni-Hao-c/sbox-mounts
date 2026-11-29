@@ -161,11 +161,14 @@ public sealed partial class Titanfall2Weapon
 static class Titanfall2WeaponStateEffects
 {
 	internal static GameObject Spawn( BaseWeaponModel model, string ident, string name, string attachment, bool firstPerson, float lifetime = 0 )
+		=> Spawn( model.IsValid() ? model.Renderer : null, ident, name, attachment, firstPerson, lifetime );
+
+	internal static GameObject Spawn( SkinnedModelRenderer model, string ident, string name, string attachment, bool firstPerson, float lifetime = 0 )
 	{
-		if ( Application.IsDedicatedServer || Application.IsHeadless || !model.IsValid() || !model.Renderer.IsValid() || string.IsNullOrWhiteSpace( name )
+		if ( Application.IsDedicatedServer || Application.IsHeadless || !model.IsValid() || string.IsNullOrWhiteSpace( name )
 			|| Sandbox.Mounting.Directory.Get( ident ?? "titanfall2" ) is not Titanfall2Mount mount
 			|| !mount.TryPrepareWeaponParticle( name, out var definition ) ) return null;
-		var anchor = model.Renderer.GetAttachmentObject( attachment ?? "muzzle_flash" );
+		var anchor = model.GetAttachmentObject( attachment ?? "muzzle_flash" );
 		if ( !anchor.IsValid() ) return null;
 		var go = new GameObject( anchor, false, name );
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked; go.LocalTransform = global::Transform.Zero;

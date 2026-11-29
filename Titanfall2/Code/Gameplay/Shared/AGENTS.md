@@ -1,6 +1,6 @@
 # Code/Gameplay/Shared/ — Cross-Domain Gameplay Foundations
 
-Shared combat mechanics, audio emitters/aliases, animation players, and prewarm helpers reused across `Pilot/`, `Weapons/`, `Npc/`, `Titans/`, and `Projectiles/`.
+Shared combat mechanics, audio emitters/aliases, animation players, and prewarm helpers reused across `Pilot/`, `Weapons/` (including `Weapons/Projectiles/`), `Npc/`, and `Titans/`.
 
 ## Subfolders & Key Files
 - `Combat/`:
@@ -23,5 +23,7 @@ Shared combat mechanics, audio emitters/aliases, animation players, and prewarm 
 ## Invariants & Pitfalls
 - **No upward dependency bloat**: Keep `Shared/` utilities decoupled from specific prefab loaders or UI layouts where possible.
 - **AG2 state budget**: A state machine has at most 64 states; the actor selector uses two slots per clip. Keep upper-body Titan actions out of the body selector on rigs where the action overlay already owns them.
+- **Actor graph lifetime**: AG2 ticks only while its renderer is bound to that graph and `UseAnimGraph` is enabled. A native sequence takeover retains the graph; resume clears residual overlay weights before normal composition. Only the actor player disposes its graph.
+- **Grunt graph depth**: `ActorAnimationPlayer.Grunt.cs` samples verified locomotion grids at a shared normalized phase. Its event cursor follows only the active body slot; seeks and ownership changes must not replay events. `GruntRig.cs` composes R-201 grip and static foot support after weapon overlays. Never run those corrections on foreign graphs or make phase events advance gameplay.
 - **Bounded scene FX**: Maintain strict caps on decals (`<= 128`) and impact bursts (`<= 64`) in `CombatEffects.cs`.
 - **EMP self-hit**: Arc Grenade splash applies `EmpStatus` to self as well as hostile players/NPCs, and must cleanse cleanly on Phase Shift or death.

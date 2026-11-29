@@ -77,7 +77,9 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 		&& base.WantsPrimaryAttack();
 	// Right mouse is ADS for mounted guns. The base secondary-fire path would
 	// cancel reloads because an unused secondary ammo pool is considered infinite.
-	protected override bool WantsSecondaryAttack() => Projectile.Behavior == Titanfall2ProjectileBehavior.RemoteCharge && base.WantsSecondaryAttack();
+	protected override bool WantsSecondaryAttack() => Projectile.Behavior == Titanfall2ProjectileBehavior.RemoteCharge
+		&& _parkourState is not { Equipped: true, CombatBusy: true }
+		&& base.WantsSecondaryAttack();
 
 	protected override SceneTrace BulletTrace( Ray ray, float distance, float radius )
 		=> Titanfall2CollisionQueries.SelectTrace( base.BulletTrace( ray, distance, radius )

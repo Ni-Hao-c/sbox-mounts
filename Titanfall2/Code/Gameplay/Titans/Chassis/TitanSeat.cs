@@ -51,12 +51,15 @@ internal readonly record struct Titanfall2TitanCockpitInput(
 	bool CorePressed,
 	bool AdsDown,
 	bool EjectPressed,
-	bool DashPressed );
+	bool DashPressed,
+	bool CrouchDown,
+	bool SprintDown );
 
 /// <summary>Collision-checked embarkation and local/listen-host Titan controls.</summary>
 [Title( "Titanfall 2 Titan Cockpit" ), Group( "Titanfall 2" )]
 public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressable, Sandbox.Movement.ISitTarget, ICameraModifier
 {
+	const float MinDriveTravelSquared = 0.000001f;
 	const Titanfall2TraceMask DrivingMask = (Titanfall2TraceMask)((uint)Titanfall2TraceMask.NpcSolid | (uint)Titanfall2Contents.TitanClip);
 	const Titanfall2TraceMask EmbarkMask = (Titanfall2TraceMask)((uint)Titanfall2TraceMask.PlayerSolid | (uint)Titanfall2TraceMask.ShotHull);
 	[Property] public Titanfall2Npc Actor { get; set; }
@@ -66,6 +69,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	[Property] public bool AlignWithPilot { get; set; } = true;
 	[Property] public string OffenseAction { get; set; } = "spray";
 	[Property] public string DefenseAction { get; set; } = "toolmenu";
+	// Keep the old serialized value; locomotion takes precedence if the bindings conflict.
 	[Property] public string DefenseAltAction { get; set; } = "duck";
 	[Property] public string UtilityAction { get; set; } = "drop";
 	[Property] public string SmokeAction { get; set; } = "inspectmenu";
@@ -79,7 +83,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	[Sync( SyncFlags.FromHost )] public float EmbarkRemaining { get; private set; }
 	[Sync( SyncFlags.FromHost )] public int SeatSerial { get; private set; }
 	public bool IsDriving { get; private set; }
-	public Vector3 DriveVelocity { get; private set; }
+	[Sync( SyncFlags.FromHost )] public Vector3 DriveVelocity { get; private set; }
 	public float DashRemainingVisual => _dashTime > 0 ? Math.Clamp( _dashTime / 0.24f, 0f, 1f ) : 0f;
 	public Vector3 DashDirection => _dashDirection;
 	public bool IsEmbarking => BoardingPilot.IsValid();
@@ -215,6 +219,11 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 
 	internal void ConsumeCockpitInput( in Titanfall2TitanCockpitInput input )
 	{
+		_driveCrouchHeld = input.CrouchDown;
+		_driveSprintHeld = input.SprintDown;
+		_driveAdsHeld = input.AdsDown;
+		_driveInputCaptured = true;
+		_driveInputYielded = false;
 		_interceptedInput = input;
 		_hasInterceptedInput = true;
 		_cockpitInputYielded = false;
@@ -222,6 +231,8 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 
 	internal void OnCockpitInputYielded()
 	{
+		_driveCrouchHeld = _driveSprintHeld = _driveAdsHeld = _driveInputCaptured = false;
+		_driveInputYielded = true;
 		_cockpitInputYielded = true;
 		_hasInterceptedInput = false;
 		_interceptedInput = default;
@@ -233,15 +244,15 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 
 	protected override void OnUpdate()
 	{
+		SyncDriveColliderStance( IsCrouched );
 		TickBoardingAnimation();
 		if ( Networking.IsHost ) TickEmbark();
 		UpdateHud();
 		UpdateCockpitView();
-		if ( IsTransitioning ) { IsDriving = false; DriveVelocity = Vector3.Zero; return; }
+		if ( IsTransitioning ) return;
 		var pilot = GetOccupant();
 		if ( !Networking.IsHost || Actor is not { TitanCanAct: true } || !pilot.IsValid() || pilot.IsProxy )
 		{
-			IsDriving = false;
 			_hasInterceptedInput = false;
 			_cockpitInputYielded = false;
 			if ( !BoardingPilot.IsValid() ) RestoreInventory();
@@ -252,8 +263,6 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		if ( pilot.Mode is not Sandbox.Movement.SitMoveMode ) return;
 		if ( Actor.IsInTermination )
 		{
-			IsDriving = false;
-			DriveVelocity = Vector3.Zero;
 			_hasInterceptedInput = false;
 			_cockpitInputYielded = false;
 			return;
@@ -293,11 +302,11 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			var isIon = kit.Kit == Titanfall2TitanKit.Chassis.Ion;
 			var offensePressed = hasInput ? frameInput.OffensePressed : (!string.IsNullOrWhiteSpace( OffenseAction ) && Input.Pressed( OffenseAction ));
 			var defensePressed = hasInput ? frameInput.DefensePressed
-				: ((!string.IsNullOrWhiteSpace( DefenseAction ) && Input.Pressed( DefenseAction ))
-					|| (!string.IsNullOrWhiteSpace( DefenseAltAction ) && Input.Pressed( DefenseAltAction )));
+				: ((!string.IsNullOrWhiteSpace( EffectiveDefenseAction ) && Input.Pressed( EffectiveDefenseAction ))
+					|| (!string.IsNullOrWhiteSpace( EffectiveDefenseAltAction ) && Input.Pressed( EffectiveDefenseAltAction )));
 			var defenseDown = hasInput ? frameInput.DefenseDown
-				: ((!string.IsNullOrWhiteSpace( DefenseAction ) && Input.Down( DefenseAction ))
-					|| (!string.IsNullOrWhiteSpace( DefenseAltAction ) && Input.Down( DefenseAltAction )));
+				: ((!string.IsNullOrWhiteSpace( EffectiveDefenseAction ) && Input.Down( EffectiveDefenseAction ))
+					|| (!string.IsNullOrWhiteSpace( EffectiveDefenseAltAction ) && Input.Down( EffectiveDefenseAltAction )));
 			var utilityPressed = hasInput ? frameInput.UtilityPressed : (!string.IsNullOrWhiteSpace( UtilityAction ) && Input.Pressed( UtilityAction ));
 			var smokePressed = hasInput ? frameInput.SmokePressed : (!string.IsNullOrWhiteSpace( SmokeAction ) && Input.Pressed( SmokeAction ));
 			var meleePressed = hasInput ? frameInput.MeleePressed : (!string.IsNullOrWhiteSpace( MeleeAction ) && Input.Pressed( MeleeAction ));
@@ -314,7 +323,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 				// Retail Legion Predator Cannon uses attack_button_presses_ads: holding LMB also spins up the barrel.
 				var primaryAdsInput = adsDown || (kit.Kit == Titanfall2TitanKit.Chassis.Legion && Input.Down( "attack1" ));
 				kit.SetPrimaryAdsInput( pilot, primaryAdsInput );
-				if ( kit.Kit is Titanfall2TitanKit.Chassis.Scorch or Titanfall2TitanKit.Chassis.Ronin )
+				if ( Titanfall2TitanChassisCatalog.Get( kit.Kit ).HoldDefense )
 				{
 					kit.SetHoldDefenseInput( pilot, aim, defenseDown );
 					if ( offensePressed && !kit.TryOffense( aim, pilot.GameObject ) )
@@ -378,10 +387,15 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 
 	protected override void OnFixedUpdate()
 	{
+		if ( !Networking.IsHost || IsProxy ) return;
+		if ( Actor is not { Active: true, TitanCanAct: true, IsInTermination: false } || IsTransitioning || BoardingPilot.IsValid()
+			|| GetOccupant() is not { IsProxy: false } pilot || pilot.Mode is not Sandbox.Movement.SitMoveMode )
+		{
+			StopDriveLocomotion( releaseStance: !IsTransitioning );
+			return;
+		}
 		IsDriving = false;
 		DriveVelocity = Vector3.Zero;
-		if ( !Networking.IsHost || Actor is not { TitanCanAct: true, IsInTermination: false } || IsTransitioning || BoardingPilot.IsValid()
-			|| GetOccupant() is not { IsProxy: false } pilot || pilot.Mode is not Sandbox.Movement.SitMoveMode ) return;
 		PauseAiNavigation();
 		var angles = pilot.EyeAngles;
 		var turn = Titanfall2TitanDriveRules.ComputeTurnStep( angles.yaw, Time.Delta );
@@ -390,37 +404,12 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			WorldRotation *= Rotation.FromYaw( turn );
 			pilot.EyeAngles = angles.WithYaw( angles.yaw - turn );
 		}
-		var kit = Actor.GetComponent<Titanfall2TitanKit>();
-		if ( _dashTime > 0 )
-		{
-			var chassis = kit?.Kit ?? Titanfall2TitanKit.Chassis.None;
-			var dashSpeed = _phaseDashActive ? 1250f : Titanfall2TitanDriveRules.ChassisDashSpeed( chassis );
-			if ( !TryDrive( _dashDirection * (dashSpeed * Time.Delta) ) ) { _dashTime = 0; _phaseDashActive = false; }
-			return;
-		}
-		_phaseDashActive = false;
-		var input = Input.AnalogMove;
-		var core = Actor.GetComponent<Titanfall2TitanCore>();
-		var hovering = kit is { IsHovering: true } || core is { FlightCoreActive: true };
-		if ( input.LengthSquared < 0.01f )
-		{
-			if ( hovering || _verticalVelocity < 0 ) TryDrive( Vector3.Zero );
-			return;
-		}
-		var planar = (pilot.EyeTransform.Rotation * input).WithZ( 0 );
-		if ( planar.LengthSquared < 0.0001f )
-		{
-			if ( hovering ) TryDrive( Vector3.Zero );
-			return;
-		}
-		var speed = DriveSpeed > 1 ? DriveSpeed : MathF.Max( 120f, Actor.MoveSpeed );
-		if ( kit is { IsValid: true } ) speed *= kit.CurrentMoveSpeedMultiplier;
-		TryDrive( planar.Normal * (MathF.Min( 1, input.Length ) * speed * Time.Delta) );
+		TickDriveLocomotion( pilot, Actor.GetComponent<Titanfall2TitanKit>() );
 	}
 
 	internal bool TryDrive( Vector3 displacement )
 	{
-		if ( !Networking.IsHost || !Active || Actor is not { Active: true, TitanCanAct: true } || !displacement.IsFinite ) return false;
+		if ( !Networking.IsHost || IsProxy || !Active || Actor is not { Active: true, TitanCanAct: true } || !displacement.IsFinite ) return false;
 		var dt = MathF.Max( Time.Delta, 0.001f );
 		if ( displacement.LengthSquared > 0.001f && Actor.GetComponent<Titanfall2TetherConstraint>() is { HasTethers: true } tether )
 			displacement = tether.Constrain( Actor, displacement / dt, dt ) * dt;
@@ -430,13 +419,11 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		var hovering = kit is { IsHovering: true } || flightCore;
 		var phasing = kit is { IsPhasing: true };
 		var horizontal = displacement.WithZ( 0 );
-		var hasHorizontal = horizontal.LengthSquared > 0.0004f;
-		if ( !hasHorizontal && !hovering && _verticalVelocity >= 0 ) return false;
-
-		var radius = MathF.Max( 4, Actor.BodyRadius - 2 );
-		var hull = new BBox( new Vector3( -radius, -radius, 0 ), new Vector3( radius, radius, MathF.Max( 24, Actor.BodyHeight - 2 ) ) );
+		var hull = DriveHull( IsCrouched );
+		var radius = hull.Maxs.x;
 		var startPosition = WorldPosition;
-		var current = startPosition + Vector3.Up * 4f;
+		var current = startPosition + Vector3.Up * Titanfall2TitanStanceRules.MoveHullLift;
+		_driveGrounded = false;
 
 		// Recover cleanly if the chassis began slightly embedded in terrain or a curb.
 		var startCheck = TraceHull( hull, current, current, DrivingMask, phasing );
@@ -449,7 +436,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		}
 
 		var remaining = horizontal;
-		for ( var slide = 0; slide < 2 && remaining.LengthSquared > 0.0004f; slide++ )
+		for ( var slide = 0; slide < 2 && remaining.LengthSquared > MinDriveTravelSquared; slide++ )
 		{
 			var step = TraceHull( hull, current, current + remaining, DrivingMask, phasing );
 			if ( step.StartedSolid ) break;
@@ -489,13 +476,14 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			{
 				WorldPosition = ground.EndPosition;
 				_verticalVelocity = 0;
+				_driveGrounded = true;
 			}
 			else
 			{
 				// Allow smooth drops off ledges/ramps instead of locking the Titan in place.
 				_verticalVelocity = MathF.Max( -Titanfall2TitanDriveRules.MaxFallSpeed,
 					_verticalVelocity - Titanfall2TitanDriveRules.Gravity * dt );
-				var fallDistance = MathF.Max( 4f, -_verticalVelocity * dt );
+				var fallDistance = MathF.Max( 0, current.z - startPosition.z ) - _verticalVelocity * dt;
 				var fall = TraceHull( hull, current, current - Vector3.Up * fallDistance, DrivingMask );
 				if ( fall.StartedSolid ) return false;
 				WorldPosition = fall.EndPosition;
@@ -504,9 +492,9 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		}
 
 		var moved = WorldPosition - startPosition;
-		if ( moved.LengthSquared <= 0.0004f ) return false;
+		if ( moved.LengthSquared <= MinDriveTravelSquared ) return false;
 		DriveVelocity = moved / dt;
-		IsDriving = moved.WithZ( 0 ).LengthSquared > 0.0004f;
+		IsDriving = DriveVelocity.WithZ( 0 ).LengthSquared > 1f;
 		return true;
 	}
 
@@ -598,7 +586,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		if ( !emergency )
 		{
 			if ( IsTransitioning || Actor is not { Active: true, TitanCanAct: true, IsInTermination: false } ) return false;
-			if ( !TryFindExit( pilot, out _ ) ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }
+			if ( !TryFindExit( pilot, out _ ) || !TryStandForInteraction() ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }
 			return BeginBoardingAnimation( pilot, disembarking: true );
 		}
 		Angles? exitLook = IsDisembarking ? _disembarkLook : null;
@@ -622,8 +610,9 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_seatedPilot = null;
 		SeatSerial++;
 		_reentryDelay = 1.65f;
-		IsDriving = false;
-		DriveVelocity = Vector3.Zero;
+		StopDriveLocomotion( releaseStance: true );
+		_dashTime = 0;
+		_phaseDashActive = false;
 		_verticalVelocity = 0;
 		RestoreAiNavigation();
 		return true;
@@ -654,8 +643,9 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		RestoreInventory();
 		_seatedPilot = null;
 		SeatSerial++;
-		IsDriving = false;
-		DriveVelocity = Vector3.Zero;
+		StopDriveLocomotion( releaseStance: true );
+		_dashTime = 0;
+		_phaseDashActive = false;
 		_verticalVelocity = 0;
 		RestoreAiNavigation();
 		var speed = 1500f + Random.Shared.NextSingle() * 200f;
@@ -713,6 +703,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_pausedWeapon = null;
 	}
 
+	internal Titanfall2TitanCockpitView CockpitView => _cockpitView.IsValid() ? _cockpitView.GetComponent<Titanfall2TitanCockpitView>() : null;
 	void SetMessage( string message, float seconds ) { _message = message; _messageTime = seconds; }
 	void UpdateHud()
 	{
@@ -754,8 +745,10 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			EmbarkRemaining = 0;
 		}
 		RestoreInventory();
-		IsDriving = false;
-		DriveVelocity = Vector3.Zero;
+		if ( Networking.IsHost && !IsProxy ) StopDriveLocomotion( releaseStance: true );
+		else SyncDriveColliderStance( false );
+		_dashTime = 0;
+		_phaseDashActive = false;
 		_verticalVelocity = 0;
 		RestoreAiNavigation();
 		if ( _hud.IsValid() ) _hud.Destroy();

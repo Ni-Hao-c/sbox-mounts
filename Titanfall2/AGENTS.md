@@ -31,7 +31,7 @@ Resource/ & Resource/Map/ (engine loaders & scene builders)
   ↑
 Components/ (runtime map/prop/particle/lighting/audio scene components)
   ↑
-Gameplay/ (Catalog, Pilot, Weapons, Npc, Titans, Projectiles, FrontierDefense, Shared)
+Gameplay/ (Catalog, Entity, Pilot, Weapons, Npc, Titans, Shared)
 ```
 - Each layer calls only the layers below it. Never import `Gameplay` types into `Formats`, `Content`, `Collision`, `Rendering`, or `Resource` (except `Catalog` registration hooks invoked from `Titanfall2Mount`).
 - Keep member visibility minimal (`private` / `internal`); expose `public` only for engine-serialized properties, components, and public mount APIs.
@@ -68,7 +68,7 @@ Set `$engineRoot = if ($env:FACEPUNCH_ENGINE) { $env:FACEPUNCH_ENGINE } else { "
 | `Code/Resource/` | Engine `ResourceLoader`s (models, materials, textures, sounds, surfaces, decals, particles) | [Code/Resource/AGENTS.md](Code/Resource/AGENTS.md) |
 | `Code/Resource/Map/` | rBSP scene import, world/prop geometry, entities, lightmap atlas, derived map cache | [Code/Resource/Map/AGENTS.md](Code/Resource/Map/AGENTS.md) |
 | `Code/Components/` | Scene `Component`s (maps, static props, particles, lighting, post-processing, nav, audio) | [Code/Components/AGENTS.md](Code/Components/AGENTS.md) |
-| `Code/Gameplay/` | Pilot, Weapons, NPCs, Titans, Projectiles, Frontier Defense, Catalog & Shared combat | [Code/Gameplay/AGENTS.md](Code/Gameplay/AGENTS.md) |
+| `Code/Gameplay/` | Catalog, Entity, Pilot, Weapons and abilities, NPCs, Titans & Shared combat | [Code/Gameplay/AGENTS.md](Code/Gameplay/AGENTS.md) |
 | `Assets/` | Mount shaders (`titanfall2_*.shader` / `.hlsl`) and `PanelComponent` SCSS styles | [Assets/AGENTS.md](Assets/AGENTS.md) |
 | `Tests/` | MSTest unit & retail-VPK regression suite (`Titanfall2.Tests.csproj`) | [Tests/AGENTS.md](Tests/AGENTS.md) |
 | `Validation/` | Isolated s&box native runtime integration harness (`RuntimeValidation.csproj`, `validate.ps1`) | [Validation/AGENTS.md](Validation/AGENTS.md) |

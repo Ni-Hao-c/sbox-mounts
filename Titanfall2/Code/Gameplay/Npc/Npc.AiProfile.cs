@@ -20,6 +20,20 @@ public sealed partial class Titanfall2Npc
 	internal Titanfall2NpcWeaponAiProfile AiPrimaryProfile => !UseRetailAiSettings || string.IsNullOrWhiteSpace( AiWeaponScript ) ? null
 		: (Sandbox.Mounting.Directory.Get( MountIdent ?? "titanfall2" ) as Titanfall2Mount)?.GetNpcWeaponAiProfile( AiWeaponScript, AiMode );
 
+	bool IsReaperArchetype => ModelPath?.Contains( "/super_spectre/", StringComparison.OrdinalIgnoreCase ) == true
+		|| AiSettingsName?.StartsWith( "npc_super_spectre", StringComparison.OrdinalIgnoreCase ) == true;
+
+	internal float? ReaperChaseStopDistance( GameObject target )
+	{
+		if ( !IsReaperArchetype || AiProfile is not { Available: true } profile || !target.IsValid() ) return null;
+		var actor = target.GetComponentInParent<Titanfall2Npc>();
+		var heavy = actor is { IsTitan: true } or { IsReaperArchetype: true }
+			|| string.Equals( actor?.AiProfile?.Text( "ArmorType" ), "heavy", StringComparison.OrdinalIgnoreCase );
+		var configured = heavy ? profile.ChaseStopHeavyDistance : profile.ChaseStopDistance;
+		// A chase stop is not a minimal attack distance or a forced backward move.
+		return configured > 0 ? MathF.Min( configured, AttackRange * 0.9f ) : null;
+	}
+
 	void InitializeAiProfile()
 	{
 		if ( AiProfile is not { Available: true } profile ) return;

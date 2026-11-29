@@ -109,6 +109,7 @@ internal sealed class Titanfall2TitanArmamentPrefabLoader( Titanfall2WeaponData 
 			gun.Interval = 1 / data.ShotsPerSecond;
 			gun.Magazine = data.Magazine;
 			gun.ReloadSeconds = data.ReloadSeconds;
+			gun.EmptyReloadSeconds = data.ReloadProfile.EmptySeconds;
 			gun.Pellets = data.Pellets;
 			gun.Spread = data.Spread;
 			gun.AdsFov = data.AdsFov;

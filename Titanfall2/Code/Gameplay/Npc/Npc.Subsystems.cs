@@ -34,7 +34,7 @@ public sealed partial class Titanfall2Npc
 	};
 	[Sync( SyncFlags.FromHost )] public int MortarShotsFired { get; private set; }
 	bool TickMortar() => _mortar.Tick( this );
-	internal bool TryPlayMortarAnimation() => _mortar.TryPlayAnimation( this );
+	internal bool TryGetMortarBodyPlayback( out Titanfall2NpcBodyPlayback playback ) => _mortar.TryGetBodyPlayback( this, out playback );
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void PlayMortarIncoming( Vector3 target ) => Titanfall2GameplayVisuals.PlayFireSound( Scene, MountIdent, "Weapon_FlightCore_Incoming_Projectile", target );
 	internal void SetMortarSnapshotHost( Titanfall2MortarSnapshot snapshot )
@@ -131,6 +131,8 @@ public sealed partial class Titanfall2Npc
 
 	// --- Melee ---
 	internal bool MeleePending => _melee.Pending;
+	internal bool MeleeOwnsAction => _melee.OwnsAction;
+	internal float MeleeActionSeconds => Titanfall2NpcMeleeController.ActionSeconds( MeleeWindup, MeleeInterval );
 	internal bool TryStartMelee( Ray aim, GameObject attacker ) => _melee.TryStart( this, aim, attacker );
 	void TickMelee() => _melee.Tick( this );
 
@@ -146,9 +148,32 @@ public sealed partial class Titanfall2Npc
 	internal void ClearGunBoneBinding() => _animation.ClearGunBoneBinding();
 	internal bool HasActorClip( string role ) => _animation.HasClip( role );
 	internal float GetActorClipDuration( string role ) => _animation.GetClipDuration( role );
-	internal void BeginTerminationLock( bool isAttacker, string clipRole ) => _animation.BeginTerminationLock( this, isAttacker, clipRole );
-	internal void EndTerminationLock() => _animation.EndTerminationLock( this );
-	internal void StartTerminationAnimation( string clipRole ) => _animation.StartTerminationAnimation( this, clipRole );
+	internal void BeginTerminationLock( bool isAttacker, string clipRole )
+	{
+		if ( !Networking.IsHost ) return;
+		SetTerminationHost( true, clipRole );
+		CancelNpcActions( "termination" );
+		GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
+		GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
+		SetReloadingHost( false );
+		SetMovingHost( false );
+		Movement?.Stop();
+		if ( Movement.IsValid() ) Movement.Enabled = false;
+		Agent?.Stop();
+		if ( Agent.IsValid() ) Agent.Enabled = false;
+		EndCurrentScheduleInternal();
+	}
+
+	internal void EndTerminationLock()
+	{
+		if ( !Networking.IsHost ) return;
+		SetTerminationHost( false, null );
+		if ( !Dead && Seat is not { IsOccupied: true } && NavigationMode == Navigation.Ground && MoveSpeed > 0 )
+		{
+			if ( Agent.IsValid() ) Agent.Enabled = true;
+			if ( Movement.IsValid() && UsesEngineSchedules ) Movement.Enabled = true;
+		}
+	}
 	internal void SetAnimationAimDirection( Vector3 direction ) => _animation.SetAimDirection( this, direction );
 	internal void SetActorAimAnglesHost( Vector2 angles ) => ActorAimAngles = angles;
 	internal void SetTerminationHost( bool active, string clipRole ) { IsInTermination = active; TerminationClipRole = clipRole; }
@@ -156,7 +181,6 @@ public sealed partial class Titanfall2Npc
 	void InitializeAnimation( Model model ) => _animation.Initialize( this, model );
 	void CueActorAttack( bool melee ) => _animation.CueAttack( melee );
 	void PlayLocomotion() => _animation.PlayLocomotion( this );
-	internal bool PlaySequence( string name, bool looping, bool restart = false ) => _animation.PlaySequence( this, name, looping, restart );
 	protected override void OnPreRender() { if ( !Dead ) _animation.UpdateGunPose( this ); }
 	protected override void OnDestroy() { CancelNpcActions( "destroyed" ); _animation.Release(); base.OnDestroy(); }
 
@@ -166,6 +190,7 @@ public sealed partial class Titanfall2Npc
 	internal Vector3 EyePositionInternal => Eye;
 	internal bool NextShotReady => _nextShot <= 0;
 	internal void SetNextShotDelay( float seconds ) => _nextShot = seconds;
+	internal void DeferPrimaryFire( float seconds ) { if ( _nextShot < seconds ) _nextShot = seconds; }
 	internal void ResetBurstCount() { _burst = 0; _burstLimit = 0; }
 	internal void ResetScanTimer() => _scan = 0;
 	internal void SetShieldHost( float value ) => Shield = value;
@@ -175,7 +200,7 @@ public sealed partial class Titanfall2Npc
 	internal GameObject LastVerifiedAttacker => LastVerifiedTitanAttacker;
 	internal GameObject LastVerifiedWeapon => LastVerifiedTitanWeapon;
 	internal void ForceKillTitanInternal( GameObject attacker, GameObject weapon ) => ForceKillTitan( attacker, weapon );
-	internal GameObject FindTargetInternal() => FindTarget();
+	internal GameObject FindTargetInternal( bool requireAttackable = false ) => FindTarget( requireAttackable );
 	internal static Vector3 AimAtInternal( GameObject target ) => AimAt( target );
 	internal void PlayShotSoundInternal( Vector3 position, bool melee = false, bool npc = true ) => PlayShotSound( position, melee, npc );
 	internal void SayVoiceInternal( VoiceCue cue, bool bypassCooldown = false ) => SayVoice( cue, bypassCooldown );
@@ -189,12 +214,57 @@ public sealed partial class Titanfall2Npc
 
 	internal bool AiOwnsMovement => IsTraversing || GetComponent<Titanfall2TitanKit>() is { AiControlsMovement: true };
 	internal bool AiIsMoving => Moving;
+	internal GameObject CombatTarget => _target;
+
+	internal void CueCoreMelee() => CueActorAttack( true );
+	internal void ShowCorePrimaryWeapon( bool visible ) { if ( _gun.IsValid() ) _gun.Enabled = visible && !Dead; }
+	internal void AddCoreMagazineRounds( int amount, int capacity ) { if ( Networking.IsHost && !IsProxy ) Rounds = Math.Clamp( Rounds + amount, 0, capacity ); }
+
+	internal void PrepareSmartCore( int capacity )
+	{
+		if ( !Networking.IsHost || IsProxy ) return;
+		Rounds = Math.Max( Rounds, capacity );
+		Reloading = false;
+		_nextShot = 0;
+	}
+
+	internal bool TryConsumeTitanAbilityRounds( int count )
+	{
+		if ( !Networking.IsHost || IsProxy || Dead || Reloading || count <= 0 || Rounds < count ) return false;
+		if ( GetComponent<Titanfall2TitanCore>() is not { UnlimitedAmmo: true } ) Rounds -= count;
+		return true;
+	}
+
+	internal void RestoreTitanShield( float amount )
+	{
+		if ( Networking.IsHost && !IsProxy && !Dead && IsTitan ) Shield = MathF.Min( MaxShield, Shield + MathF.Max( 0, amount ) );
+	}
+
+	internal bool TryGunShieldAttachment( out Transform pose )
+	{
+		pose = default;
+		if ( !_gun.IsValid() || _gun.GetComponent<BaseWeaponModel>()?.Renderer is not { } renderer || !renderer.IsValid() ) return false;
+		if ( renderer.GetAttachment( "gun_shield" ) is { } animated )
+		{
+			pose = animated;
+			return true;
+		}
+		if ( renderer.Model?.Attachments.GetTransform( "gun_shield" ) is not { } local ) return false;
+		pose = renderer.WorldTransform.ToWorld( local );
+		return true;
+	}
+
 	internal void CancelNpcActions( string reason )
 	{
 		if ( !Networking.IsHost || IsProxy ) return;
 		CancelTraversal( reason, immediate: true );
 		CancelNpcOrdnance();
 		_melee.Cancel();
-		GetComponent<Titanfall2TitanKit>()?.CancelAiActions( reason );
+		_mortar.Cancel( this );
+		if ( GetComponent<Titanfall2TitanKit>() is { IsValid: true } kit )
+		{
+			kit.CancelAiActions( reason );
+			kit.ClearPlayerBurstAction();
+		}
 	}
 }

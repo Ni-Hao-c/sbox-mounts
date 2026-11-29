@@ -117,6 +117,7 @@ internal sealed class Titanfall2ActorPrefabLoader( Titanfall2ActorCatalogEntry d
 			npc.ReloadSeconds = data.ReloadSeconds;
 			if ( definition.Titan )
 			{
+				npc.TitanEmptyReloadSeconds = data.ReloadProfile.EmptySeconds;
 				npc.AttackRange = MathF.Min( data.Range, 2800 );
 				npc.DetectionRange = 4200;
 			}

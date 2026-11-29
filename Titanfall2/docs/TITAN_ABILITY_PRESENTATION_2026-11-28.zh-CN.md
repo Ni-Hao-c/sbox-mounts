@@ -12,7 +12,7 @@
 - 第一人称实物是 `models/weapons/titan_bt_rocket_pod/atpov_titan_monarch_pods.mdl`，包含 `titan_l_pod` 和 `titan_r_pod` 两组网格；使用自身 `CAMERA_BASE`。播放 `draw_seq → charge_seq → holster_seq`，保留主武器，不执行 `attack_seq` 上的枪口或抛壳回调。还原 `rp_monarch_pullout` / `rp_monarch_holster`，从武器脚本取充能/激活提示，不再误播 Monarch Upgrade Core。
 - 第三人称序列来自 Vanguard include `models/titans/medium/titan_medium_sp_core.mdl`：`mt_rearm_out → mt_rearm_charge → mt_rearm_in`。左右 `def_l_missile_root` / `def_r_missile_root` **以旋转**展开，不能只测骨头平移。机械声用 MDL `AE_CL_PLAYSOUND` 对应的 deploy/retract Start、Servo、Stop 3P 事件；本地驾驶员不会同时听见这套旁观者混音。
 - 原生检查发现原来的角色动画图把上半身技能复制进了全身状态机；每个角色动作双槽，帝王因此触发 s&box `StateMachine supports at most 64 states` 并回落到旧序列。现在有上半身蒙版的模型由技能层独占这类动作，不再重复占用全身槽位。
-- 手动触发使用独立的复制时间戳；AI 保留原有准备/提交/恢复时间线。离舱、角色失效或技能结束要回收临时肩架。现有挂载仍在技能接受时立即恢复资源，本轮只补表现；未移植 `rapid_rearm` 的 0.2s 变体、原版拒绝/冷却就绪提示或整套逐帧武器状态机。
+- 2026-11-28 的版本只补表现，仍在接受技能时立即恢复资源。2026-11-29 起，手动重整与表现使用同一个宿主时间戳，在肩架展开（约 0.53 s）和默认蓄力（0.5 s）完成后才刷新左右副手与闪避，并启动重整冷却。不补主武器弹药、不取消换弹、不改变射速计时，资源都就绪则拒绝，离舱/机体失效等在提交前取消且不消耗冷却。AI 在自己原有准备阶段结束时提交，不重复蓄力。`rapid_rearm` 的 0.2 s 变体以及原版其它副手的主武器许可窗口仍未移植。
 
 ## 七机体审计矩阵
 

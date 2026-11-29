@@ -113,9 +113,9 @@ public sealed partial class Titanfall2PilotMoveMode
 		var kit = GetComponent<Titanfall2PilotHoverKit>();
 		if ( kit is not { IsValid: true, Active: true } ) return false;
 		var conflict = IsZiplining || IsGrapplingActive || Mantle.IsActive || Wallrun.IsActive || Wallhang.IsActive || Slide.IsActive
-			|| Parkour is not { Equipped: true } || Controller.IsSwimming;
+			|| Parkour is not { Equipped: true } || Parkour.YieldedToSandbox || Controller.IsSwimming;
 		var active = kit.Step( Controller, conflict, _jumpBuffered, _wishDir, Settings, dt );
-		if ( active ) SyncParkourState();
+		if ( active ) { RecordJetUse(); Parkour?.StopFreefallJetSound(); SyncParkourState(); }
 		return active;
 	}
 

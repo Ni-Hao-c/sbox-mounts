@@ -374,9 +374,57 @@ internal static class Titanfall2PilotParkourRules
 		return ClampHorizontal( velocity.WithZ( 0 ), MaxHorizontalSpeed ).WithZ( MathF.Max( jumpZ, velocity.z ) );
 	}
 
-	/// <summary>Computes crisp mantle duration (0.24..0.40s) proportional to climb height.</summary>
-	internal static float ComputeMantleDuration( float climbHeight ) =>
-		Math.Clamp( 0.22f + MathF.Max( 0f, climbHeight ) * 0.0022f, 0.24f, 0.42f );
+	// Measured in retail pov_pete_core.mdl at 30 fps. Level's root rises 58.1112u;
+	// Both wrists settle around frame 13 of Below, near the Level/Idle height family.
+	internal const float MantleHangReach = 58.1112f;
+	internal const float MantleGrabDuration = 13f / 30f;
+	internal const float MantleGrabEnd = 13f / 40f;
+	internal const float MantleHangLoopDuration = 113f / 30f;
+	internal static bool RequiresMantleHang( float climbHeight ) => climbHeight >= 45f;
+
+	internal static float ComputeMantleDuration( float climbHeight ) => RequiresMantleHang( climbHeight ) ? 32f / 30f
+		: climbHeight < 16f ? 18f / 30f : 26f / 30f;
+
+	internal const float MantlePullForwardThreshold = 0.45f;
+
+	internal static bool AcceptMantlePull( float forward ) => forward >= MantlePullForwardThreshold;
+
+	internal static Vector3 SampleMantlePath( Vector3 start, Vector3 hang, Vector3 end, float progress, float grabEnd )
+	{
+		if ( grabEnd <= 0f ) return EvaluateMantlePosition( start, end, progress );
+		if ( grabEnd >= 1f )
+		{
+			var clamped = Math.Clamp( progress, 0f, 1f );
+			return Vector3.Lerp( start, hang, clamped * clamped * (3f - 2f * clamped), true );
+		}
+		if ( progress >= grabEnd ) return EvaluateMantlePosition( hang, end, (progress - grabEnd) / (1f - grabEnd) );
+		var t = Math.Clamp( progress / grabEnd, 0f, 1f );
+		// Host capsule adapter, not an application of model root translation.
+		return Vector3.Lerp( start, hang, t * t * (3f - 2f * t), true );
+	}
+
+	internal const float MantleMaxViewYawDegrees = 90f;
+
+	/// <summary>Keeps camera yaw within ±maxHalfAngle of facing into the wall (-wallNormal) without auto-recentering.</summary>
+	internal static float ClampMantleViewYaw( float eyeYaw, Vector3 wallNormal, float maxHalfAngle = MantleMaxViewYawDegrees )
+	{
+		var intoWall = -wallNormal.WithZ( 0 );
+		if ( !float.IsFinite( eyeYaw ) || intoWall.LengthSquared < 0.01f ) return eyeYaw;
+		var wallYaw = Rotation.LookAt( intoWall.Normal ).Yaw();
+		var delta = Angles.NormalizeAngle( eyeYaw - wallYaw );
+		if ( MathF.Abs( delta ) <= maxHalfAngle ) return eyeYaw;
+		return Angles.NormalizeAngle( wallYaw + Math.Clamp( delta, -maxHalfAngle, maxHalfAngle ) );
+	}
+
+	internal static Vector3 MantleWallFacing( Vector3 wallNormal, Vector3 facing, Vector3 previous )
+	{
+		var tangent = Vector3.Cross( Vector3.Up, wallNormal.WithZ( 0 ) ).Normal;
+		if ( tangent.LengthSquared < 0.5f ) return Vector3.Zero;
+		var reference = previous.LengthSquared > 0.5f ? previous : facing;
+		return Vector3.Dot( tangent, reference ) >= 0f ? tangent : -tangent;
+	}
+
+	internal static bool WantsEquippedSprint( Vector3 localInput, bool ducked, bool busy ) => !ducked && !busy && localInput.x > 0.5f;
 
 	/// <summary>Two-phase ledge climb curve: clear the vertical lip first, then pull horizontally onto the platform.</summary>
 	internal static Vector3 EvaluateMantlePosition( Vector3 startPos, Vector3 endPos, float progress )
@@ -457,6 +505,12 @@ internal static class Titanfall2PilotParkourRules
 		}
 		return float.Lerp( 1f, target, adsScale );
 	}
+
+	// Retail client.dll registration at 0x180864030/0x180864070 and checks at 0x180204C2C/0x180204CBC.
+	internal const float FreefallSoundHeight = 200f;
+	internal const float FreefallSoundAutoplay = 1f;
+	internal static bool ShouldPlayFreefallSound( bool usedJet, bool alreadyPlayed, float downwardSeconds, bool clearToHeight ) =>
+		!usedJet && !alreadyPlayed && downwardSeconds > 0f && (clearToHeight || downwardSeconds > FreefallSoundAutoplay);
 
 	/// <summary>Cushions high-speed downward velocity just before touchdown so Jump Kit pilots take no fall damage.</summary>
 	internal static float CushionFallSpeed( float verticalVelocity ) =>

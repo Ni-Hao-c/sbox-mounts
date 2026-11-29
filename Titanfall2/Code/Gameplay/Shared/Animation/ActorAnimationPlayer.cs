@@ -46,7 +46,7 @@ internal static class Titanfall2ActorPhaseRules
 /// MDL53 role sequences with original 3x3 aim grids, authored masks, and phase-locked
 /// two-slot selectors. Source 1 acttables and IK descriptors are not interchangeable.
 /// </summary>
-internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
+internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 {
 	readonly SkinnedModelRenderer _renderer;
 	readonly Dictionary<string, Clip> _clips = new( StringComparer.OrdinalIgnoreCase );
@@ -60,6 +60,9 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 	readonly Graph _graph;
 	readonly Channel _body = new( "body" ), _upper = new( "upper" ), _reload = new( "reload" ), _flinch = new( "flinch" ), _action = new( "action" ), _actionAdditive = new( "action_add" );
 	bool _reloadRequested;
+	const string BodyBlendSecondsParameter = "body_blend_seconds";
+	readonly bool _compactBodySelector;
+	float _bodyBlendSeconds = 0.12f;
 	sealed class Channel( string name )
 	{
 		public readonly string Name = name;
@@ -73,8 +76,10 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 		public bool PhaseLocked;
 		public float PhaseLockRemaining;
 	}
+	internal bool OwnsRenderer => _renderer.IsValid() && _renderer.Animation.Graph == _graph;
 	public string Current => _body.Clip;
-	public float Duration( string role ) => _clips.GetValueOrDefault( role ?? "" )?.Duration ?? 0;
+	public float Duration( string role ) => role is not null && _movement.TryGetValue( role, out var grid )
+		? grid.Cells[1].Duration : _clips.GetValueOrDefault( role ?? "" )?.Duration ?? 0;
 	public bool Has( string role ) => role is not null && _clips.ContainsKey( role );
 	public bool Finished => _body.Cycles[_body.Slot] >= 1;
 	public float Cycle => NormalizedCycle( _body.Cycles[_body.Slot], _body.Loop );
@@ -87,15 +92,17 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 	internal float ReloadWeight => _reload.Weight;
 	internal float FireWeight => _upper.Weight;
 
-	public Titanfall2ActorAnimationPlayer( SkinnedModelRenderer renderer, Titanfall2ActorAnimationData data )
+	public Titanfall2ActorAnimationPlayer( SkinnedModelRenderer renderer, Titanfall2ActorAnimationData data, bool enableGruntDepth = true )
 	{
 		_renderer = renderer;
+		var gruntDepth = enableGruntDepth && data.GruntRig && Titanfall2Options.GetBool( "SBOX_TITANFALL2_GRUNT_ANIMATION_DEPTH", true );
 		var skeleton = Skeleton.Load( data.Skeleton );
 		if ( !skeleton.IsValid() ) throw new InvalidDataException( "Actor skeleton unavailable" );
 		foreach ( var metadata in data.Clips )
 		{
 			// Missing authored gesture masks must not turn a hurt delta into an
 			// arbitrary full-body overlay. Its AG2 clip retains the original delta.
+			if ( !gruntDepth && ModelLoader.IsGruntTurnRole( metadata.Role ) ) continue;
 			if ( metadata.Role == ModelLoader.FlinchRole && (!metadata.Additive || string.IsNullOrEmpty( metadata.BoneMask )) ) continue;
 			if ( string.IsNullOrEmpty( metadata.Path ) || Clip.Load( metadata.Path ) is not { } clip ) continue;
 			_clips[metadata.Role] = clip;
@@ -105,8 +112,13 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 		if ( !Has( ModelLoader.IdleRole ) ) throw new InvalidDataException( "Actor idle unavailable" );
 		var bones = renderer.Model.Bones.AllBones.ToArray();
 		HasUpperMask = bones.Any( bone => bone.Name.Contains( "spine", StringComparison.OrdinalIgnoreCase ) || bone.Name.Contains( "chest", StringComparison.OrdinalIgnoreCase ) );
+		// Do not let optional turns push the two-slot selector past AG2's 64 states.
+		var bodyRoleCount = _clips.Keys.Count( x => x != ModelLoader.FlinchRole && (!HasUpperMask || !ModelLoader.IsUpperTitanActionRole( x )) );
+		if ( bodyRoleCount > 32 )
+			foreach ( var role in _clips.Keys.Where( ModelLoader.IsGruntTurnRole ).ToArray() ) { _clips.Remove( role ); _metadata.Remove( role ); }
 		var builder = Graph.Builder;
 		builder.Skeleton = skeleton.Name;
+		if ( gruntDepth ) InitializeGruntDepth( data, builder );
 		// AG2 requires every control parameter before the first pose/graph node.
 		var choicesByChannel = new Dictionary<Channel, (string Role, int Slot)[]>();
 		var keysByChannel = new Dictionary<Channel, string[]>();
@@ -125,18 +137,23 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 		Parameters( _flinch, [ModelLoader.FlinchRole], true );
 		Parameters( _action, _clips.Keys.Where( x => SelectUpperActionLane( x, HasUpperMask, _metadata[x].Additive, out var add ) && !add ), true );
 		Parameters( _actionAdditive, _clips.Keys.Where( x => SelectUpperActionLane( x, HasUpperMask, _metadata[x].Additive, out var add ) && add ), true );
+		_compactBodySelector = choicesByChannel[_body].Length > GraphBuilder.StateMachineBuilder.MaxStates;
+		var bodyBlendSeconds = _compactBodySelector
+			? builder.AddControlParameter( BodyBlendSecondsParameter, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0.12f, Min = 0, Max = 2 } )
+			: default;
 		foreach ( var aim in _aims.Values )
 			aimParameters[aim.Id] = Enumerable.Range( 0, 2 ).Select( axis => builder.AddControlParameter( $"aim_{aim.Id}_{axis}",
 				GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0, Min = -360, Max = 360 } ) ).ToArray();
 		foreach ( var aim in _aims.Values ) aimNodes[aim.Id] = BuildGrid( aim );
-		var body = Selector( _body, false );
+		var body = _compactBodySelector ? CompactBodySelector( bodyBlendSeconds ) : Selector( _body, false );
 		var layers = builder.Layers( body.Build() );
 		AddOverlay( _upper );
 		AddOverlay( _reload );
 		AddOverlay( _flinch );
 		AddOverlay( _action );
 		AddOverlay( _actionAdditive );
-		_graph = builder.Create( layers, "Titanfall 2 actor layers" );
+		GraphBuilder.Node composed = layers;
+		_graph = builder.Create( _gruntRig?.Compose( builder, composed ) ?? composed, "Titanfall 2 actor layers" );
 		renderer.Animation.Graph = _graph;
 		renderer.UseAnimGraph = true;
 		Play( ModelLoader.IdleRole, loop: true );
@@ -180,7 +197,7 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 		}
 		GraphBuilder.Node RolePose( string role, GraphBuilder.Node time )
 		{
-			GraphBuilder.Node pose = builder.TimeControlledClip( _clips[role], time, new() { SampleRootMotion = false } );
+			GraphBuilder.Node pose = SampleBody( builder, role, time );
 			var metadata = _metadata[role];
 			if ( metadata.AimLayers is not { Length: > 0 } ) return pose;
 			var sequence = builder.Layers( pose );
@@ -188,6 +205,35 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 				sequence.AddLayer( aimNodes[aim.Id], new() { BlendMode = GraphBuilder.LayerBlendMode.Additive,
 					BoneMask = string.IsNullOrEmpty( aim.BoneMask ) ? default : builder.BoneMask( aim.BoneMask ), IgnoreEvents = true } );
 			return sequence;
+		}
+		GraphBuilder.StateMachineBuilder CompactBodySelector( GraphBuilder.Node blendSeconds )
+		{
+			// Wide Titan locomotion catalogs exceed 64 per-clip states. A pose selector
+			// latches on entry, so one state per slot keeps the outgoing role pinned while
+			// the other slot selects the next role. The same host-side fade/phase rules apply.
+			var machine = builder.StateMachine();
+			var id = ids[_body];
+			var choices = choicesByChannel[_body];
+			var keys = keysByChannel[_body];
+			var states = new GraphBuilder.StateMachineBuilder.State[2];
+			var selectSlot = new GraphBuilder.Node[2];
+			for ( var slot = 0; slot < 2; slot++ )
+			{
+				var selector = builder.Selector();
+				var slotKeys = new List<string>();
+				for ( var i = slot; i < choices.Length; i += 2 )
+				{
+					var key = keys[i];
+					selector.Add( RolePose( choices[i].Role, timesByChannel[_body][slot] ), builder.IdCompare( id, key ) );
+					slotKeys.Add( key );
+				}
+				selectSlot[slot] = builder.IdCompare( id, slotKeys );
+				states[slot] = machine.AddState( selector );
+			}
+			for ( var slot = 0; slot < 2; slot++ )
+				machine.AddTransition( states[1 - slot], states[slot], selectSlot[slot],
+					new GraphBuilder.TransitionSettings { Duration = 0.12f, DurationOverride = blendSeconds, ClampDuration = false, CanBeForced = true } );
+			return machine;
 		}
 		GraphBuilder.StateMachineBuilder Selector( Channel channel, bool overlay )
 		{
@@ -265,6 +311,8 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 	{
 		_body.Cycles[_body.Slot] = float.IsFinite( cycle ) ? Math.Max( 0, cycle ) : 0;
 		_body.PhaseLocked = false;
+		_bodyEventStart = false;
+		_presentedBodyCycle = _body.Cycles[_body.Slot];
 		if ( _renderer.IsValid() && _renderer.Animation.IsValid )
 			_renderer.Animation.Parameters.TrySet( $"body_cycle{_body.Slot}", NormalizedCycle( _body.Cycles[_body.Slot], _body.Loop ) );
 	}
@@ -296,6 +344,13 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 	}
 	public void ClearActionOverlay() { _action.Active = false; _actionAdditive.Active = false; }
 	public void ClearOverlays() { _upper.Active = false; _reload.Active = false; _flinch.Active = false; _action.Active = false; _actionAdditive.Active = false; _reloadRequested = false; }
+
+	internal void ResetAfterNativeBody()
+	{
+		ClearOverlays();
+		_upper.Weight = _reload.Weight = _flinch.Weight = _action.Weight = _actionAdditive.Weight = 0;
+		Play( ModelLoader.IdleRole, loop: true, restart: true );
+	}
 	void Select( Channel channel, string role, float rate, bool loop, bool restart )
 	{
 		if ( !Has( role ) ) return;
@@ -305,28 +360,37 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 				&& ModelLoader.IsLocomotionRole( channel.Clip )
 				&& ModelLoader.IsLocomotionRole( role );
 			var phase = preservePhase ? Titanfall2ActorPhaseRules.NormalizePhase( channel.Cycles[channel.Slot] ) : 0;
+			if ( channel == _body ) { _bodyEventStart = !preservePhase; _presentedBodyCycle = phase; }
 			var oldFadeOut = channel.Clip is not null ? _metadata.GetValueOrDefault( channel.Clip )?.Sequence?.FadeOut ?? 0.12f : 0.12f;
 			var newFadeIn = _metadata.GetValueOrDefault( role )?.Sequence?.FadeIn ?? 0.12f;
+			if ( channel == _body ) _bodyBlendSeconds = Titanfall2ActorPhaseRules.ComputeTransitionDuration( newFadeIn, oldFadeOut, preservePhase, overlay: false );
 			channel.Clip = role;
 			channel.Slot = 1 - channel.Slot;
 			channel.Roles[channel.Slot] = role;
 			channel.Cycles[channel.Slot] = phase;
 			channel.PhaseLocked = preservePhase;
-			channel.PhaseLockRemaining = preservePhase
-				? Titanfall2ActorPhaseRules.ComputeTransitionDuration( newFadeIn, oldFadeOut, locomotionToLocomotion: true, overlay: false )
-				: 0;
+			channel.PhaseLockRemaining = preservePhase ? _bodyBlendSeconds : 0;
 		}
 		channel.Active = true;
 		channel.Loop = loop;
 		channel.Rates[channel.Slot] = float.IsFinite( rate ) ? Math.Clamp( rate, 0.01f, 8 ) : 1;
 	}
-	public void Tick()
+	public void Tick( Titanfall2Npc npc = null )
 	{
-		if ( !_renderer.IsValid() || !_renderer.Animation.IsValid ) return;
+		if ( !OwnsRenderer || !_renderer.UseAnimGraph || !_renderer.Animation.IsValid ) return;
 		var dt = _lastTick == Time.NowDouble ? 0 : MathF.Max( 0, Time.Delta );
 		_lastTick = Time.NowDouble;
 		_aimCurrent = Titanfall2ActorPhaseRules.StepAim( _aimCurrent, _aimTarget, _aimTurnRate, dt );
 		var parameters = _renderer.Animation.Parameters;
+		if ( _compactBodySelector ) parameters.TrySet( BodyBlendSecondsParameter, _bodyBlendSeconds );
+		if ( HasMovementGrid )
+		{
+			parameters.TrySet( ForwardYaw, _forwardYaw );
+			parameters.TrySet( BackwardYaw, _backwardYaw );
+		}
+		var bodySample = _body.Cycles[_body.Slot];
+		var eventFrom = _bodyEventStart ? -0.000001 : _presentedBodyCycle;
+		if ( dt > 0 ) _bodyEventStart = false;
 		foreach ( var aim in _aims.Values )
 			for ( var axis = 0; axis < 2; ++axis )
 			{
@@ -369,11 +433,18 @@ internal sealed class Titanfall2ActorAnimationPlayer : IDisposable
 				if ( Duration( role ) > 0 ) channel.Cycles[slot] += dt * channel.Rates[slot] / Duration( role );
 			}
 		}
+		if ( dt > 0 )
+		{
+			var eventTo = !_body.Loop && _body.Cycles[_body.Slot] >= 1 ? 1.0 : bodySample;
+			DispatchPresentationEvents( eventFrom, eventTo, npc );
+			_presentedBodyCycle = eventTo;
+		}
+		_gruntRig?.Update( _renderer, npc, _body.Clip, ReloadWeight, dt );
 	}
 	static float NormalizedCycle( double cycle, bool loop ) => (float)(loop ? Titanfall2ActorPhaseRules.NormalizePhase( cycle ) : Math.Clamp( cycle, 0, 1 ));
 	public void Dispose()
 	{
-		if ( _renderer.IsValid() && _renderer.Animation.Graph == _graph ) { _renderer.Animation.Graph = null; _renderer.UseAnimGraph = false; }
+		if ( OwnsRenderer ) { _renderer.Animation.Graph = null; _renderer.UseAnimGraph = false; }
 		_graph?.Dispose();
 	}
 }

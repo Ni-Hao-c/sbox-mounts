@@ -100,6 +100,10 @@ public readonly record struct Titanfall2PilotSettings
 	// Retail Miles sound event keys from pilot_base.set / pilot_medium.set.
 	// Jump/Wallrun Start and End are muted in the retail bank. Jet_Start_1P is
 	// different: only its first layer is muted; chuff and pitched impact are audible.
+	public string SoundFreefallStart1P { get; init; }
+	public string SoundFreefallStart3P { get; init; }
+	public string SoundFreefallBody1P { get; init; }
+	public string SoundFreefallBody3P { get; init; }
 	public string SoundJumpJetStart1P { get; init; }
 	public string SoundJumpJetStart3P { get; init; }
 	public string SoundJumpJetBody1P { get; init; }
@@ -205,6 +209,10 @@ public readonly record struct Titanfall2PilotSettings
 		HoverMeterRate = 1f,
 		HoverStrafeScale = 3f,
 		HoverSafety = 0.25f,
+		SoundFreefallStart1P = "Jumpjet_Freefall_Start_1P",
+		SoundFreefallStart3P = "Jumpjet_Freefall_Start_3P",
+		SoundFreefallBody1P = "Jumpjet_Freefall_Body_1P",
+		SoundFreefallBody3P = "Jumpjet_Freefall_Body_3P",
 		SoundJumpJetStart1P = "Jumpjet_Jump_Start_1P",
 		SoundJumpJetStart3P = "Jumpjet_Jump_Start_3P",
 		SoundJumpJetBody1P = "Jumpjet_Jump_Body_1P",
@@ -298,6 +306,10 @@ public readonly record struct Titanfall2PilotSettings
 			SlideFovScale = GlobalFloat( "slideFOVScale", settings.SlideFovScale, 1f, 1.35f ),
 			SlideFovLerpInTime = GlobalFloat( "slideFOVLerpInTime", settings.SlideFovLerpInTime, 0.05f, 1f ),
 			SlideFovLerpOutTime = GlobalFloat( "slideFOVLerpOutTime", settings.SlideFovLerpOutTime, 0.05f, 1f ),
+			SoundFreefallStart1P = GlobalString( "sound_freefall_start_1p", settings.SoundFreefallStart1P ),
+			SoundFreefallStart3P = GlobalString( "sound_freefall_start_3p", settings.SoundFreefallStart3P ),
+			SoundFreefallBody1P = GlobalString( "sound_freefall_body_1p", settings.SoundFreefallBody1P ),
+			SoundFreefallBody3P = GlobalString( "sound_freefall_body_3p", settings.SoundFreefallBody3P ),
 			SoundJumpJetStart1P = GlobalString( "sound_jumpjet_jump_start_1p", settings.SoundJumpJetStart1P ),
 			SoundJumpJetStart3P = GlobalString( "sound_jumpjet_jump_start_3p", settings.SoundJumpJetStart3P ),
 			SoundJumpJetBody1P = GlobalString( "sound_jumpjet_jump_body_1p", settings.SoundJumpJetBody1P ),

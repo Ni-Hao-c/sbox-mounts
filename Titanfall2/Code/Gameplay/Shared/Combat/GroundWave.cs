@@ -4,7 +4,10 @@ public sealed class Titanfall2GroundWave : Component
 {
 	[Property] public Titanfall2Npc Actor { get; set; }
 	[Property] public bool Flame { get; set; }
+	[Property] public string MountIdent { get; set; } = "titanfall2";
 	GameObject _attacker;
+	Vector3? _previousFirewallPatch;
+	float _nextArcSegment;
 	Vector3 _direction;
 	float _distance;
 	float _patchDistance;
@@ -20,6 +23,7 @@ public sealed class Titanfall2GroundWave : Component
 		var wave = go.AddComponent<Titanfall2GroundWave>();
 		wave.Actor = actor;
 		wave.Flame = flame;
+		wave.MountIdent = actor.MountIdent;
 		wave._attacker = attacker;
 		var planar = direction.WithZ( 0 );
 		wave._direction = planar.LengthSquared > 0.01f ? planar.Normal : actor.WorldRotation.Forward;
@@ -30,7 +34,14 @@ public sealed class Titanfall2GroundWave : Component
 	protected override void OnStart()
 	{
 		if ( Application.IsDedicatedServer || Application.IsHeadless ) return;
-		Titanfall2CombatEffects.Burst( GameObject, Flame ? new Color( 1, 0.3f, 0.05f ) : new Color( 0.2f, 0.65f, 1 ), 36, 100, 14, 2 );
+		// The emitter follows the replicated wave and is disposed with it on a wall hit or expiry.
+		var audio = new GameObject( GameObject, false, "TF2 Wave Travel" );
+		audio.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		audio.LocalTransform = global::Transform.Zero;
+		audio.AddComponent<Titanfall2SoundEventEmitter>().Play( MountIdent,
+			Flame ? Titanfall2TitanSkillEffects.FirewallTravel : Titanfall2TitanSkillEffects.ArcTravel,
+			false, WorldPosition, sustain: !Flame );
+		audio.Enabled = true;
 	}
 
 	protected override void OnFixedUpdate()
@@ -51,9 +62,19 @@ public sealed class Titanfall2GroundWave : Component
 			Titanfall2GasCanister.IgniteInRadius( Scene, WorldPosition, 200f, _attacker );
 			if ( _distance < _patchDistance ) return;
 			_patchDistance = _distance + 120;
-			var settings = new Titanfall2ProjectileSettings { Behavior = Titanfall2ProjectileBehavior.ThermiteBurn, SplashRadius = 85, SplashDamage = 30, Tint = new Color( 1, 0.3f, 0.06f ) };
+			var previous = _previousFirewallPatch ?? (ground.EndPosition - _direction * MathF.Min( travel, 24f ));
+			PresentSegment( ground.EndPosition, previous, WorldRotation );
+			_previousFirewallPatch = ground.EndPosition;
+			// The continuous strip supplies the FX instead of a separate generic Firestar at every damage patch.
+			var settings = new Titanfall2ProjectileSettings { Behavior = Titanfall2ProjectileBehavior.ThermiteBurn,
+				SplashRadius = 85, SplashDamage = 30, Tint = new Color( 1, 0.3f, 0.06f ), HazardEffect = "" };
 			Titanfall2AreaHazard.Spawn( Scene, WorldPosition, settings, 30, 200, _attacker, Actor.GameObject, Actor.GameObject );
 			return;
+		}
+		if ( _distance >= _nextArcSegment )
+		{
+			_nextArcSegment = _distance + Titanfall2TitanSkillEffects.ArcSegmentSpacing;
+			PresentSegment( ground.EndPosition, ground.EndPosition, WorldRotation );
 		}
 		foreach ( var obj in Scene.FindInPhysics( new Sphere( WorldPosition, 110 ) ) )
 		{
@@ -70,5 +91,13 @@ public sealed class Titanfall2GroundWave : Component
 			damage.Tags.Add( "shock" ); damage.Tags.Add( "projectile" );
 			Titanfall2HostDamage.Deal( (IDamageable)receiver, damage );
 		}
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	void PresentSegment( Vector3 origin, Vector3 previous, Rotation rotation )
+	{
+		if ( Flame ) Titanfall2TitanSkillEffects.At( Scene, MountIdent, Titanfall2TitanSkillEffects.Firewall, origin,
+			rotation, Titanfall2TitanSkillEffects.FirewallPatchSeconds, previous );
+		else Titanfall2TitanSkillEffects.At( Scene, MountIdent, Titanfall2TitanSkillEffects.ArcWave, origin, rotation, 2f );
 	}
 }

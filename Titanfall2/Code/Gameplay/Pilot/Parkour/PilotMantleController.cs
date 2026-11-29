@@ -5,10 +5,21 @@ internal sealed class Titanfall2PilotMantleController
 {
 	internal bool IsActive { get; private set; }
 	internal Vector3 WallNormal { get; private set; }
+	internal bool IsLedgeHang { get; private set; }
+	internal bool IsHigh => IsActive && _high;
+	internal string PoseRole => IsLedgeHang ? "hang" : _high ? !_waitCompleted ? _grabRole : _pullRole : _pullRole;
+	internal float PoseProgress => IsLedgeHang ? HangCycle : !_high ? Progress : !_waitCompleted
+		? Math.Clamp( _elapsed / MathF.Max( _grabDuration, 0.001f ), 0f, 1f ) * _grabPoseEnd
+		: Math.Clamp( (_elapsed - _grabDuration) / (_duration - _grabDuration), 0f, 1f );
+	internal float HangCycle => (_hangElapsed / _hangLoopDuration) % 1f;
 	internal float Progress => IsActive && _duration > 0.01f ? Math.Clamp( _elapsed / _duration, 0f, 1f ) : 0f;
 
 	Vector3 _start;
-	Vector3 _end;
+	Vector3 _end, _hang;
+	bool _high, _waitCompleted;
+	string _grabRole, _pullRole;
+	float _grabDuration, _grabPoseEnd, _hangElapsed;
+	float _hangLoopDuration = Titanfall2PilotParkourRules.MantleHangLoopDuration;
 	float _duration;
 	float _elapsed;
 	TimeUntil _cooldownUntil;
@@ -17,17 +28,18 @@ internal sealed class Titanfall2PilotMantleController
 	internal void Reset()
 	{
 		StopPresentation();
-		IsActive = false;
+		IsActive = IsLedgeHang = _high = _waitCompleted = false;
 		WallNormal = Vector3.Zero;
 		_start = Vector3.Zero;
-		_end = Vector3.Zero;
+		_end = _hang = Vector3.Zero;
 		_duration = 0f;
-		_elapsed = 0f;
+		_elapsed = _grabDuration = _hangElapsed = 0f;
+		_grabRole = _pullRole = null;
 	}
 
 	internal bool TryStart( Titanfall2PilotMoveMode host )
 	{
-		if ( _cooldownUntil > 0f || host.Slide.IsActive ) return false;
+		if ( IsActive || _cooldownUntil > 0f || host.Slide.IsActive ) return false;
 		var eyeForward = host.EyeForwardFlat();
 		// Require pushing toward the ledge or actively pressing jump against it.
 		var pushingForward = host.WishDir.LengthSquared > 0.01f && Vector3.Dot( host.WishDir, eyeForward ) > 0.35f;
@@ -37,6 +49,11 @@ internal sealed class Titanfall2PilotMantleController
 		var reach = halfWidth + 18f;
 		var wallProbeOrigin = host.WorldPosition + Vector3.Up * 38f;
 		var wallHit = host.TraceWallRay( wallProbeOrigin, wallProbeOrigin + eyeForward * reach );
+		if ( !wallHit.Hit && !wallHit.StartedSolid )
+		{
+			wallProbeOrigin = host.WorldPosition + Vector3.Up * 22f;
+			wallHit = host.TraceWallRay( wallProbeOrigin, wallProbeOrigin + eyeForward * reach );
+		}
 		if ( !wallHit.Hit || wallHit.StartedSolid || wallHit.Normal.z >= Titanfall2PilotParkourRules.WalkableNormalZ || Titanfall2PilotMoveMode.IsNoClimb( wallHit ) )
 			return false;
 
@@ -62,10 +79,27 @@ internal sealed class Titanfall2PilotMantleController
 		if ( hullCheck.StartedSolid || hullCheck.Hit ) return false;
 		// Endpoint clearance alone misses overhangs. Sweep the complete curved path
 		// before taking control, and sweep again while moving for dynamic obstacles.
-		var previous = host.WorldPosition;
+		var start = host.WorldPosition;
+		var high = Titanfall2PilotParkourRules.RequiresMantleHang( climbHeight );
+		var hang = start.WithZ( MathF.Max( start.z, ledgeHit.HitPosition.z - Titanfall2PilotParkourRules.MantleHangReach ) );
+		var crouched = host.Controller.IsDucking;
+		var grabRole = crouched ? "tall_crouch" : "tall";
+		var pullRole = high ? (crouched ? "high_crouch" : "high") : Titanfall2PilotTraversalPresentation.SelectRole( climbHeight, crouched );
+		var grabDuration = high && hang.z > start.z ? Titanfall2PilotParkourRules.MantleGrabDuration : 0f;
+		var grabPoseEnd = Titanfall2PilotParkourRules.MantleGrabEnd;
+		if ( grabDuration > 0f && Titanfall2PilotTraversalPresentation.TryGetAuthoredClip( host, grabRole, out var grab )
+			&& grab.HandContactFrame is > 0 and var contact && contact < grab.FrameCount && grab.FrameRate > 0f )
+		{
+			grabDuration = contact / grab.FrameRate;
+			grabPoseEnd = contact / (grab.FrameCount - 1f);
+		}
+		var pullDuration = RetailDuration( host, pullRole, Titanfall2PilotParkourRules.ComputeMantleDuration( climbHeight ) );
+		var duration = grabDuration + pullDuration;
+		var grabEnd = grabDuration / duration;
+		var previous = start;
 		for ( var i = 1; i <= 24; ++i )
 		{
-			var next = Titanfall2PilotParkourRules.EvaluateMantlePosition( host.WorldPosition, destPos, i / 24f );
+			var next = Titanfall2PilotParkourRules.SampleMantlePath( start, hang, destPos, i / 24f, grabEnd );
 			var trace = host.TracePilotHull( previous, next );
 			if ( trace.StartedSolid || trace.Hit ) return false;
 			previous = next;
@@ -75,31 +109,45 @@ internal sealed class Titanfall2PilotMantleController
 		host.Wallhang.End( host, playDetachSound: false );
 		host.Slide.End( host, playStopSound: false );
 		IsActive = true;
-		_start = host.WorldPosition;
+		_start = start;
+		_hang = hang;
+		_high = high;
 		_end = destPos;
 		WallNormal = wallNormalFlat.Normal;
-		_duration = Titanfall2PilotParkourRules.ComputeMantleDuration( climbHeight );
-		_elapsed = 0f;
+		_duration = duration;
+		_grabDuration = grabDuration;
+		_elapsed = _hangElapsed = 0f;
+		_grabPoseEnd = grabPoseEnd;
+		_hangLoopDuration = RetailDuration( host, "hang", Titanfall2PilotParkourRules.MantleHangLoopDuration );
+		_grabRole = grabRole;
+		_pullRole = pullRole;
+		var immediatePull = _high && _grabDuration == 0f && Titanfall2PilotParkourRules.AcceptMantlePull( host.RawInput.x );
+		IsLedgeHang = _high && _grabDuration == 0f && !immediatePull;
+		_waitCompleted = immediatePull;
 		_presentation = Titanfall2PilotTraversalPresentation.Begin( host, climbHeight );
 		host.OnMantleStarted();
 		host.Controller.Body.Velocity = Vector3.Zero;
 		host.Controller.PreventGrounding( _duration + 0.05f );
-		host.Parkour?.PlayMovementSound( climbHeight > 54f ? host.Settings.SoundMantleMedium : host.Settings.SoundMantleLow, host.Settings.SoundMantle3P );
+		if ( !_high ) host.Parkour?.PlayWarmedMantleSound( host, host.Settings.SoundMantleMedium, host.Settings.SoundMantle3P );
+		else if ( immediatePull ) host.Parkour?.PlayWarmedMantleSound( host, host.Settings.SoundMantleLow, host.Settings.SoundMantle3P );
+		else if ( !IsLedgeHang ) host.Parkour?.PlayWarmedMantleSound( host, "mantle_extralow", host.Settings.SoundMantle3P );
+		else host.Parkour?.PlayWarmedMantleSound( host, "mantle_idle" );
 		host.SyncParkourState();
 		return true;
 	}
 
 	internal bool TryVaultCancel( Titanfall2PilotMoveMode host, Rigidbody body )
 	{
-		if ( !host.HasJumpBuffered || _duration <= 0f || (_elapsed / _duration) < 0.25f )
+		if ( !host.HasJumpBuffered || _duration <= 0f || (_high ? !IsLedgeHang : Progress < 0.25f) )
 			return false;
 
 		var settings = host.Settings;
 		host.ConsumeJumpBuffer();
-		IsActive = false;
-		StopPresentation();
+		var fromHang = IsLedgeHang;
+		var dir = fromHang ? WallNormal : host.EyeForwardFlat();
+		Reset();
+		_cooldownUntil = host.Settings.TraversalCooldown;
 		host.ResetAirJumpAfterVault();
-		var dir = host.EyeForwardFlat();
 		host.ApplyPilotJump( dir * MathF.Max( settings.SprintSpeed, 280f )
 			+ Vector3.Up * Titanfall2PilotParkourRules.JumpSpeedForHeight( settings.JumpHeight, settings.WorldGravity ), 0.15f );
 		host.Parkour?.TriggerThrusterBurst( 0.9f );
@@ -110,45 +158,90 @@ internal sealed class Titanfall2PilotMantleController
 
 	internal void Step( Titanfall2PilotMoveMode host, float dt )
 	{
+		var body = host.Controller.Body;
 		var oldProgress = Progress;
-		var nextElapsed = _elapsed + MathF.Max( dt, 0 );
-		var progress = _duration > 0.01f ? Math.Clamp( nextElapsed / _duration, 0f, 1f ) : 1f;
+		var holdPhase = _grabDuration / _duration;
+		var stepDt = MathF.Max( dt, 0f );
+		if ( IsLedgeHang )
+		{
+			// Raw forward input is intentional: camera yaw can look up to 90 deg left/right while holding.
+			var ledge = host.TraceWallRay( _end + Vector3.Up * 5f, _end - Vector3.Up * 6f );
+			if ( host.RawInput.x < -0.5f || !ledge.Hit || ledge.StartedSolid
+				|| ledge.Normal.z < Titanfall2PilotParkourRules.WalkableNormalZ || Titanfall2PilotMoveMode.IsNoClimb( ledge )
+				|| MathF.Abs( ledge.HitPosition.z - (_end.z - 2f) ) > 2f )
+			{
+				Abort( host );
+				return;
+			}
+			if ( !Titanfall2PilotParkourRules.AcceptMantlePull( host.RawInput.x ) )
+			{
+				_hangElapsed += stepDt;
+				body.Velocity = Vector3.Zero;
+				return;
+			}
+			IsLedgeHang = false;
+			_waitCompleted = true;
+			host.Parkour?.PlayWarmedMantleSound( host, host.Settings.SoundMantleLow, host.Settings.SoundMantle3P );
+			host.Controller.PreventGrounding( _duration * (1f - holdPhase) + 0.05f );
+		}
+
+		var rawNextElapsed = _elapsed + stepDt;
+		if ( _high && !_waitCompleted && rawNextElapsed >= _grabDuration
+			&& Titanfall2PilotParkourRules.AcceptMantlePull( host.RawInput.x ) )
+		{
+			// Holding W across the grab-to-pull boundary transitions straight into pull-up without pausing in hang.
+			_waitCompleted = true;
+			host.Parkour?.PlayWarmedMantleSound( host, host.Settings.SoundMantleLow, host.Settings.SoundMantle3P );
+			host.Controller.PreventGrounding( MathF.Max( _duration - rawNextElapsed, 0f ) + 0.05f );
+		}
+
+		var cap = _high && !_waitCompleted ? holdPhase : 1f;
+		var nextElapsed = MathF.Min( rawNextElapsed, _duration * cap );
+		var progress = nextElapsed >= _duration * cap ? cap : nextElapsed / _duration;
 		var steps = Math.Clamp( (int)MathF.Ceiling( (progress - oldProgress) * 24f ), 1, 24 );
 		var previous = host.WorldPosition;
 		for ( var i = 1; i <= steps; ++i )
 		{
 			var sample = float.Lerp( oldProgress, progress, i / (float)steps );
-			var next = Titanfall2PilotParkourRules.EvaluateMantlePosition( _start, _end, sample );
+			var next = Titanfall2PilotParkourRules.SampleMantlePath( _start, _hang, _end, sample, holdPhase );
 			var trace = host.TracePilotHull( previous, next );
-			if ( trace.StartedSolid || trace.Hit )
-			{
-				IsActive = false;
-				StopPresentation();
-				_cooldownUntil = host.Settings.TraversalCooldown;
-				host.Controller.PreventGrounding( 0.05f );
-				host.Controller.Body.Velocity = Vector3.Zero;
-				host.SyncParkourState();
-				return;
-			}
-			host.Controller.Body.WorldPosition = next;
+			if ( trace.StartedSolid || trace.Hit ) { Abort( host ); return; }
+			body.WorldPosition = next;
 			host.WorldPosition = next;
 			previous = next;
 		}
 		_elapsed = nextElapsed;
-		host.Controller.Body.Velocity = Vector3.Zero;
+		body.Velocity = Vector3.Zero;
 
-		if ( progress >= 1f )
+		if ( _high && !_waitCompleted && progress >= holdPhase )
 		{
-			IsActive = false;
-			StopPresentation();
-			_cooldownUntil = host.Settings.TraversalCooldown;
-			host.OnMantleCompleted();
-			// Preserve snappy forward momentum cresting the ledge.
-			var forward = (_end - _start).WithZ( 0 );
-			if ( forward.LengthSquared > 0.01f )
-				host.Controller.Body.Velocity = forward.Normal * MathF.Min( host.Settings.SprintSpeed, 210f );
+			IsLedgeHang = true;
+			host.Parkour?.PlayWarmedMantleSound( host, "mantle_idle" );
+			return;
 		}
+		if ( progress < 1f ) return;
+
+		if ( _high ) host.Parkour?.PlayWarmedMantleSound( host, host.Settings.SoundLandDefault, mixGain: 0.48f );
+		var forward = (_end - _start).WithZ( 0 );
+		Reset();
+		_cooldownUntil = host.Settings.TraversalCooldown;
+		host.OnMantleCompleted();
+		if ( forward.LengthSquared > 0.01f ) body.Velocity = forward.Normal * MathF.Min( host.Settings.SprintSpeed, 210f );
 	}
+
+	void Abort( Titanfall2PilotMoveMode host )
+	{
+		var away = WallNormal;
+		Reset();
+		_cooldownUntil = host.Settings.TraversalCooldown;
+		host.Controller.PreventGrounding( 0.05f );
+		host.Controller.Body.Velocity = away * 36f;
+		host.SyncParkourState();
+	}
+
+	static float RetailDuration( Titanfall2PilotMoveMode host, string role, float fallback ) =>
+		Titanfall2PilotTraversalPresentation.TryGetAuthoredClip( host, role, out var clip ) && float.IsFinite( clip.Duration ) && clip.Duration > 0f
+			? clip.Duration : fallback;
 
 	void StopPresentation()
 	{

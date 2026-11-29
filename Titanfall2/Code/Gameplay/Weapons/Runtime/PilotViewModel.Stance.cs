@@ -3,14 +3,15 @@ internal struct Titanfall2DuckViewState
 {
 	internal const float DuckSeconds = 0.4f;
 	internal const float UnduckSeconds = 0.2f;
+	internal const float FastDuckSeconds = 0.2f;
 	double _transitionStartedAt, _lastSampledAt;
-	float _from, _to;
+	float _from, _to, _duration;
 	bool _initialized;
 	internal float Fraction { get; private set; }
 
 	internal void Reset() => this = default;
 
-	internal float Sample( double now, bool crouching )
+	internal float Sample( double now, bool crouching, bool fastDown = false )
 	{
 		if ( !double.IsFinite( now ) ) return Fraction;
 		var target = crouching ? 1f : 0f;
@@ -23,13 +24,13 @@ internal struct Titanfall2DuckViewState
 		}
 		if ( now == _lastSampledAt ) return Fraction;
 		_lastSampledAt = now;
-		var duration = (_to > _from ? DuckSeconds : UnduckSeconds) * MathF.Abs( _to - _from );
-		var t = duration > 0 ? Math.Clamp( (float)(now - _transitionStartedAt) / duration, 0f, 1f ) : 1f;
+		var t = _duration > 0 ? Math.Clamp( (float)(now - _transitionStartedAt) / _duration, 0f, 1f ) : 1f;
 		Fraction = float.Lerp( _from, _to, t * t * (3f - 2f * t) );
 		if ( target != _to )
 		{
 			_from = Fraction;
 			_to = target;
+			_duration = (_to > _from ? (fastDown ? FastDuckSeconds : DuckSeconds) : UnduckSeconds) * MathF.Abs( _to - _from );
 			_transitionStartedAt = now;
 		}
 		return Fraction;
@@ -82,7 +83,7 @@ public sealed partial class Titanfall2PilotViewModel
 	float UpdateDuckViewOffset( float zoom )
 	{
 		if ( _owner.Owner is not { } player || !player.IsValid() ) return 0;
-		var fraction = _duckView.Sample( Time.NowDouble, player.IsDucking );
+		var fraction = _duckView.Sample( Time.NowDouble, player.IsDucking || _sliding, fastDown: _sliding );
 		if ( fraction <= 0 || zoom >= 1 ) return 0;
 		var settings = player.GameObject.GetComponent<Titanfall2PilotParkour>() is { IsValid: true, Equipped: true } parkour
 			? parkour.Settings : Titanfall2PilotParkour.ResolveSettings( _owner.MountIdent );

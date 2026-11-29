@@ -279,7 +279,7 @@ FOV / 灵敏度 / 大致帧率：
 - `PilotParkourRules.cs`：速度、跳跃、滑铲、划墙、镜头公式。
 - `PilotMoveMode.cs`：输入、状态、地面常量、宿主衔接。
 - `PilotWallrunController.cs` / `PilotWallhangController.cs` / `PilotSlideController.cs` / `PilotMantleController.cs`：门槛和状态时序。
-- `Code/Gameplay/Pilot/Tacticals/PilotTacticalRules.cs` / `PilotTactical.cs`：技能倍率和运动。
+- `Code/Gameplay/Weapons/Tacticals/PilotTacticalRules.cs` / `PilotTactical.cs`：技能倍率和运动。
 - `artifacts/pilot-movement-brief-20261128/installed-rules.cs`：今天安装DLL的只读规则反编译。
 - 2026-11-27历史验证：38项单测、官方沙盒编译、原生报告 `artifacts/native-1c849de6390e4128941416c80b462a45/runtime-results.json`。这是当时包的验证，不是今天全部更新的重新验收。
 

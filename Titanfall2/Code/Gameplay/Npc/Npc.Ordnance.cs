@@ -63,14 +63,14 @@ internal sealed class Titanfall2NpcOrdnanceController
 		|| model?.Contains( "/robots/spectre/", StringComparison.OrdinalIgnoreCase ) == true;
 
 	static bool IsReady( Titanfall2Npc npc ) => Networking.IsHost && !npc.IsProxy && !npc.Dead && npc.CanFight && npc.UseGrenades && !npc.IsTitan && !npc.MeleeOnly
-		&& npc.NavigationMode == Titanfall2Npc.Navigation.Ground && npc.Seat is not { IsOccupied: true } && SupportsGrenades( npc.ModelPath );
+		&& npc.NavigationMode == Titanfall2Npc.Navigation.Ground && npc.Seat is not { IsOccupied: true } and not { IsEmbarking: true } && !npc.IsInTermination && !npc.AiOwnsMovement && SupportsGrenades( npc.ModelPath );
 
 	internal Vector3 GrenadeHand( Titanfall2Npc npc ) => npc.EyePositionInternal + npc.WorldRotation.Forward * (npc.BodyRadius + 8) + npc.WorldRotation.Left * 7;
 
 	// Called before the ordinary fire/movement decisions, including the first tick after losing a contact.
 	internal bool Tick( Titanfall2Npc npc )
 	{
-		if ( !IsReady( npc ) || !npc.HasCombatContact || npc.MeleePending ) { Cancel( npc ); return false; }
+		if ( !IsReady( npc ) || !npc.HasCombatContact || npc.MeleeOwnsAction ) { Cancel( npc ); return false; }
 		if ( npc.ThrowingGrenade )
 		{
 			npc.StopCombatMove();
@@ -86,6 +86,7 @@ internal sealed class Titanfall2NpcOrdnanceController
 				if ( Titanfall2Projectile.Launch( npc.Scene, new Ray( GrenadeHand( npc ), velocity.Normal ), settings, 0, 0, npc.GameObject, npc.GameObject, npc.GameObject ) is not null )
 				{
 					npc.IncrementGrenadesThrownHost();
+					npc.DeferPrimaryFire( 0.2f );
 					_cooldown = Math.Clamp( npc.GrenadeCooldown, 4, 120 );
 					npc.BroadcastGrenadeThrowSound();
 				}
@@ -110,8 +111,8 @@ internal sealed class Titanfall2NpcOrdnanceController
 
 	internal bool TryStart( Titanfall2Npc npc, Vector3 landing, Titanfall2NpcGrenadeData profile )
 	{
-		if ( !IsReady( npc ) || npc.ThrowingGrenade || profile is null || !landing.IsFinite || _cooldown > 0
-			|| npc.GrenadesThrown >= Math.Clamp( npc.GrenadeCount, 0, 8 ) || npc.MeleePending ) return false;
+		if ( !IsReady( npc ) || npc.ThrowingGrenade || npc.Reloading || profile is null || !landing.IsFinite || _cooldown > 0
+			|| npc.GrenadesThrown >= Math.Clamp( npc.GrenadeCount, 0, 8 ) || npc.MeleeOwnsAction ) return false;
 		var distance = landing.Distance( npc.WorldPosition );
 		if ( distance < profile.MinRange || distance > profile.MaxRange || !AreaSafe( npc, landing, profile.Projectile.SplashRadius ) ) return false;
 		var live = npc.Scene.GetAllComponents<Titanfall2Projectile>().Count( shot => shot.Settings.Behavior == Titanfall2ProjectileBehavior.FragGrenade );
@@ -126,7 +127,6 @@ internal sealed class Titanfall2NpcOrdnanceController
 		_release = profile.Windup;
 		npc.SetGrenadeWindupHost( profile.Windup );
 		npc.SetThrowingGrenadeHost( true );
-		npc.SetNextShotDelay( profile.Windup + 0.2f );
 		npc.StopCombatMove();
 		return true;
 	}

@@ -4,6 +4,11 @@
 internal sealed class Titanfall2PilotWallhangController
 {
 	const float MinFloorClearance = 8f;
+	// Retail client.dll 0x180865E42 registers wallrun_allowed_wall_dist_wallhang = 18.
+	// The active-hang branch of 0x18020E7E0 passes this value to 0x18020E2B0.
+	const float AttachedHandReach = 18f;
+
+	Titanfall2PilotWallAdhesion.Contact _contact;
 
 	internal bool IsActive { get; private set; }
 	internal Vector3 WallNormal { get; private set; }
@@ -18,6 +23,7 @@ internal sealed class Titanfall2PilotWallhangController
 		WallSide = 0f;
 		Elapsed = 0f;
 		HugVelocity = Vector3.Zero;
+		_contact = default;
 	}
 
 	internal bool TryStart( Titanfall2PilotMoveMode host )
@@ -51,24 +57,26 @@ internal sealed class Titanfall2PilotWallhangController
 
 		SceneTraceResult best = default;
 		var found = false;
+		Titanfall2PilotWallAdhesion.Contact entryContact = default;
 		foreach ( var dir in probeDirs )
 		{
 			var hit = host.TraceWallRay( chest, chest + dir * probeDist );
-			if ( !Titanfall2PilotMoveMode.IsRunnableWallHit( hit ) ) continue;
+			if ( !Titanfall2PilotWallAdhesion.TryGetContact( hit, 0f, probeDist, out var contact ) ) continue;
 			if ( host.IsSameWallBlocked( hit.Normal ) ) continue;
 			if ( !found || hit.Distance < best.Distance )
 			{
 				best = hit;
+				entryContact = contact;
 				found = true;
 			}
 		}
 
 		if ( !found ) return false;
-		Start( host, best.Normal.WithZ( 0 ).Normal, fromWallrun: false );
+		Start( host, entryContact, fromWallrun: false );
 		return true;
 	}
 
-	internal void Start( Titanfall2PilotMoveMode host, Vector3 wallNormal, bool fromWallrun )
+	internal void Start( Titanfall2PilotMoveMode host, Titanfall2PilotWallAdhesion.Contact contact, bool fromWallrun )
 	{
 		host.Slide.End( host, playStopSound: false );
 		if ( fromWallrun )
@@ -77,7 +85,8 @@ internal sealed class Titanfall2PilotWallhangController
 			host.Parkour?.StartWallrunJetSound();
 
 		IsActive = true;
-		WallNormal = wallNormal;
+		_contact = contact;
+		WallNormal = contact.FlatNormal;
 		WallSide = Titanfall2PilotParkourRules.WallSide( host.EyeForwardFlat(), WallNormal );
 		Elapsed = 0f;
 		HugVelocity = Vector3.Zero;
@@ -85,14 +94,16 @@ internal sealed class Titanfall2PilotWallhangController
 		host.Controller.Body.Velocity = Vector3.Zero;
 		host.Controller.PreventGrounding( 0.15f );
 		host.Parkour?.TriggerThrusterBurst( 0.85f );
-		host.Parkour?.PlayMovementSound( host.Settings.SoundWallhangStart, fallbackEvent: host.Settings.SoundWallrunImpact );
+		if ( !fromWallrun ) host.Parkour?.PlayWallContactSound( host.Settings.SoundWallhangStart, fallback: host.Settings.SoundWallrunImpact );
 		host.SyncParkourState();
 	}
 
 	internal void StepVelocity( Titanfall2PilotMoveMode host, Rigidbody body )
 	{
 		var slipZ = Titanfall2PilotParkourRules.ComputeWallhangVerticalVelocity( Elapsed, host.Settings.WallhangTimeLimit );
-		body.Velocity = HugVelocity.WithZ( slipZ );
+		var slip = Vector3.Up * slipZ;
+		var dt = Math.Clamp( Time.Delta, 0.0001f, 0.05f );
+		body.Velocity = slip + Titanfall2PilotWallAdhesion.SweepCorrection( host, slip, HugVelocity, dt );
 	}
 
 	internal void UpdateAttachment( Titanfall2PilotMoveMode host, float dt )
@@ -100,6 +111,18 @@ internal sealed class Titanfall2PilotWallhangController
 		var settings = host.Settings;
 		Elapsed += dt;
 		HugVelocity = Vector3.Zero;
+
+		// AllowGrounding is deliberately false while clinging. Probe feet so a
+		// short wall/slide-down ends attachment before the engine can report a landing.
+		if ( host.Controller.Body.Velocity.z <= 0f )
+		{
+			var floor = host.TracePilotHull( host.WorldPosition + Vector3.Up * 2f, host.WorldPosition - Vector3.Up * MinFloorClearance );
+			if ( floor.Hit && !floor.StartedSolid && floor.Normal.z >= Titanfall2PilotParkourRules.WalkableNormalZ )
+			{
+				End( host, playDetachSound: false );
+				return;
+			}
+		}
 
 		if ( !host.WantsWallhang )
 		{
@@ -120,21 +143,37 @@ internal sealed class Titanfall2PilotWallhangController
 		}
 
 		var chest = host.WorldPosition + Vector3.Up * (host.Controller.CurrentHeight * 0.55f);
-		var probeDist = host.BodyHalfWidth + settings.WallrunAllowedWallDist;
-		var hit = host.TraceWallRay( chest, chest - WallNormal * probeDist );
-		if ( !Titanfall2PilotMoveMode.IsRunnableWallHit( hit ) )
+		// Retain the wider verified hand reach only for an already attached wallhang, never for acquisition.
+		var probeDist = host.BodyHalfWidth + AttachedHandReach;
+		if ( !TryProbeAttachedWall( host, chest, probeDist, out var contact ) )
 		{
 			Detach( host, pushAway: false );
 			return;
 		}
 
-		WallNormal = hit.Normal.WithZ( 0 ).Normal;
+		_contact = contact;
+		WallNormal = contact.FlatNormal;
 		WallSide = Titanfall2PilotParkourRules.WallSide( host.EyeForwardFlat(), WallNormal );
 
+		// Preserve the prior hang trim gain, deadzone and cap; measure perpendicular plane distance
+		// so an oblique ray does not inflate the inward correction. StepVelocity sweeps the result.
+		var wallDistance = Vector3.Dot( (chest - contact.Point).WithZ( 0 ), WallNormal );
 		var desiredDist = host.BodyHalfWidth + 1.5f;
-		var error = hit.Distance - desiredDist;
+		var error = wallDistance - desiredDist;
 		if ( MathF.Abs( error ) > 0.5f && MathF.Abs( error ) < 18f )
 			HugVelocity = -WallNormal * Math.Clamp( error * 10f, -120f, 120f );
+	}
+
+	bool TryProbeAttachedWall( Titanfall2PilotMoveMode host, Vector3 chest, float maxDistance,
+		out Titanfall2PilotWallAdhesion.Contact contact )
+	{
+		var hit = host.TraceWallRay( chest, chest - WallNormal * maxDistance );
+		if ( Titanfall2PilotWallAdhesion.TryGetContact( hit, 0f, maxDistance, out contact )
+			&& Vector3.Dot( WallNormal, contact.FlatNormal ) >= host.Settings.WallrunAngleChangeMinCos ) return true;
+
+		// Hanging has no lateral motor; recover on either side without introducing input-driven motion.
+		var tangent = Titanfall2PilotParkourRules.WallTangent( WallNormal, host.EyeForwardFlat() );
+		return Titanfall2PilotWallAdhesion.TryProbeAround( host, chest, _contact, WallNormal, tangent, maxDistance, out contact, bothDirections: true );
 	}
 
 	internal void Detach( Titanfall2PilotMoveMode host, bool pushAway )
@@ -153,8 +192,9 @@ internal sealed class Titanfall2PilotWallhangController
 		IsActive = false;
 		Elapsed = 0f;
 		HugVelocity = Vector3.Zero;
+		_contact = default;
 		host.Parkour?.StopWallrunJetSound();
 		if ( playDetachSound )
-			host.Parkour?.PlayMovementSound( host.Settings.SoundWallhangFall );
+			host.Parkour?.PlayWallContactSound( host.Settings.SoundWallhangFall, detach: true );
 	}
 }

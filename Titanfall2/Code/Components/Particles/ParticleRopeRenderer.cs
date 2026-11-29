@@ -4,6 +4,8 @@ using Titanfall2;
 [Library, Hide]
 public sealed class Titanfall2ParticleRopeRenderer : ParticleController
 {
+	internal bool RenderGame { get; set; } = true;
+	internal bool RenderOverlay { get; set; }
 	SceneLineObject _line;
 	Material _material;
 	Titanfall2ParticleDefinition _definition;
@@ -58,7 +60,10 @@ public sealed class Titanfall2ParticleRopeRenderer : ParticleController
 
 	protected override void OnPreRender()
 	{
+		GetComponent<Titanfall2ParticleGeometry>()?.RefreshControlPointLocks();
 		if ( !_line.IsValid() || _definition is null || !ParticleEffect.IsValid() ) return;
+		_line.Flags.OverlayLayer = RenderOverlay;
+		_line.Flags.ExcludeGameLayer = !RenderGame;
 		_line.Tags.SetFrom( GameObject.Tags );
 		// Controller callbacks are not ordered. Read particles only after all
 		// post-step PCF operators have finished, including endpoint alpha remaps.

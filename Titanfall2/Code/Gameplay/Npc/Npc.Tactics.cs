@@ -120,6 +120,7 @@ internal sealed class Titanfall2NpcTacticsController
 			_seenForward = Vector3.Zero;
 			_reaction = MathF.Max( 0, npc.ReactionSeconds );
 			_plan = 0;
+			if ( _combatDestination.HasValue ) StopMove( npc );
 			npc.ResetBurstCount();
 			npc.SayVoiceInternal( Titanfall2Npc.VoiceCue.Spot );
 		}
@@ -194,52 +195,61 @@ internal sealed class Titanfall2NpcTacticsController
 	internal bool Tick( Titanfall2Npc npc )
 	{
 		RefreshContact( npc );
-		if ( npc.IsTraversing ) return true;
-		if ( npc.TickNpcOrdnance() ) return true;
+		if ( npc.IsTraversing || npc.MeleeOwnsAction ) return true;
 		if ( !HasCombatContact( npc ) ) return false;
+
+		CheckProgress( npc );
+		var planDue = _plan <= 0;
+		if ( planDue )
+		{
+			_plan = 0.55f;
+			if ( TryPlanHazardEscape( npc ) ) return true;
+		}
+		var retreating = CombatAction == Titanfall2Npc.CombatActions.Retreat && npc.Movement?.IsMoving == true;
+		if ( !retreating && npc.TickNpcOrdnance() ) return true;
+
 		var visible = _seesContact && npc.HasLineOfSight( npc.CurrentTarget );
 		npc.Animation.SetLookTarget( _lastAimPoint );
 		if ( visible )
 		{
-			var delta = (_lastContact.Value - npc.WorldPosition).WithZ( 0 );
-			if ( delta.LengthSquared > 1 ) npc.WorldRotation = Rotation.Lerp( npc.WorldRotation, Rotation.LookAt( delta ), Math.Clamp( Time.Delta * (npc.IsTitan ? 5.5f : 8f), 0, 1 ) );
-			if ( !npc.GetComponent<Titanfall2TitanKit>().IsValid() && _reaction <= 0 && npc.WorldPosition.Distance( _lastContact.Value ) <= npc.MeleeRange && npc.MeleeDamage > 0 )
+			var delta = npc.CurrentTarget.WorldPosition - npc.WorldPosition;
+			var planar = delta.WithZ( 0 );
+			if ( planar.LengthSquared > 1 ) npc.WorldRotation = Rotation.Lerp( npc.WorldRotation, Rotation.LookAt( planar ), Math.Clamp( Time.Delta * (npc.IsTitan ? 5.5f : 8f), 0, 1 ) );
+			var aimPoint = Titanfall2Npc.AimAtInternal( npc.CurrentTarget );
+			// An ineligible melee candidate must not consume the shot or invalidate a move order.
+			if ( !retreating && !npc.GetComponent<Titanfall2TitanKit>().IsValid() && _reaction <= 0 && npc.MeleeDamage > 0
+				&& delta.LengthSquared <= npc.MeleeRange * npc.MeleeRange
+				&& npc.TryStartMelee( new Ray( npc.EyePositionInternal, (aimPoint - npc.EyePositionInternal).Normal ), npc.GameObject ) )
 			{
-				StopMove( npc );
-				npc.TryStartMelee( new Ray( npc.EyePositionInternal, (Titanfall2Npc.AimAtInternal( npc.CurrentTarget ) - npc.EyePositionInternal).Normal ), npc.GameObject );
+				_plan = 0; // Replan immediately once the swing releases movement.
+				return true;
 			}
-			else if ( !npc.MeleeOnly && _reaction <= 0 && npc.NextShotReady && npc.WorldPosition.Distance( _lastContact.Value ) <= npc.AttackRange )
+			if ( !npc.MeleeOnly && _reaction <= 0 && npc.NextShotReady && delta.LengthSquared <= npc.AttackRange * npc.AttackRange )
 			{
-				var aimPoint = Titanfall2Npc.AimAtInternal( npc.CurrentTarget );
-				if ( npc.Projectile.Enabled && npc.Projectile.Speed > 1f ) aimPoint += _seenVelocity * Math.Clamp( npc.EyePositionInternal.Distance( aimPoint ) / npc.Projectile.Speed, 0, 0.45f );
-				var origin = CombatMuzzle( npc );
-				if ( HasClearShot( npc, aimPoint ) ) npc.Fire( new Ray( origin, (aimPoint - origin).Normal ), npc.GameObject, piloted: false );
+				if ( npc.Projectile.Enabled && npc.Projectile.Speed > 1f ) aimPoint += _seenVelocity * Math.Clamp( npc.PrimaryMuzzlePosition.Distance( aimPoint ) / npc.Projectile.Speed, 0, 0.45f );
+				npc.TryFireAtAiTarget( npc.CurrentTarget, aimPoint );
 			}
 		}
 		if ( !npc.MeleeOnly && !npc.Reloading && npc.Rounds < npc.MagazineSize
 			&& (npc.Rounds <= Math.Max( 1, npc.MagazineSize / 5 ) || (!visible && _contactAge > 0.8f && npc.Rounds < npc.MagazineSize * 0.6f)) ) npc.StartReload();
-		CheckProgress( npc );
-		if ( _plan <= 0 )
-		{
-			_plan = 0.55f;
-			PlanMove( npc, visible );
-		}
+		if ( planDue ) PlanMove( npc, visible );
 		return true;
 	}
 
-	static Vector3 CombatMuzzle( Titanfall2Npc npc ) => npc.GunObject.IsValid()
-		? npc.GunObject.GetComponent<BaseWeaponModel>()?.GetMuzzleTransform().Position ?? npc.EyePositionInternal
-		: npc.EyePositionInternal;
-
-	static bool HasClearShot( Titanfall2Npc npc, Vector3 point )
+	bool TryPlanHazardEscape( Titanfall2Npc npc )
 	{
-		var hit = Titanfall2CollisionQueries.Run( npc.Scene.Trace.Ray( CombatMuzzle( npc ), point ).UseHitboxes()
-			.IgnoreGameObjectHierarchy( npc.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
-		if ( hit.StartedSolid ) return false;
-		if ( !hit.Hit ) return true;
-		if ( hit.GameObject?.GetComponentInParent<BaseNpc>() is { } other ) return npc.IsHostileToFaction( other.Faction );
-		if ( hit.GameObject?.GetComponentInParent<PlayerController>() is not null ) return npc.AttackPlayers && !npc.Friendly;
-		return false;
+		if ( npc.AiOwnsMovement || !npc.Movement.IsValid() || !npc.Scene.NavMesh.IsEnabled || npc.MoveSpeed <= 0
+			|| !TryFindNearbyHazard( npc, out var hazard, out var escapeDist ) ) return false;
+		var escape = npc.Movement.ProjectPoint( Titanfall2TacticsRules.ComputeEvadePoint( npc.WorldPosition, hazard, escapeDist ) );
+		if ( !escape.HasValue || escape.Value.Distance( hazard ) <= npc.WorldPosition.Distance( hazard ) + 24 ) return false;
+		if ( _avoidFailed > 0 && _failedDestination.HasValue && escape.Value.Distance( _failedDestination.Value ) < 80 ) return false;
+		if ( _combatDestination.HasValue && _combatDestination.Value.Distance( escape.Value ) < 32
+			&& CombatAction == Titanfall2Npc.CombatActions.Retreat && npc.Movement.IsMoving ) return true;
+		var path = npc.Scene.NavMesh.CalculatePath( new CalculatePathRequest { Start = npc.WorldPosition, Target = escape.Value, Agent = npc.Agent } );
+		if ( path.Status != NavMeshPathStatus.Complete ) return false;
+		npc.CancelNpcOrdnance();
+		MoveTo( npc, escape.Value, Titanfall2Npc.CombatActions.Retreat );
+		return true;
 	}
 
 	void PlanMove( Titanfall2Npc npc, bool visible )
@@ -247,23 +257,10 @@ internal sealed class Titanfall2NpcTacticsController
 		if ( npc.AiOwnsMovement ) return;
 		var contact = _lastContact.Value;
 		var distance = contact.Distance( npc.WorldPosition );
-		if ( npc.MeleePending ) { StopMove( npc ); return; }
 		if ( !npc.Movement.IsValid() || !npc.Scene.NavMesh.IsEnabled || npc.MoveSpeed <= 0 )
 		{
 			CombatAction = visible ? Titanfall2Npc.CombatActions.Attack : Titanfall2Npc.CombatActions.Search;
 			return;
-		}
-
-		// Urgent hazard evasion (armed Nuke Titans, grenades, thermite, electric smoke).
-		if ( TryFindNearbyHazard( npc, out var hazard, out var escapeDist ) )
-		{
-			var rawEscape = Titanfall2TacticsRules.ComputeEvadePoint( npc.WorldPosition, hazard, escapeDist );
-			var projected = npc.Movement.ProjectPoint( rawEscape );
-			if ( projected.HasValue )
-			{
-				MoveTo( npc, projected.Value, Titanfall2Npc.CombatActions.Retreat, 24 );
-				return;
-			}
 		}
 
 		if ( npc.MeleeOnly )
@@ -311,7 +308,7 @@ internal sealed class Titanfall2NpcTacticsController
 		var preferred = PreferredRange( npc );
 		var tooCloseThreshold = Titanfall2TacticsRules.TooCloseRange( npc.IsTitan, chassis, npc.CombatStyle, preferred );
 		var tooClose = tooCloseThreshold > 0 && distance < tooCloseThreshold;
-		var blocked = !HasClearShot( npc, Titanfall2Npc.AimAtInternal( npc.CurrentTarget ) );
+		var blocked = !npc.HasClearAiShot( npc.CurrentTarget, Titanfall2Npc.AimAtInternal( npc.CurrentTarget ) );
 		if ( _combatDestination.HasValue && (CombatAction is Titanfall2Npc.CombatActions.Reposition or Titanfall2Npc.CombatActions.Retreat) && _moveAge < 2.2f
 			&& npc.Movement.Status == MovementLayer.MovementStatus.Moving ) return;
 
@@ -323,8 +320,9 @@ internal sealed class Titanfall2NpcTacticsController
 			return;
 		}
 
-		if ( distance > MathF.Min( npc.AttackRange * 0.9f, preferred * 1.35f ) || blocked )
-			MoveTo( npc, contact, Titanfall2Npc.CombatActions.Advance, blocked ? 24 : preferred );
+		var chaseStop = npc.ReaperChaseStopDistance( npc.CurrentTarget );
+		if ( distance > (chaseStop ?? MathF.Min( npc.AttackRange * 0.9f, preferred * 1.35f )) || blocked )
+			MoveTo( npc, contact, Titanfall2Npc.CombatActions.Advance, blocked ? 24 : chaseStop ?? preferred );
 		else StopMove( npc );
 	}
 

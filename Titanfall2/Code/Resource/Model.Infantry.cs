@@ -146,14 +146,15 @@ partial class ModelLoader
 	}
 
 	internal static string InfantryAnimationRole( string name, string activity ) => InfantryAnimationRank( name, activity ).Role;
-	internal static bool IsLocomotionRole( string role ) => role == MoveRole || role?.StartsWith( "tf2_walk_", StringComparison.Ordinal ) == true
+	internal static bool IsLocomotionRole( string role ) => role == MoveRole || IsTitanDriveGaitRole( role ) || role?.StartsWith( "tf2_walk_", StringComparison.Ordinal ) == true
 		|| role?.StartsWith( "tf2_run_", StringComparison.Ordinal ) == true;
 	internal static bool IsTraversalRole( string role ) => role?.StartsWith( "tf2_traverse_", StringComparison.Ordinal ) == true;
-	internal static bool HasExternalRootMotion( string role ) => IsTraversalRole( role ) || role is "ai_northstar_core" or "ai_northstar_utility";
+	internal static bool HasExternalRootMotion( string role ) => IsTraversalRole( role ) || IsGruntTurnRole( role ) || role is "ai_northstar_core" or "ai_northstar_utility";
 	internal static bool IsTitanActionRole( string role ) => role?.StartsWith( "ai_", StringComparison.Ordinal ) == true;
 	internal static bool IsUpperTitanActionRole( string role ) => IsTitanActionRole( role )
 		&& !role.Contains( "_core", StringComparison.Ordinal ) && !role.StartsWith( "ai_ronin_offense", StringComparison.Ordinal )
-		&& !role.StartsWith( "ai_legion_offense", StringComparison.Ordinal ) && role != "ai_northstar_utility";
+		&& !role.StartsWith( "ai_legion_offense", StringComparison.Ordinal ) && !role.StartsWith( "ai_scorch_offense", StringComparison.Ordinal )
+		&& role != "ai_northstar_utility";
 	// Exact labels verified against retail MDL include sequences; no ACT_OFFHAND catch-all across incompatible kits.
 	internal static (string Role, int Score) TitanActionAnimationRank( string label, string modelPath )
 	{
@@ -161,6 +162,7 @@ partial class ModelLoader
 		var kit = path.Contains( "wraith", StringComparison.Ordinal ) ? "ion"
 			: path.Contains( "locust", StringComparison.Ordinal ) ? "ronin"
 			: path.Contains( "deadbolt", StringComparison.Ordinal ) ? "legion"
+			: path.Contains( "ogre", StringComparison.Ordinal ) ? "scorch"
 			: path.Contains( "raptor", StringComparison.Ordinal ) ? "northstar"
 			: path.Contains( "ajax", StringComparison.Ordinal ) ? "tone"
 			: path.Contains( "vanguard", StringComparison.Ordinal ) || path.Contains( "buddy", StringComparison.Ordinal ) ? "monarch" : null;
@@ -179,6 +181,9 @@ partial class ModelLoader
 			("legion", "htlegion_stand_powershot_ai") => "ai_legion_offense",
 			("legion", "htgat_vortex_pose_mp") => "ai_legion_defense",
 			("legion", "mp_htlegion_gunmode_stand") => "ai_legion_utility",
+			("scorch", "mp_vortex_add") => "ai_scorch_defense",
+			("scorch", "ht_flamewall") => "ai_scorch_offense",
+			("scorch", "ht_flamewave") => "ai_scorch_core",
 			("northstar", "lt_npc_flight_core") => "ai_northstar_core",
 			("northstar", "lt_npc_jump_hover") => "ai_northstar_utility",
 			("tone", "mt_sonarpulse_out_alt") => "ai_tone_utility_prepare",
@@ -261,6 +266,7 @@ partial class ModelLoader
 	List<InfantryCandidate> GetInfantryCandidates( SkeletonData skeleton, List<AnimationSourceData> sources, Dictionary<string, int> targetBones, bool idleOnly = false )
 	{
 		var candidates = new List<InfantryCandidate>();
+		var actorModel = NormalizeAssetPath( _source.Description );
 		foreach ( var source in sources )
 		{
 			var remap = source.Model.Bones.Select( bone => string.IsNullOrEmpty( bone.Name ) ? -1 : targetBones.GetValueOrDefault( bone.Name, -1 ) ).ToArray();
@@ -292,6 +298,12 @@ partial class ModelLoader
 				var locomotion = InfantryLocomotionRank( label, activity );
 				if ( role is not null ) AddRole( role, rank );
 				if ( locomotion.Role is not null ) AddRole( locomotion.Role, locomotion.Score );
+				if ( actorModel.StartsWith( "models/titans/", StringComparison.OrdinalIgnoreCase ) )
+				{
+					var drive = TitanDriveAnimationRank( actorModel, source.Description, label, source.Model.Animations[index].Name, cell );
+					if ( drive.Role is not null ) AddRole( drive.Role, drive.Score );
+				}
+				if ( IsGruntActor && source.Description == GruntAnimationSource && GruntTurnRole( label ) is { } turn ) AddRole( turn, 200 );
 
 				void AddRole( string role, int rank )
 				{
@@ -307,7 +319,7 @@ partial class ModelLoader
 					}
 					else if ( (combined & 4) != 0 ) return;
 					var loop = (combined & 1) != 0;
-					if ( (role == IdleRole || IsLocomotionRole( role )) ? !loop : loop && role != ReloadRole && role != MortarAttackRole && !IsTraversalRole( role ) && !IsTitanActionRole( role ) ) return;
+					if ( (role is IdleRole or TitanDriveCrouchIdle || IsLocomotionRole( role )) ? !loop : loop && role != ReloadRole && role != MortarAttackRole && !IsTraversalRole( role ) && !IsTitanActionRole( role ) ) return;
 					candidates.Add( new( source, remap, index, sequenceIndex, flags, role, rank * 1000 + Math.Min( matched, 500 ) - Math.Min( cell, 100 ) ) );
 				}
 			}
@@ -356,7 +368,8 @@ partial class ModelLoader
 			}
 		}
 		if ( !names.Contains( IdleRole ) ) Titanfall2Log.Warning( $"TF2 actor model '{ImportPath}' has no verified full-body idle clip." );
-		builder.WithData( new Titanfall2ActorAnimationData { Skeleton = $"{Path}/actor.skel", Clips = clips.ToArray() } );
+		builder.WithData( new Titanfall2ActorAnimationData { Skeleton = $"{Path}/actor.skel", Clips = clips.ToArray(),
+			GruntRig = IsGruntActor, Movement = BuildGruntMovement( sources, targetBones, clips ) } );
 		return count;
 	}
 
@@ -418,6 +431,17 @@ public sealed class Titanfall2ActorAnimationData
 		public Titanfall2SequenceRuntimeData Sequence { get; set; }
 		public string[] Cells { get; set; } = [];
 	}
+	public sealed class MovementGrid
+	{
+		public string Role { get; set; }
+		public string Label { get; set; }
+		public float[] Keys { get; set; } = [];
+		public string[] Cells { get; set; } = [];
+		public float Speed { get; set; }
+		public Titanfall2Mdl53Reader.EventInfo[] Events { get; set; } = [];
+	}
+	public MovementGrid[] Movement { get; set; } = [];
+	public bool GruntRig { get; set; }
 	public Clip[] Clips { get; set; } = [];
 	public string Skeleton { get; set; }
 

@@ -12,6 +12,8 @@ titanfall2titancockpithud {
 	text-shadow: 0 1px 3px #000e;
 	image { object-fit: contain; background-repeat: no-repeat; background-position: center; background-size: contain; }
 	.damage-overlay { position: absolute; width: 100%; height: 100%; opacity: 0; object-fit: fill; background-size: 100% 100%; }
+	.shield-impact { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; box-shadow: inset 0 0 34px #5dcaff85; }
+	.shield-impact.broken { box-shadow: inset 0 0 62px #b3edffcf; }
 	.phase-overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: 0; border: 22px solid #76e4ff99; background-color: #162a3a72; backdrop-filter: saturate(20%) contrast(1.1); transition: opacity 0.12s ease; }
 	.phase-overlay.active { opacity: 1; }
 	.sonar-marker { position: absolute; width: 18px; height: 18px; margin-left: -9px; margin-top: -9px; border: 2px solid #ff7a2e; background-color: #ff601433; transform: rotate(45deg); display: none; }
@@ -27,12 +29,35 @@ titanfall2titancockpithud {
 	.embark-progress { position: absolute; left: 50%; top: 54%; margin-left: -140px; width: 280px; opacity: 0; }
 	.embark-bar { height: 5px; }
 	.reticle { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
-	.reticle-art { position: absolute; left: -26px; top: -12px; width: 24px; height: 24px; }
-	.reticle-right { left: 2px; transform: rotate(180deg); }
-	.reticle-dot { position: absolute; left: -2px; top: -2px; width: 4px; height: 4px; }
-	.reticle.hostile image { background-tint: #ff786d; }
+	.primary-reticle { position: absolute; width: 0; height: 0; transition: opacity 0.08s ease; }
+	.reticle-tick, .reticle-center { position: absolute; background-color: #e4f6ff; box-shadow: 0 0 2px 1px #08121be6; }
+	.reticle-tick.side { top: -1px; width: 8px; height: 2px; }
+	.reticle-tick.vertical { left: -1px; width: 2px; height: 8px; }
+	.reticle-center { left: -1.5px; top: -1.5px; width: 3px; height: 3px; }
+	.reticle-frame { position: absolute; border: 1px solid #e4f6ffaa; display: none; }
+	.reticle.hostile .reticle-tick, .reticle.hostile .reticle-center { background-color: #ff786d; }
+	.reticle.hostile .reticle-frame { border-color: #ff786dbb; }
+	.primary-reticle.empty .reticle-center { background-color: #ffaf5e; }
+	.primary-reticle.reloading, .primary-reticle.blocked { opacity: 0; }
+	.primary-reticle.splitter .side { height: 10px; width: 3px; top: -5px; }
+	.primary-reticle.splitter .upper { display: none; }
+	.primary-reticle.splitter.ads .side { width: 5px; height: 5px; top: -2.5px; transform: rotate(45deg); }
+	.primary-reticle.tracker .side { width: 3px; height: 16px; top: -8px; }
+	.primary-reticle.tracker .vertical { opacity: 0.55; }
+	.primary-reticle.thermite .side { height: 3px; width: 9px; top: 5px; }
+	.primary-reticle.thermite .left { transform: rotate(22deg); }
+	.primary-reticle.thermite .right { transform: rotate(-22deg); }
+	.primary-reticle.thermite .upper { display: none; }
+	.primary-reticle.thermite.ads .side { opacity: 0.35; }
+	.primary-reticle.railgun .vertical { height: 10px; }
+	.primary-reticle.railgun.ads .side { width: 20px; }
+	.primary-reticle.railgun.ads .reticle-frame { display: flex; }
+	.primary-reticle.leadwall .side { height: 13px; width: 4px; top: -6.5px; }
+	.primary-reticle.leadwall .vertical { opacity: 0.55; height: 3px; left: -9px; width: 18px; }
+	.primary-reticle.predator .reticle-frame { display: flex; border-radius: 35%; }
+	.primary-reticle.predator.long-range .reticle-frame { border-radius: 0; opacity: 0.55; }
+	.primary-reticle.predator.long-range .side { width: 14px; }
 	.hitmarker { position: absolute; left: -12px; top: -12px; width: 24px; height: 24px; opacity: 0; }
-	.hitmarker.active { opacity: 0.95; }
 	.hm-arm { position: absolute; width: 8px; height: 2px; background-color: #ffffff; }
 	.hitmarker.kill .hm-arm { background-color: #ff5548; }
 	.hm-tl { left: 1px; top: 4px; transform: rotate(45deg); }
@@ -40,6 +65,8 @@ titanfall2titancockpithud {
 	.hm-bl { left: 1px; bottom: 4px; transform: rotate(-45deg); }
 	.hm-br { right: 1px; bottom: 4px; transform: rotate(45deg); }
 	.tone-locks { position: absolute; left: -24px; top: 22px; width: 48px; flex-direction: row; justify-content: center; gap: 6px; display: none; }
+	.tone-world-marker { position: absolute; margin-left: -24px; margin-top: -12px; width: 48px; height: 12px; gap: 6px; flex-direction: row; justify-content: center; display: none; }
+	.tone-world-marker.visible { display: flex; }
 	.tone-pip { width: 8px; height: 8px; border: 1px solid #8bdcffaa; transform: rotate(45deg); background-color: #07101888; }
 	.tone-pip.filled { background-color: #8bdcff; }
 	.tone-pip.locked { border-color: #ff9c59; background-color: #ff7840; }
@@ -81,6 +108,9 @@ titanfall2titancockpithud {
 	.ammunition .eyebrow { position: absolute; left: 0; top: -8px; font-size: 11px; color: #c4e0f0; }
 	.rounds { font-size: 32px; font-weight: 600; }
 	.rounds.reloading { font-size: 16px; color: #ffd483; }
+	.reload-progress { display: none; position: absolute; left: 0; bottom: 10px; width: 174px; height: 3px; background-color: #ffd48338; }
+	.reload-progress.active { display: flex; }
+	.reload-progress-fill { height: 100%; width: 0%; background-color: #ffd483; }
 	.systems { position: absolute; left: 3.5%; bottom: 4%; width: 370px; height: 176px; }
 	.core { position: absolute; left: 0; bottom: 4px; width: 124px; height: 124px; }
 	.core-gauge { position: absolute; width: 100%; height: 100%; }

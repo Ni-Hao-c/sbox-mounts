@@ -5,11 +5,13 @@ internal sealed class Titanfall2PilotThirdPersonPoseController
 {
 	float _bodyPitch;
 	float _bodyRoll;
+	Titanfall2DuckViewState _duckPose;
 
 	internal void Reset()
 	{
 		_bodyPitch = 0f;
 		_bodyRoll = 0f;
+		_duckPose.Reset();
 	}
 
 	internal static Titanfall2ThirdPersonBodyPose ComputePose( Titanfall2PilotMoveMode host )
@@ -67,7 +69,7 @@ internal sealed class Titanfall2PilotThirdPersonPoseController
 		SkinnedModelRenderer renderer,
 		Action<SkinnedModelRenderer, string, float> setFloat )
 	{
-		if ( host.Mantle.IsActive )
+		if ( host.Mantle.IsActive && !host.Mantle.IsLedgeHang )
 		{
 			// Mantle interpolates position with zero rigidbody velocity; feed climb motion so Citizen pulls upward.
 			setFloat( renderer, "move_x", 80f );
@@ -75,7 +77,7 @@ internal sealed class Titanfall2PilotThirdPersonPoseController
 			setFloat( renderer, "move_z", 140f );
 			setFloat( renderer, "move_groundspeed", 80f );
 		}
-		else if ( host.Wallhang.IsActive )
+		else if ( host.Wallhang.IsActive || host.Mantle.IsLedgeHang )
 		{
 			setFloat( renderer, "move_x", 0f );
 			setFloat( renderer, "move_y", 0f );
@@ -90,7 +92,7 @@ internal sealed class Titanfall2PilotThirdPersonPoseController
 		}
 	}
 
-	internal static void UpdateAnimatorState(
+	internal void UpdateAnimatorState(
 		Titanfall2PilotMoveMode host,
 		SkinnedModelRenderer renderer,
 		Action<SkinnedModelRenderer, string, int> setInt,
@@ -102,7 +104,8 @@ internal sealed class Titanfall2PilotThirdPersonPoseController
 		setInt( renderer, "special_movement_states", pose.SpecialMoveState );
 		setBool( renderer, "b_climb", pose.Climbing );
 		setBool( renderer, "b_grounded", host.Controller.IsOnGround || attached );
-		setFloat( renderer, "duck", host.Slide.IsActive ? 1.0f : host.Controller.IsDucking ? 0.85f : 0f );
+		var duck = _duckPose.Sample( Time.NowDouble, host.Controller.IsDucking || host.Slide.IsActive, fastDown: host.Slide.IsActive );
+		setFloat( renderer, "duck", duck );
 		setBool( renderer, "b_jump", !host.Controller.IsOnGround && !attached && host.Controller.Velocity.z > 40f );
 		setBool( renderer, "b_noclip", false );
 	}

@@ -28,7 +28,7 @@
 
 ## 主要代码
 
-- `Code/Gameplay/Pilot/Tacticals/PilotTactical.cs`：主机计时、回血、抓钩触发/断开与清理。
+- `Code/Gameplay/Weapons/Tacticals/PilotTactical.cs`：主机计时、回血、抓钩触发/断开与清理。
 - `PilotTacticalRules.cs`：速度尾段渐退规则。
 - `PilotTactical.Presentation.cs`：声音与世界粒子。
 - `PilotTactical.ScreenEffects.cs`：本地屏幕 PCF、相位 LUT 与相机隔离。

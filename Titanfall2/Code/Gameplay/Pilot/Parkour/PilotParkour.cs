@@ -5,7 +5,7 @@ using Sandbox.Movement;
 /// 3P Jump Kit visuals, Miles movement audio, and typed parkour state for TF2 weapons.
 /// </summary>
 [Title( "Titanfall 2 Pilot Parkour" ), Group( "Titanfall 2" )]
-public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanfall2PilotParkourState
+public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanfall2PilotParkourState, PlayerController.IEvents
 {
 	internal const string DefaultPackModel = "models/weapons/ammoboxes/backpack_single.mdl";
 	const float MaxCameraRollDegrees = 22f;
@@ -24,6 +24,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	[Sync] public bool IsWallhanging { get; internal set; }
 	[Sync] public bool IsSliding { get; internal set; }
 	[Sync] public bool IsMantling { get; internal set; }
+	[Sync] public bool IsLedgeHanging { get; internal set; }
 	[Sync] public bool IsSprinting { get; internal set; }
 	[Sync] public bool IsAirborne { get; internal set; }
 	[Sync] public float HorizontalSpeed { get; internal set; }
@@ -42,7 +43,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		MovementEventSerial++;
 	}
 
-	public bool CombatBusy => (_combat.IsValid() && _combat.CombatBusy) || (_tactical.IsValid() && _tactical.IsPhaseActive);
+	public bool CombatBusy => IsMantling || (_combat.IsValid() && _combat.CombatBusy) || (_tactical.IsValid() && _tactical.IsPhaseActive);
 	internal bool YieldedToSandbox => _combat.IsValid() && _combat.YieldedToSandbox;
 
 	public Titanfall2PilotViewPoseState ViewPoseState => new(
@@ -55,6 +56,8 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 
 	// Camera modifier state (local owner only).
 	float _cameraRoll;
+	Rotation _mantleCameraOffset = Rotation.Identity;
+	Titanfall2DuckViewState _cameraDuck;
 	float _fovScale = 1f;
 	float _landingDip;
 	float _landingDipVelocity;
@@ -68,6 +71,9 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	PointLight _thrusterLight;
 	SkinnedModelRenderer _packParentBody;
 	PlayerController _controller;
+	Component _sandboxFallDamage;
+	bool _restoreSandboxFallDamage;
+	TimeUntil _retryFallDamageSource;
 	Titanfall2PilotCombat _combat;
 	Titanfall2PilotTactical _tactical;
 
@@ -97,6 +103,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		if ( !parkour.IsValid() || !parkour.Equipped ) return false;
 
 		parkour.Equipped = false;
+		parkour.RestoreFallDamage();
 		parkour.ResetTransientState();
 		parkour.DestroyPackVisual();
 		parkour.DestroyCombatHud();
@@ -122,6 +129,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		parkour.PackModelPath = packModelPath;
 		parkour.Equipped = true;
 		parkour.Enabled = true;
+		parkour.UpdateFallDamageProtection();
 
 		var mode = GetOrAddExisting<Titanfall2PilotMoveMode>( player.GameObject );
 		mode.Parkour = parkour;
@@ -186,11 +194,14 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		_tactical ??= GetComponent<Titanfall2PilotTactical>();
 		if ( !Equipped )
 		{
+			RestoreFallDamage();
 			DestroyPackVisual();
 			DestroyCombatHud();
 			ResetTransientState();
 			return;
 		}
+
+		UpdateFallDamageProtection();
 
 		// Ensure MoveMode, PilotCombat & PilotTactical stay active on owners after host syncs Equipped = true.
 		if ( !IsProxy && Active && _controller.IsValid() && _controller.Active && !GameObject.IsDestroyed )
@@ -198,6 +209,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 			var mode = GetOrAddExisting<Titanfall2PilotMoveMode>( GameObject );
 			mode.Parkour = this;
 			if ( !mode.Enabled ) mode.Enabled = true;
+			Titanfall2PilotTraversalPresentation.Warm( mode );
 
 			if ( !_combat.IsValid() || !_combat.Enabled )
 			{
@@ -226,16 +238,46 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 
 	protected override void OnDisabled()
 	{
+		RestoreFallDamage();
 		StopWallrunJetSound();
 		ResetThirdPersonBodyVisual();
 	}
 
 	protected override void OnDestroy()
 	{
+		RestoreFallDamage();
 		StopWallrunJetSound();
 		ResetThirdPersonBodyVisual();
 		DestroyPackVisual();
 		DestroyCombatHud();
+	}
+
+	// Sandbox emits fall damage through this one optional source component. Suspend
+	// only that source, not generic damage or global server settings; keep its original state.
+	internal bool HasFallDamageProtection => _sandboxFallDamage.IsValid() && !_sandboxFallDamage.Enabled;
+
+	void UpdateFallDamageProtection()
+	{
+		if ( IsProxy && !Networking.IsHost ) return;
+		if ( !_sandboxFallDamage.IsValid() )
+		{
+			if ( _retryFallDamageSource > 0f ) return;
+			_retryFallDamageSource = 0.5f;
+			var type = Game.TypeLibrary?.GetType( "PlayerFallDamage", exactFullName: true )?.TargetType;
+			if ( type is null ) return;
+			_sandboxFallDamage = GameObject.Components.Get( type, FindMode.EverythingInSelf );
+			_restoreSandboxFallDamage = _sandboxFallDamage.IsValid() && _sandboxFallDamage.Enabled;
+		}
+		if ( _sandboxFallDamage.IsValid() && _sandboxFallDamage.Enabled ) _sandboxFallDamage.Enabled = false;
+	}
+
+	void RestoreFallDamage()
+	{
+		if ( IsProxy && !Networking.IsHost ) return;
+		if ( _restoreSandboxFallDamage && _sandboxFallDamage.IsValid() && !GameObject.IsDestroyed ) _sandboxFallDamage.Enabled = true;
+		_restoreSandboxFallDamage = false;
+		_sandboxFallDamage = null;
+		_retryFallDamageSource = 0f;
 	}
 
 	internal void TriggerLandingDip( float impactSpeed )
@@ -251,18 +293,25 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		_thrusterGlow = Math.Clamp( MathF.Max( _thrusterGlow, intensity ), 0f, 1.5f );
 	}
 
+	enum JetAudioPhase { None, Jump, Freefall, Wall, WallExit }
 	GameObject _wallrunJetAudioRoot;
 	Titanfall2SoundEventEmitter _wallrunJetAudio;
-	bool _wallrunJetPlaying;
+	JetAudioPhase _jetAudioPhase;
 	bool _wallrunJetFirstPerson;
 	bool HasLocalMovementListener => !IsProxy && _controller is { IsValid: true, Active: true, ThirdPerson: false, UseCameraControls: true }
 		&& Scene?.Camera is { IsValid: true, Active: true } camera && !camera.RenderExcludeTags.Has( "firstperson" );
+
+	internal void PlayWarmedMantleSound( Titanfall2PilotMoveMode mode, string event1P, string event3P = null, float mixGain = 0.65f )
+	{
+		var selected = HasLocalMovementListener ? event1P : event3P ?? event1P;
+		if ( Titanfall2PilotTraversalPresentation.IsSoundWarm( mode, selected ) ) PlayMovementSound( event1P, event3P, mixGain: mixGain );
+	}
 
 	internal void PlayMovementSound( string event1P, string event3P = null, string fallbackEvent = null, float mixGain = 0.65f )
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() ) return;
 		var localFirstPerson = HasLocalMovementListener;
-		var name = localFirstPerson ? event1P : (event3P ?? event1P);
+		var name = NormalizeWallContactSound( localFirstPerson ? event1P : (event3P ?? event1P) );
 		var origin = WorldPosition + Vector3.Up * 36f;
 		if ( !string.IsNullOrWhiteSpace( name )
 			&& Titanfall2SoundEventEmitter.OneShot( Scene, MountIdent, name, origin, firstPerson: localFirstPerson, mixGain: mixGain ) )
@@ -271,72 +320,112 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 			Titanfall2SoundEventEmitter.OneShot( Scene, MountIdent, fallbackEvent, origin, firstPerson: localFirstPerson, mixGain: mixGain );
 	}
 
-	/// <summary>Normal launch hiss and the distinct air-jump ignition/body use separate retail event families.</summary>
+	static string NormalizeWallContactSound( string name ) =>
+		string.Equals( name, "Default.WallCling_Attach", StringComparison.OrdinalIgnoreCase ) ? "default_wallcling_attach"
+		: string.Equals( name, "Default.WallCling_Detach", StringComparison.OrdinalIgnoreCase ) ? "default_wallcling_detach" : name;
+
+	/// <summary>Each Jet action replaces the previous action, not other movement or weapon sounds.</summary>
 	internal void PlayJumpJetBurst( bool doubleJump = false )
 	{
+		if ( !BeginJetAudio( JetAudioPhase.Jump ) ) return;
 		var settings = Settings;
-		var body1P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBody1P ) ? "Jumpjet_Jump_Body_1P" : settings.SoundJumpJetBody1P;
-		var body3P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBody3P ) ? "Jumpjet_Jump_Body_3P" : settings.SoundJumpJetBody3P;
-		var jet1P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBurst1P ) ? "Jumpjet_Jet_Body_1P" : settings.SoundJumpJetBurst1P;
-		var jet3P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBurst3P ) ? "Jumpjet_Jet_Body_3P" : settings.SoundJumpJetBurst3P;
 		if ( doubleJump )
 		{
-			// Jet_Start_1P is NOT silent: its chuff and pitched impact layers carry
-			// the ignition punch, despite the first layer alone being authored muted.
-			PlayMovementSound( settings.SoundJumpJetBurstStart1P ?? "Jumpjet_Jet_Start_1P",
-				settings.SoundJumpJetBurstStart3P ?? "Jumpjet_Jet_Start_3P", mixGain: 1f );
-			PlayMovementSound( jet1P, jet3P, mixGain: 1f );
+			// Both authored ignition and thrust belong to one action. Don't cut one with the other.
+			PlayJetCue( settings.SoundJumpJetBurstStart1P ?? "Jumpjet_Jet_Start_1P",
+				settings.SoundJumpJetBurstStart3P ?? "Jumpjet_Jet_Start_3P" );
+			PlayJetCue( settings.SoundJumpJetBurst1P ?? "Jumpjet_Jet_Body_1P", settings.SoundJumpJetBurst3P ?? "Jumpjet_Jet_Body_3P" );
 		}
-		else PlayMovementSound( body1P, body3P, mixGain: 1f );
+		else PlayJetCue( settings.SoundJumpJetBody1P ?? "Jumpjet_Jump_Body_1P", settings.SoundJumpJetBody3P ?? "Jumpjet_Jump_Body_3P" );
 	}
 
-	/// <summary>Starts the sustained retail Jumpjet_Wallrun_Body thruster loop while running on a wall.</summary>
-	internal void StartWallrunJetSound()
+	internal bool PlayFreefallJetSound( Titanfall2PilotMoveMode mode )
 	{
-		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() ) return;
+		var firstPerson = HasLocalMovementListener;
+		var start = firstPerson ? Settings.SoundFreefallStart1P : Settings.SoundFreefallStart3P;
+		var body = firstPerson ? Settings.SoundFreefallBody1P : Settings.SoundFreefallBody3P;
+		if ( !Titanfall2PilotTraversalPresentation.IsSoundWarm( mode, body ) || !BeginJetAudio( JetAudioPhase.Freefall ) ) return false;
+		// Retail Body has 200 ms delayed layers; the owner retires pending as well as audible layers.
+		var played = (Titanfall2PilotTraversalPresentation.IsSoundWarm( mode, start ) && PlayJetCue( start )) | PlayJetCue( body );
+		if ( !played ) StopWallrunJetSound();
+		return true;
+	}
+
+	internal void StopFreefallJetSound()
+	{
+		if ( _jetAudioPhase == JetAudioPhase.Freefall ) StopWallrunJetSound();
+	}
+
+	internal void StartWallrunJetSound( bool perspectiveChange = false )
+	{
+		if ( !perspectiveChange && _jetAudioPhase == JetAudioPhase.Wall ) return;
+		if ( !BeginJetAudio( JetAudioPhase.Wall ) ) return;
+		var name = _wallrunJetFirstPerson ? Settings.SoundWallrunBody1P : Settings.SoundWallrunBody3P;
+		var retail = string.IsNullOrWhiteSpace( name ) || IsRetailWallJetEvent( name );
+		if ( string.IsNullOrWhiteSpace( name ) ) name = _wallrunJetFirstPerson ? "Jumpjet_Wallrun_Body_1P" : "Jumpjet_Wallrun_Body_3P";
+		_wallrunJetAudio.Play( MountIdent, name, _wallrunJetFirstPerson, WorldPosition + Vector3.Up * 36f, sustain: true, mixGain: 1f,
+			loopSource: retail ? IsWallJetBed : null, skipSource: retail && perspectiveChange ? IsWallJetIgnition : null );
+	}
+
+	internal void PlayWallContactSound( string name, bool detach = false, string fallback = null )
+	{
+		if ( detach && !BeginJetAudio( JetAudioPhase.WallExit ) ) return;
+		if ( _jetAudioPhase is not (JetAudioPhase.Wall or JetAudioPhase.WallExit) ) return;
+		if ( !PlayJetCue( NormalizeWallContactSound( name ), mixGain: 0.65f ) && !string.IsNullOrWhiteSpace( fallback ) )
+			PlayJetCue( fallback, mixGain: 0.65f );
+	}
+
+	// The exact body events in general.mbnk have two WallrunBody source families
+	// and a separate finite JetStart_Flame layer. MBNK lists one play for each.
+	// We sustain only the body beds in s&box; re-looping the flame replays ignition.
+	internal static bool IsWallJetIgnition( string source ) => source.StartsWith( "sound/Jumpjet_JetStart_Flame_ST_v2_", StringComparison.OrdinalIgnoreCase );
+	internal static bool IsWallJetBed( string source ) => source.StartsWith( "sound/jumpjet_wallrunbody_st_v1_", StringComparison.OrdinalIgnoreCase )
+		|| source.StartsWith( "sound/Jumpjet_WallrunBody_ST_v3_", StringComparison.OrdinalIgnoreCase );
+	static bool IsRetailWallJetEvent( string name ) => name.Equals( "Jumpjet_Wallrun_Body_1P", StringComparison.OrdinalIgnoreCase )
+		|| name.Equals( "Jumpjet_Wallrun_Body_3P", StringComparison.OrdinalIgnoreCase );
+
+	bool BeginJetAudio( JetAudioPhase phase )
+	{
+		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() ) return false;
 		StopWallrunJetSound();
-		var localFirstPerson = HasLocalMovementListener;
-		var settings = Settings;
-		_wallrunJetFirstPerson = localFirstPerson;
-		var name = localFirstPerson
-			? (string.IsNullOrWhiteSpace( settings.SoundWallrunBody1P ) ? "Jumpjet_Wallrun_Body_1P" : settings.SoundWallrunBody1P)
-			: (string.IsNullOrWhiteSpace( settings.SoundWallrunBody3P ) ? "Jumpjet_Wallrun_Body_3P" : settings.SoundWallrunBody3P);
-		_wallrunJetAudioRoot = new GameObject( GameObject, false, "TF2 Wallrun Jet Audio" );
+		_jetAudioPhase = phase;
+		_wallrunJetFirstPerson = HasLocalMovementListener;
+		_wallrunJetAudioRoot = new GameObject( GameObject, false, "TF2 Pilot Jump Kit Audio" );
 		_wallrunJetAudioRoot.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		_wallrunJetAudioRoot.LocalTransform = global::Transform.Zero;
 		_wallrunJetAudio = _wallrunJetAudioRoot.AddComponent<Titanfall2SoundEventEmitter>();
-		_wallrunJetPlaying = _wallrunJetAudio.Play( MountIdent, name, firstPerson: localFirstPerson, WorldPosition + Vector3.Up * 36f, sustain: true, mixGain: 1f );
-		if ( _wallrunJetPlaying ) _wallrunJetAudioRoot.Enabled = true;
-		else DestroyWallrunJetAudioRoot();
+		_wallrunJetAudioRoot.Enabled = true;
+		return true;
 	}
+
+	bool PlayJetCue( string event1P, string event3P = null, float mixGain = 1f ) => _wallrunJetAudio.IsValid()
+		&& _wallrunJetAudio.Play( MountIdent, _wallrunJetFirstPerson ? event1P : event3P ?? event1P, _wallrunJetFirstPerson,
+			WorldPosition + Vector3.Up * 36f, mixGain: mixGain );
 
 	internal void StopWallrunJetSound()
 	{
-		_wallrunJetPlaying = false;
-		if ( _wallrunJetAudio.IsValid() ) _wallrunJetAudio.StopSustain();
-		DestroyWallrunJetAudioRoot();
-	}
-
-	void DestroyWallrunJetAudioRoot()
-	{
+		_jetAudioPhase = JetAudioPhase.None;
+		if ( _wallrunJetAudio.IsValid() ) _wallrunJetAudio.StopAll();
 		if ( _wallrunJetAudioRoot.IsValid() ) _wallrunJetAudioRoot.Destroy();
 		_wallrunJetAudioRoot = null;
 		_wallrunJetAudio = null;
 	}
 
+	void PlayerController.IEvents.OnLanded( float distance, Vector3 impactVelocity ) => StopWallrunJetSound();
+
 	void UpdateWallrunJetAudio()
 	{
-		if ( !_wallrunJetPlaying ) return;
-		if ( !IsWallrunning && !IsWallhanging )
+		if ( _jetAudioPhase == JetAudioPhase.None ) return;
+		if ( _controller is not { IsValid: true, Active: true } || _controller.Mode is not Titanfall2PilotMoveMode mode
+			|| (_jetAudioPhase == JetAudioPhase.Wall && _controller.IsOnGround) || !_wallrunJetAudio.IsValid()
+			|| (_jetAudioPhase == JetAudioPhase.Freefall && (_controller.IsOnGround || mode.IsZiplining || (_tactical.IsValid() && _tactical.IsGrappling) || mode.Mantle.IsActive))
+			|| (_jetAudioPhase == JetAudioPhase.Wall ? !IsWallrunning && !IsWallhanging : _wallrunJetAudio.VoiceCount == 0) )
 		{
 			StopWallrunJetSound();
 			return;
 		}
-		if ( _wallrunJetFirstPerson != HasLocalMovementListener )
-		{
-			StartWallrunJetSound();
-			return;
-		}
+		if ( _jetAudioPhase == JetAudioPhase.Wall && _wallrunJetFirstPerson != HasLocalMovementListener )
+			StartWallrunJetSound( perspectiveChange: true );
 		if ( _wallrunJetAudio.IsValid() ) _wallrunJetAudio.SetSource( WorldPosition + Vector3.Up * 36f );
 	}
 
@@ -361,11 +450,18 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		SetBodyAnimatorBool( renderer, "b_climb", pose.Climbing );
 		if ( IsWallrunning || IsWallhanging || IsMantling )
 			SetBodyAnimatorBool( renderer, "b_grounded", true );
-		if ( IsMantling )
+		if ( IsMantling && !IsLedgeHanging )
 		{
 			SetBodyAnimatorFloat( renderer, "move_z", 140f );
 			SetBodyAnimatorFloat( renderer, "move_x", 80f );
 			SetBodyAnimatorFloat( renderer, "move_groundspeed", 80f );
+		}
+		else if ( IsLedgeHanging || IsWallhanging )
+		{
+			SetBodyAnimatorFloat( renderer, "move_x", 0f );
+			SetBodyAnimatorFloat( renderer, "move_y", 0f );
+			SetBodyAnimatorFloat( renderer, "move_z", 0f );
+			SetBodyAnimatorFloat( renderer, "move_groundspeed", 0f );
 		}
 
 		var rate = Math.Clamp( dt * 14f, 0f, 1f );
@@ -444,6 +540,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		IsWallhanging = false;
 		IsSliding = false;
 		IsMantling = false;
+		IsLedgeHanging = false;
 		IsSprinting = false;
 		IsAirborne = false;
 		HorizontalSpeed = 0f;
@@ -452,6 +549,8 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		DoubleJumpsRemaining = 1;
 		MovementEvent = Titanfall2PilotMovementEventKind.None;
 		_cameraRoll = 0f;
+		_mantleCameraOffset = Rotation.Identity;
+		_cameraDuck.Reset();
 		_fovScale = 1f;
 		_landingDip = 0f;
 		_landingDipVelocity = 0f;
@@ -468,9 +567,11 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	void ICameraModifier.ModifyCamera( CameraComponent camera, ref CameraView view )
 	{
 		if ( !Equipped || IsProxy || Scene.Camera != camera || !_controller.IsValid() ) return;
-		if ( _controller.Mode is not Titanfall2PilotMoveMode )
+		if ( _controller.Mode is not Titanfall2PilotMoveMode mode )
 		{
 			_cameraRoll = 0f;
+			_mantleCameraOffset = Rotation.Identity;
+			_cameraDuck.Reset();
 			_fovScale = 1f;
 			return;
 		}
@@ -517,22 +618,68 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 			_fovScale = MathX.Lerp( _fovScale, targetFovScale, Math.Clamp( dt * fovRate, 0f, 1f ), true );
 		}
 
-		// 3. Subtle mantle pitch wave, combat melee/throw punch & landing camera dip (first-person only for dip/tilt).
+		// 3. Mantle/ledge-hang clamps yaw to +-90 deg around facing into the wall without auto-turning.
+		if ( mode.Mantle.IsActive )
+		{
+			mode.ClampMantleEyeAngles();
+			var viewYaw = view.Rotation.Yaw();
+			var clampedYaw = Titanfall2PilotParkourRules.ClampMantleViewYaw( viewYaw, mode.Mantle.WallNormal );
+			var yawDelta = Angles.NormalizeAngle( clampedYaw - viewYaw );
+			if ( MathF.Abs( yawDelta ) > 0.001f )
+				view.Rotation = Rotation.FromYaw( yawDelta ) * view.Rotation;
+		}
+
 		if ( !_controller.ThirdPerson )
 		{
-			var mantlePitch = IsMantling ? MathF.Sin( Math.Clamp( MantleProgress, 0f, 1f ) * MathF.PI ) * 3.5f : 0f;
+			SmoothGroundCameraStance( mode, ref view );
+			var traversal = GameObject.GetComponent<Titanfall2PilotTraversalPresentation>();
+			var authored = mode.Mantle.IsActive && traversal.IsValid() ? traversal.SampleCameraRotation() : Rotation.Identity;
+			if ( dt > 0f )
+				_mantleCameraOffset = Rotation.Slerp( _mantleCameraOffset, authored, Math.Clamp( dt / MathF.Max( Settings.TraversalViewLerpInDuration, dt ), 0f, 1f ) );
+			view.Rotation *= _mantleCameraOffset;
 			var combatKick = _combat.IsValid() ? _combat.CameraKickAngles : Angles.Zero;
 			var dipScale = 1f - adsBlend * 0.7f;
 			view.Position += Vector3.Up * (_landingDip * dipScale);
-			var totalPitch = mantlePitch + combatKick.pitch;
+			var totalPitch = combatKick.pitch;
 			var totalYaw = combatKick.yaw;
 			var totalRoll = _cameraRoll + combatKick.roll;
 			if ( MathF.Abs( totalPitch ) > 0.01f || MathF.Abs( totalYaw ) > 0.01f || MathF.Abs( totalRoll ) > 0.01f )
 				view.Rotation *= Rotation.From( new Angles( totalPitch, totalYaw, totalRoll ) );
 		}
 
+		if ( _controller.ThirdPerson )
+		{
+			_cameraDuck.Reset();
+			_mantleCameraOffset = Rotation.Identity;
+		}
+
 		if ( MathF.Abs( _fovScale - 1f ) > 0.001f )
 			view.FieldOfView = Math.Clamp( view.FieldOfView * _fovScale, 35f, 120f );
+	}
+
+	void SmoothGroundCameraStance( Titanfall2PilotMoveMode mode, ref CameraView view )
+	{
+		// Host airborne duck shifts the body to preserve eye height. That must not
+		// get a second camera displacement. Ground smoothing is entirely view-only.
+		if ( !_controller.IsOnGround || mode.Mantle.IsActive || mode.Wallhang.IsActive || mode.Wallrun.IsActive )
+		{
+			_cameraDuck.Reset();
+			return;
+		}
+		var crouched = _controller.IsDucking;
+		var fraction = _cameraDuck.Sample( Time.NowDouble, crouched, fastDown: mode.Slide.IsActive );
+		var heightGap = _controller.BodyHeight - _controller.DuckedHeight - (_controller.HideBodyInFirstPerson ? 0 : 8f);
+		var offset = heightGap * ((crouched ? 1f : 0f) - fraction);
+		if ( MathF.Abs( offset ) < 0.01f ) return;
+		var desired = view.Position + Vector3.Up * offset;
+		if ( offset > 0f )
+		{
+			// The capsule may already be ducked under an overhang; never smooth the eye through it.
+			var hit = mode.TraceWallRay( view.Position, desired );
+			if ( hit.StartedSolid ) return;
+			if ( hit.Hit ) desired = hit.EndPosition - Vector3.Up * MathF.Min( 0.5f, hit.Distance );
+		}
+		view.Position = desired;
 	}
 
 	void UpdatePackVisual()

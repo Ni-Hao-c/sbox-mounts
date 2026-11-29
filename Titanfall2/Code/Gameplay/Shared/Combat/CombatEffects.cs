@@ -37,7 +37,7 @@ static class Titanfall2CombatEffects
 		scene.GetOrAddComponent<Titanfall2CombatEffectBudget>().Track( go, decal: false );
 		// Skinning has no stable native decal projection. Keep marks on geometry/props.
 		if ( shot.HitObject.IsValid() && material is not ("S" or "N" or "X" or "airburst") && !actor.IsValid() && !player.IsValid()
-			&& table is not ("laser_core" or "titan_sword") )
+			&& table is not ("laser_core" or "titan_sword" or "melee_titan") )
 			PlaceMark( scene, shot.HitObject, shot.HitPosition, normal, blastRadius > 0, mount, material, table );
 	}
 

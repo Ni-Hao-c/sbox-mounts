@@ -56,6 +56,9 @@ public record struct Titanfall2WeaponPresentation
 	public float ShellSoundDelay { get; set; }
 	public Titanfall2WeaponMuzzleLayer[] MuzzleLayers { get; set; }
 	public Titanfall2WeaponBodyGroup[] BodyGroups { get; set; }
+	public string ReloadClipBodyGroup { get; set; }
+	public int ReloadClipShown { get; set; }
+	public int ReloadClipHidden { get; set; }
 	public string ScopeReticle { get; set; }
 	public string ScopeBodyGroup { get; set; }
 	public int ScopeBodyChoice { get; set; }
@@ -165,6 +168,8 @@ static class Titanfall2RetailWeaponEffects
 		}
 		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRefractionRenderer>( true ) )
 		{ renderer.RenderOptions.Game = !firstPerson; renderer.RenderOptions.Overlay = firstPerson; }
+		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRopeRenderer>( true ) )
+		{ renderer.RenderGame = !firstPerson; renderer.RenderOverlay = firstPerson; }
 		var cleanup = go.AddComponent<TemporaryEffect>();
 		cleanup.DestroyAfterSeconds = lifetime;
 		cleanup.WaitForChildEffects = false;

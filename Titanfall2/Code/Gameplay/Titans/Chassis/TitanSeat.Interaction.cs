@@ -162,9 +162,11 @@ public sealed partial class Titanfall2TitanSeat
 		_seatedPilot = null;
 		SeatSerial++;
 		RestoreInventory();
+		StopDriveLocomotion( releaseStance: true );
+		_dashTime = 0;
+		_phaseDashActive = false;
+		_verticalVelocity = 0;
 		RestoreAiNavigation();
-		IsDriving = false;
-		DriveVelocity = Vector3.Zero;
 	}
 
 	void EndBoardingAnimation()
