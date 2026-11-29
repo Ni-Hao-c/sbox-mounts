@@ -6,11 +6,13 @@ namespace Source1;
 
 internal sealed partial class MdlFile
 {
+	internal readonly record struct BakedClip( Transform[][] Frames, Dictionary<string, float[]> Releases = null, Dictionary<string, float[][]> Ground = null );
+
 	/// <summary>
 	/// One clip of a model. <see cref="ReadFrames"/> bakes its frames on demand, as parent-space transforms
 	/// in the model's bone order, and throws when the animation data is invalid.
 	/// </summary>
-	internal sealed record ImportedAnimation( string Name, float FrameRate, bool Looping, int FrameCount, Func<Transform[][]> ReadFrames,
+	internal sealed record ImportedAnimation( string Name, float FrameRate, bool Looping, int FrameCount, Func<BakedClip> ReadFrames,
 		SourceModelSequenceData Metadata, SourceModelPoseLayerData PoseLayer = null, bool Delta = false );
 
 	/// <summary>
@@ -19,7 +21,7 @@ internal sealed partial class MdlFile
 	/// <paramref name="BoneMasks"/> holds the distinct sequence weight lists by bone, in that same order.
 	/// </summary>
 	internal sealed record ImportedAnimations( IReadOnlyList<ImportedAnimation> Clips, SourceModelPoseParameterData[] PoseParameters,
-		IReadOnlyList<(string Name, float[] Weights)> BoneMasks, IReadOnlyList<(string Name, int Parent)> IkBones )
+		IReadOnlyList<(string Name, float[] Weights)> BoneMasks, IReadOnlyList<(string Name, int Parent)> IkBones, string[] IkEndBones, string[] GroundBones )
 	{
 		/// <summary>
 		/// The sequence data to store on the model. Every read of it parses the stored form,
@@ -45,13 +47,14 @@ internal sealed partial class MdlFile
 		}
 	}
 
-	// virtualmodel_t::AppendModels stops at 64 includes per model.
+	// Limit the include graph to 64 includes per model.
 	private const int MaxAnimationSources = 65;
 	// A graph addresses a bone mask by an 8-bit index. HL2 models have fewer than ten distinct weight lists.
 	private const int MaxBoneMasks = 64;
 
 	// mstudioseqdesc_t flags
 	private const int SequenceLooping = 0x0001;
+	private const int SequenceRealTime = 0x0100;
 	private const int SequenceSnap = 0x0002;
 	private const int SequenceDelta = 0x0004;
 	private const int SequenceAutoplay = 0x0008;
@@ -68,8 +71,8 @@ internal sealed partial class MdlFile
 	private const int LayerPose = 0x4000;
 
 	/// <summary>
-	/// Lists the sequences of this model and of the models it includes as clips, posed as Source's
-	/// bone setup poses them: blend grids, bone weights, ramped auto layers and autoplay layers.
+	/// Lists clips from this model and its includes, applying
+	/// blend grids, bone weights, ramped auto layers and autoplay layers.
 	/// The clip named after a sequence has every pose parameter at zero; blend grid cells are separate clips.
 	/// Only the sequence tables are read here; each clip decodes its frames when asked for them.
 	/// Root motion is not applied.
@@ -84,6 +87,13 @@ internal sealed partial class MdlFile
 
 	private static string ReadRelativeString( byte[] data, long start, int offset )
 		=> offset == 0 ? string.Empty : ReadString( data, start + offset );
+
+	private string ReadNode( byte[] data, int node )
+	{
+		if ( node <= 0 || node > _header.NumLocalNodes ) return null;
+		var offset = checked( _header.LocalNodeNameIndex + (node - 1) * sizeof(int) );
+		return ReadRelativeString( data, 0, BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( offset ) ) );
+	}
 
 	private StudioSeqDesc[] ReadSequences( byte[] data )
 	{
@@ -124,7 +134,7 @@ internal sealed partial class MdlFile
 			var terminator = options.IndexOf( (byte)0 );
 			events.Add( new()
 			{
-				// Source does not validate the cycle; an event outside the sequence fires at its nearest end.
+				// An event outside the sequence fires at its nearest end.
 				Cycle = float.IsFinite( cycle ) ? Math.Clamp( cycle, 0, 1 ) : 0,
 				Id = BinaryPrimitives.ReadInt32LittleEndian( entry[4..] ),
 				Type = BinaryPrimitives.ReadInt32LittleEndian( entry[8..] ),
@@ -136,8 +146,11 @@ internal sealed partial class MdlFile
 		{
 			Name = name,
 			Activity = ReadRelativeString( data, offset, sequence.ActivityNameIndex ),
+			EntryNode = ReadNode( data, sequence.LocalEntryNode ),
+			ExitNode = ReadNode( data, sequence.LocalExitNode ),
 			ActivityWeight = sequence.ActWeight,
 			Looping = (sequence.Flags & SequenceLooping) != 0,
+			RealTime = (sequence.Flags & SequenceRealTime) != 0,
 			Snap = (sequence.Flags & SequenceSnap) != 0,
 			Delta = (sequence.Flags & SequenceDelta) != 0,
 			FadeIn = float.IsFinite( sequence.FadeInTime ) ? Math.Max( 0, sequence.FadeInTime ) : 0,
@@ -146,17 +159,18 @@ internal sealed partial class MdlFile
 		};
 	}
 
-	// The ground motion studiomdl extracted from one animation, over its whole length:
-	// Studio_AnimMovement from cycle 0 to 1 over the mstudiomovement_t pieces.
-	private Vector3 ReadAnimationMovement( byte[] data, int index, StudioAnimDesc animation )
+	// The ground motion studiomdl extracted from one animation, up to a frame (default: all of it):
+	// Accumulate movement, and the yaw turned in degrees, up to that frame.
+	private (Vector3 Position, float Yaw) ReadAnimationMovement( byte[] data, int index, StudioAnimDesc animation, float? frame = null )
 	{
 		if ( animation.NumMovements is < 1 or > 1024 )
 			return default;
 		const int size = 44; // endframe, motion flags, v0, v1, angle, vector, position
 		var first = _header.LocalAnimIndex + (long)index * Unsafe.SizeOf<StudioAnimDesc>() + animation.MovementIndex;
-		float lastFrame = animation.NumFrames - 1;
+		var lastFrame = frame ?? animation.NumFrames - 1;
 		var previousFrame = 0f;
 		var position = Vector3.Zero;
+		var yaw = 0f;
 		for ( var i = 0; i < animation.NumMovements; i++ )
 		{
 			var piece = data.AsSpan( checked((int)(first + (long)i * size)), size );
@@ -170,12 +184,16 @@ internal sealed partial class MdlFile
 				var distance = v0 * fraction + 0.5f * (v1 - v0) * fraction * fraction;
 				if ( float.IsFinite( distance ) )
 					position += Vector96( piece[20..] ) * distance;
+				// The piece turns evenly towards its end yaw.
+				yaw += (BinaryPrimitives.ReadSingleLittleEndian( piece[16..] ) - yaw) * fraction;
 				break;
 			}
 			previousFrame = endFrame;
 			position = Vector96( piece[32..] );
+			yaw = BinaryPrimitives.ReadSingleLittleEndian( piece[16..] );
 		}
-		return float.IsFinite( position.x ) && float.IsFinite( position.y ) && float.IsFinite( position.z ) ? position : default;
+		var valid = float.IsFinite( position.x ) && float.IsFinite( position.y ) && float.IsFinite( position.z );
+		return valid ? (position, float.IsFinite( yaw ) ? yaw : 0) : default;
 	}
 
 	// mathlib's QuaternionScale: scales the rotation angle and keeps the axis.
@@ -310,7 +328,7 @@ internal sealed partial class MdlFile
 		private readonly List<ImportedAnimation> result = [];
 		private readonly HashSet<string> names = new( StringComparer.OrdinalIgnoreCase );
 		// Distinct sequence weight lists by master bone, exported as the bone masks "weights/N".
-		private readonly List<float[]> boneMasks = [];
+		private readonly List<(float[] Weights, string[] Targets)> boneMasks = [];
 		// IK target bones added behind the model's own: a chain and the master bone its rule is relative to.
 		private readonly List<(int Chain, int Bone)> ikBones = [];
 		private List<(AnimationSource Source, int Index, string Name)> autoplay;
@@ -364,7 +382,7 @@ internal sealed partial class MdlFile
 			{
 				if ( sources.Count >= MaxAnimationSources )
 				{
-					Log.Warning( $"{file.Path}: further included animation models were ignored; the limit is {MaxAnimationSources - 1}." );
+					Log.Trace( $"{file.Path}: further included animation models were ignored; the limit is {MaxAnimationSources - 1}." );
 					break;
 				}
 				var include = "";
@@ -381,7 +399,7 @@ internal sealed partial class MdlFile
 				}
 				catch ( Exception e ) when ( IsDataError( e ) )
 				{
-					// Source skips an include it cannot load and keeps the rest of the model.
+					// Keep the rest of the model when an include fails to load.
 					Log.Trace( $"{file.Path}: included animation model '{include}' was not imported: {e.Message}" );
 				}
 			}
@@ -416,7 +434,7 @@ internal sealed partial class MdlFile
 			autoplay = sequences.Where( x => (x.Source.Sequences[x.Index].Flags & SequenceAutoplay) != 0 ).ToList();
 			if ( autoplay.Count > 64 )
 			{
-				Log.Warning( $"{sources[0].Path}: {autoplay.Count - 64} automatic animation layers were ignored." );
+				Log.Trace( $"{sources[0].Path}: {autoplay.Count - 64} automatic animation layers were ignored." );
 				autoplay.RemoveRange( 64, autoplay.Count - 64 );
 			}
 
@@ -455,9 +473,13 @@ internal sealed partial class MdlFile
 				Max = MathF.Max( x.Value.Start, x.Value.End ),
 				Loop = x.Value.Loop
 			} ).ToArray();
-			// A masked clip drives the IK targets it carries, so every mask weights them fully.
-			var masks = boneMasks.Select( ( weights, i ) => ($"weights/{i}", (float[])[.. weights, .. Enumerable.Repeat( 1f, ikBones.Count )]) ).ToArray();
-			return new( result, parameters, masks, ikBones.Select( x => (IkBoneName( x ), x.Bone) ).ToArray() );
+			// A masked clip supplies its own relative targets. Model-space locks retain the underlying pose.
+			var groundBones = groundChains.Select( i => master._boneNames[chains[i].End] ).ToArray();
+			var helpers = ikBones.Select( x => (Name: IkBoneName( x ), Parent: x.Bone) ).Concat( groundBones.SelectMany( bone => new[]{ (GroundFoot.Pad( bone ), 0), (GroundFoot.Ankle( bone ), 0) } ) ).ToArray();
+			var targetNames = helpers.Select( x => x.Item1 ).ToArray();
+			var masks = boneMasks.Select( ( mask, i ) => ($"weights/{i}", (float[])[.. mask.Weights, .. targetNames.Select( t => mask.Targets.Contains( t ) ? 1f : 0f )]) ).ToArray();
+			return new( result, parameters, masks, helpers,
+				chains.Where( x => x.End >= 0 ).Select( x => master._boneNames[x.End] ).Distinct( StringComparer.OrdinalIgnoreCase ).ToArray(), groundBones );
 		}
 
 		private void ExportSequence( AnimationSource source, int index, string name )
@@ -467,6 +489,8 @@ internal sealed partial class MdlFile
 			var looping = (sequence.Flags & SequenceLooping) != 0;
 			SourceModelSequenceData metadata;
 			bool masked;
+			HashSet<(AnimationSource, int)> liveLayers;
+			var grid = (Source: source, Index: index);
 			try
 			{
 				// A delta sequence without the post flag applies before the pose it is layered onto,
@@ -474,29 +498,75 @@ internal sealed partial class MdlFile
 				if ( delta && (sequence.Flags & SequencePost) == 0 )
 					throw new NotSupportedException( "Pre-multiplied delta sequence." );
 				var (frameCount, rate) = Timing( source, index, NeutralCell( source, index ) );
+				ValidateGrid( sequence );
+				FindGroundChains( source, index );
 				metadata = source.Mdl.ReadSequenceMetadata( source.Data, source.SequenceOffset( index ), sequence, name );
+				// Combined animation models connect named nodes directly. Standalone models store the next node for each destination.
+				if ( master._header.NumIncludeModels == 0 && metadata.EntryNode is not null && metadata.ExitNode is not null && metadata.EntryNode != metadata.ExitNode )
+				{
+					var count = master._header.NumLocalNodes;
+					var row = checked( master._header.LocalNodeIndex + (sequence.LocalEntryNode - 1) * count );
+					metadata.TransitionGoals = Enumerable.Range( 0, count ).Where( goal => source.Data[row + goal] == sequence.LocalExitNode )
+						.Select( goal => master.ReadNode( source.Data, goal + 1 ) ).ToArray();
+				}
 				(metadata.Movement, metadata.GroundSpeed) = GroundMotion( source, index, null );
-				var mask = BoneMask( source, index );
+				if ( !metadata.Movement.IsNearlyZero() )
+					(metadata.MovementPath, metadata.MovementYaw) = MovementPath( source, index, frameCount, metadata.Movement );
+				var ramp = delta ? null : PoseBlend( source, index );
+				if ( !delta )
+					metadata.IkTargets = IkTargets( source, index, ramp );
+				else if ( IsBlendGrid( source, index ) )
+					metadata.IkTargets = LayerLocks( source, index );
+				var mask = BoneMask( source, index, metadata.IkTargets );
 				masked = mask >= 0;
 				metadata.BoneMask = masked ? $"weights/{mask}" : null;
+				if ( masked ) metadata.PoseBlend = ramp;
 				var deltaLayers = DeltaLayers( source, index );
-				metadata.AdditiveLayers = deltaLayers.Where( x => !masked || IsBlendGrid( x.Source, x.Index ) ).Select( x => x.Source.SequenceName( x.Index ) )
+				liveLayers = delta ? [] : deltaLayers.Where( layer => IsBlendGrid( layer.Source, layer.Index )
+					&& (layer.Source.Sequences[layer.Index].Flags & SequencePost) != 0 ).ToHashSet();
+				// A timed aim layer can occupy the parent's grid. Each cell then carries its authored
+				// envelope and IK through the whole clip, including the frames where it releases.
+				if ( !masked && !IsBlendGrid( source, index ) && liveLayers.Count == 1 )
+				{
+					var layer = liveLayers.First();
+					for ( var i = 0; i < sequence.NumAutoLayers; i++ )
+					{
+						var entry = source.SequenceData( index, sequence.AutoLayerIndex + i * 24L, 24 );
+						var flags = BinaryPrimitives.ReadInt32LittleEndian( entry[4..] );
+						if ( Defined( source, BinaryPrimitives.ReadInt16LittleEndian( entry ) ) == layer
+							&& (flags & LayerPose) == 0 && ReadRamp( entry, flags ).IsTimed )
+						{
+							grid = layer;
+							break;
+						}
+					}
+				}
+				var bakedLayers = !masked && IsBlendGrid( grid.Source, grid.Index )
+					? liveLayers.Where( layer => SameGrid( grid, layer ) ).ToHashSet() : [];
+				liveLayers.ExceptWith( bakedLayers );
+				metadata.AdditiveLayers = deltaLayers.Where( x => !bakedLayers.Contains( x ) && (!masked || IsBlendGrid( x.Source, x.Index )) ).Select( x => x.Source.SequenceName( x.Index ) )
 					.Where( x => !string.IsNullOrWhiteSpace( x ) ).Distinct().ToArray();
-				if ( masked && deltaLayers.Any( x => !IsBlendGrid( x.Source, x.Index ) && ReachesPast( x.Source, x.Index, boneMasks[mask] ) ) )
+				if ( masked && deltaLayers.Any( x => !IsBlendGrid( x.Source, x.Index ) && ReachesPast( x.Source, x.Index, boneMasks[mask].Weights ) ) )
 				{
 					// The clip of a masked sequence has its delta layers baked in on the bones it weights. What they
 					// do to the other bones would be lost behind the mask, so it is offered as an additive clip of its own.
 					var remainder = $"__additive/{name}";
-					var weights = boneMasks[mask];
-					result.Add( new( remainder, rate, looping, frameCount, () => BakeRemainder( source, index, frameCount, weights ),
+					var weights = boneMasks[mask].Weights;
+					result.Add( new( remainder, rate, looping, frameCount, () => new( BakeRemainder( source, index, frameCount, weights ) ),
 						new SourceModelSequenceData { Name = remainder, Looping = looping, Delta = true }, Delta: true ) );
 					names.Add( remainder );
 					metadata.AdditiveLayers = [.. metadata.AdditiveLayers, remainder];
 				}
-				if ( !delta )
-					metadata.IkTargets = IkTargets( source, index );
+				if ( !delta && !masked && metadata.IkTargets is { Length: > 0 } )
+				{
+					var rest = SourceAnimations.HoldRestClip( name );
+					names.Add( rest );
+					result.Add( new( rest, rate, false, 1, () => Bake( source, index, 1, null, NoParameters, solveIk: false ), null ) );
+				}
 				names.Add( name );
 				result.Add( new( name, rate, looping, frameCount, () => Bake( source, index, frameCount, null, NoParameters, masked ), metadata, Delta: delta ) );
+				if ( liveLayers.Count > 0 )
+					AddUnlayeredClip( name, rate, looping, frameCount, () => Bake( source, index, frameCount, null, NoParameters, masked, omit: liveLayers ) );
 			}
 			catch ( Exception e ) when ( IsDataError( e ) )
 			{
@@ -506,7 +576,7 @@ internal sealed partial class MdlFile
 
 			try
 			{
-				ExportGrid( source, index, name, metadata, masked );
+				ExportGrid( source, index, name, metadata, masked, liveLayers, grid );
 			}
 			catch ( Exception e ) when ( IsDataError( e ) )
 			{
@@ -514,25 +584,42 @@ internal sealed partial class MdlFile
 			}
 		}
 
-		// Every cell of a blended sequence as its own clip, so a consumer can blend them by pose parameter.
-		private void ExportGrid( AnimationSource source, int index, string name, SourceModelSequenceData metadata, bool masked )
+		private bool SameGrid( (AnimationSource Source, int Index) a, (AnimationSource Source, int Index) b )
+		{
+			for ( var axis = 0; axis < 2; axis++ )
+			{
+				var first = Axis( a.Source, a.Index, axis );
+				var second = Axis( b.Source, b.Index, axis );
+				if ( first?.Parameter != second?.Parameter || (first is not null && !first.Positions.SequenceEqual( second.Positions )) )
+					return false;
+				if ( axis == 0 && first is null ) return false;
+			}
+			return true;
+		}
+
+		private void AddUnlayeredClip( string name, float rate, bool loop, int frames, Func<BakedClip> bake )
+		{
+			var clip = SourceAnimations.UnlayeredClip( name );
+			names.Add( clip );
+			result.Add( new( clip, rate, loop, frames, bake, null ) );
+		}
+
+		private void ExportGrid( AnimationSource source, int index, string name, SourceModelSequenceData metadata, bool masked,
+			HashSet<(AnimationSource, int)> liveLayers, (AnimationSource Source, int Index) grid )
 		{
 			var sequence = source.Sequences[index];
-			var width = sequence.GroupSize;
-			var height = sequence.GroupSize2;
-			if ( sequence.NumBlends < 2 || width < 2 )
+			var shape = grid.Source.Sequences[grid.Index];
+			var width = shape.GroupSize;
+			var height = shape.GroupSize2;
+			if ( shape.NumBlends < 2 || width < 2 )
 				return;
-			var axes = new List<SourceModelSequenceData.BlendAxis> { Axis( source, index, 0 ) };
+			var axes = new List<SourceModelSequenceData.BlendAxis> { Axis( grid.Source, grid.Index, 0 ) };
 			if ( height > 1 )
-				axes.Add( Axis( source, index, 1 ) );
+				axes.Add( Axis( grid.Source, grid.Index, 1 ) );
 			if ( axes.Contains( null ) )
 				return;
 
 			var single = true;
-			for ( var cell = 0; cell < width * height; cell++ )
-			{
-				single &= Timing( source, index, (cell % width, cell / width) ).FrameCount == 1;
-			}
 
 			// Cells that share an animation are the same clip unless a layer could tell them apart.
 			var sameAnimation = sequence.NumAutoLayers == 0 && autoplay.Count == 0 ? new Dictionary<int, string>() : null;
@@ -545,8 +632,9 @@ internal sealed partial class MdlFile
 			{
 				var x = cell % width;
 				var y = cell / width;
-				(movement[cell], speeds[cell]) = GroundMotion( source, index, (x, y) );
-				var animation = source.Animation( index, x, y );
+				(int X, int Y) baseCell = grid == (source, index) ? (x, y) : (0, 0);
+				(movement[cell], speeds[cell]) = GroundMotion( source, index, baseCell );
+				var animation = source.Animation( index, baseCell.X, baseCell.Y );
 				if ( sameAnimation is not null && sameAnimation.TryGetValue( animation, out var existing ) )
 				{
 					clips[cell] = existing;
@@ -558,9 +646,13 @@ internal sealed partial class MdlFile
 				var parameters = new Dictionary<string, float>( StringComparer.OrdinalIgnoreCase ) { [axes[0].Parameter] = axes[0].Positions[x] };
 				if ( height > 1 )
 					parameters[axes[1].Parameter] = axes[1].Positions[y];
-				var (frameCount, rate) = Timing( source, index, (x, y) );
+				var (frameCount, rate) = Timing( source, index, baseCell );
+				single &= frameCount == 1;
 				added.Add( new( clip, rate, (sequence.Flags & SequenceLooping) != 0, frameCount,
-					() => Bake( source, index, frameCount, (x, y), parameters, masked ), null, Delta: delta ) );
+					() => Bake( source, index, frameCount, baseCell, parameters, masked ), null, Delta: delta ) );
+				if ( liveLayers.Count > 0 )
+					AddUnlayeredClip( clip, rate, (sequence.Flags & SequenceLooping) != 0, frameCount,
+						() => Bake( source, index, frameCount, baseCell, parameters, masked, omit: liveLayers ) );
 				clips[cell] = clip;
 				sameAnimation?.Add( animation, clip );
 			}
@@ -609,7 +701,7 @@ internal sealed partial class MdlFile
 			{
 				var cell = i;
 				names.Add( clips[i] );
-				result.Add( new( clips[i], 30, false, 1, () => [WithIkBones( PoseLayerFrame( source, index, cell ), null )], null, layer, Delta: true ) );
+				result.Add( new( clips[i], 30, false, 1, () => new( [WithIkBones( PoseLayerFrame( source, index, cell ), null )] ), null, layer, Delta: true ) );
 			}
 		}
 
@@ -688,7 +780,7 @@ internal sealed partial class MdlFile
 			return layers;
 		}
 
-		// bone_setup's iRelativeSeq: a layer names a sequence of its own model, where a $declaresequence placeholder stands for the
+		// A layer names a sequence of its own model, where a $declaresequence placeholder stands for the
 		// sequence of that name the including model defines. A placeholder nothing defines (monk's layer_Aim_all) has no animation.
 		private (AnimationSource Source, int Index)? Defined( AnimationSource source, int index )
 		{
@@ -738,7 +830,7 @@ internal sealed partial class MdlFile
 
 		// The bone mask for a sequence that poses only part of the skeleton, or -1 when it needs none:
 		// a delta sequence is baked already scaled by its weights, and full weights mask nothing.
-		private int BoneMask( AnimationSource source, int index )
+		private int BoneMask( AnimationSource source, int index, SourceModelSequenceData.IkTarget[] targets )
 		{
 			if ( (source.Sequences[index].Flags & SequenceDelta) != 0 )
 				return -1;
@@ -750,10 +842,11 @@ internal sealed partial class MdlFile
 			}
 			if ( !partial )
 				return -1;
-			var existing = boneMasks.FindIndex( x => x.AsSpan().SequenceEqual( weights ) );
+			var names = targets.Select( t => t.TargetBone ).ToArray();
+			var existing = boneMasks.FindIndex( x => x.Weights.AsSpan().SequenceEqual( weights ) && x.Targets.AsSpan().SequenceEqual( names ) );
 			if ( existing >= 0 || boneMasks.Count >= MaxBoneMasks )
 				return existing;
-			boneMasks.Add( weights );
+			boneMasks.Add( (weights, names) );
 			return boneMasks.Count - 1;
 		}
 
@@ -803,8 +896,8 @@ internal sealed partial class MdlFile
 			return (animation.NumFrames, animation.Fps);
 		}
 
-		// The ground motion of one cycle and the speed it is authored for, as Studio_SeqMovement and
-		// Studio_Duration compute them: weighted over the grid cells blended at the pose parameters.
+		// The ground motion of one cycle and the speed it is authored for, averaged across the grid cells
+		// using their weights at the current pose parameters.
 		private (Vector3 Movement, float Speed) GroundMotion( AnimationSource source, int index, (int X, int Y)? cell )
 		{
 			var movement = Vector3.Zero;
@@ -812,12 +905,41 @@ internal sealed partial class MdlFile
 			foreach ( var (animationIndex, weight) in BlendedAnimations( source, index, cell, NoParameters ) )
 			{
 				var animation = source.Mdl.ReadAnimationDescriptor( source.Data, animationIndex );
-				movement += source.Mdl.ReadAnimationMovement( source.Data, animationIndex, animation ) * weight;
+				movement += source.Mdl.ReadAnimationMovement( source.Data, animationIndex, animation ).Position * weight;
 				if ( animation.NumFrames > 1 && float.IsFinite( animation.Fps ) )
 					cyclesPerSecond += animation.Fps / (animation.NumFrames - 1) * weight;
 			}
 			var duration = cyclesPerSecond > 0 ? 1 / cyclesPerSecond : 0.1f;
 			return (movement, movement.Length / duration);
+		}
+
+		// Ground position and yaw turned at evenly spaced cycles, one per frame up to MaxPathPoints.
+		// The path is empty when it is steady and straight, since Movement alone describes that; the yaw when it doesn't turn.
+		private (Vector3[] Path, float[] Yaw) MovementPath( AnimationSource source, int index, int frameCount, Vector3 movement )
+		{
+			const int MaxPathPoints = 64;
+			const float SteadyTolerance = 1;
+			const float TurnTolerance = 0.5f;
+			var count = Math.Clamp( frameCount, 2, MaxPathPoints );
+			var path = new Vector3[count];
+			var yaw = new float[count];
+			foreach ( var (animationIndex, weight) in BlendedAnimations( source, index, null, NoParameters ) )
+			{
+				var animation = source.Mdl.ReadAnimationDescriptor( source.Data, animationIndex );
+				for ( var i = 0; i < count; i++ )
+				{
+					var frame = (animation.NumFrames - 1) * (float)i / (count - 1);
+					var (position, turned) = source.Mdl.ReadAnimationMovement( source.Data, animationIndex, animation, frame );
+					path[i] += position * weight;
+					yaw[i] += turned * weight;
+				}
+			}
+
+			if ( path.Any( p => !float.IsFinite( p.x + p.y + p.z ) ) )
+				return ([], []);
+			var steady = path.Select( ( p, i ) => p.Distance( movement * i / (count - 1) ) ).All( x => x < SteadyTolerance );
+			var turns = yaw.Any( x => MathF.Abs( x ) > TurnTolerance );
+			return (steady && !turns ? [] : path, turns ? yaw : []);
 		}
 
 		private static void ValidateGrid( StudioSeqDesc sequence )
@@ -829,27 +951,29 @@ internal sealed partial class MdlFile
 		// A masked sequence is meant to be layered through its bone mask, which applies the weights; baking
 		// them in as well would apply them twice, and a layer ramping in would drag the bind pose along.
 		// So the first non-delta sequence to weight a bone poses it fully, whatever its weight at that moment;
-		// later ones blend over it by their weights as in Source.
-		private Transform[][] Bake( AnimationSource source, int index, int frameCount, (int X, int Y)? cell, Dictionary<string, float> parameters, bool masked = false )
+		// later ones blend over it by their weights.
+		private BakedClip Bake( AnimationSource source, int index, int frameCount, (int X, int Y)? cell, Dictionary<string, float> parameters, bool masked = false, bool solveIk = true, HashSet<(AnimationSource, int)> omit = null )
 		{
 			decoded.Clear();
 			var delta = (source.Sequences[index].Flags & SequenceDelta) != 0;
 			var frames = new Transform[frameCount][];
+			Dictionary<string, float[]> releases = null;
+			Dictionary<string, float[][]> contacts = null;
 			for ( var frame = 0; frame < frameCount; frame++ )
 			{
 				var cycle = frameCount == 1 ? 0 : (float)frame / (frameCount - 1);
 				var pose = delta ? Enumerable.Repeat( Transform.Zero, bind.Length ).ToArray() : bind.ToArray();
-				var ik = delta ? null : NewIkContext();
-				Accumulate( pose, source, index, cycle, 1, 0, cell, parameters, masked ? new bool[pose.Length] : null, ik );
+				var ik = NewIkContext();
+				Accumulate( pose, source, index, cycle, 1, 0, cell, parameters, masked ? new bool[pose.Length] : null, ik, omit: omit );
 				if ( !delta )
 				{
-					// Source runs autoplay sequences on their own clock; here they follow the clip's cycle.
+					// Bake autoplay layers at the clip's cycle.
 					foreach ( var layer in autoplay )
 						Accumulate( pose, layer.Source, layer.Index, cycle, 1, 0, null, parameters );
 				}
 				// A masked sequence leaves the rest of the body to whatever it is layered over, so where its
-				// chains end up is only known at runtime; a whole-body sequence is solved here as Source solves it.
-				if ( !masked )
+				// chains end up is only known at runtime; a whole-body sequence is solved here.
+				if ( !masked && solveIk )
 					SolveIk( pose, ik );
 				for ( var bone = 0; bone < pose.Length; bone++ )
 				{
@@ -860,16 +984,18 @@ internal sealed partial class MdlFile
 						throw new InvalidDataException( "Non-finite or degenerate animation pose." );
 					pose[bone].Rotation = q.Normal;
 				}
-				frames[frame] = WithIkBones( pose, ik );
+				frames[frame] = WithIkBones( pose, ik, delta );
+				if ( !delta && !masked && ik is not null ) BakeGround( frames[frame], pose, ik, frame, frameCount, ref contacts );
+				if ( masked && ik is not null ) RecordReleases( ik, frame, frameCount, ref releases );
 			}
 			decoded.Clear();
-			return frames;
+			return new( frames, releases, contacts );
 		}
 
-		// bone_setup's AccumulatePose: blends one sequence, then its auto layers, onto the pose, and gathers
+		// Blends one sequence, then its auto layers, onto the pose, and gathers
 		// its IK rules. Without a pose it only gathers the rules.
 		private void Accumulate( Transform[] pose, AnimationSource source, int index, float cycle, float weight, int depth, (int X, int Y)? cell,
-			Dictionary<string, float> parameters, bool[] covered = null, List<IkRule>[] ik = null, bool deltasOnly = false )
+			Dictionary<string, float> parameters, bool[] covered = null, List<IkRule>[] ik = null, bool deltasOnly = false, HashSet<(AnimationSource, int)> omit = null )
 		{
 			if ( depth > 8 || (uint)index >= source.Sequences.Length )
 				throw new InvalidDataException( "Invalid or cyclic animation layer." );
@@ -888,17 +1014,44 @@ internal sealed partial class MdlFile
 				// With deltasOnly the pose is the sum of the delta sequences alone; absolute poses are passed over.
 				var sequencePose = CalcPose( source, index, cycle, cell, parameters );
 				if ( local )
-					AddLayers( sequencePose, source, index, cycle, 1, depth, true, parameters, null, ik, deltasOnly );
+					AddLayers( sequencePose, source, index, cycle, 1, depth, true, parameters, null, ik, deltasOnly, omit );
 				SlerpBones( pose, source, index, sequencePose, weight, covered );
 			}
 			AddIkRules( ik, source, index, cycle, weight, cell, parameters );
-			AddLayers( pose, source, index, cycle, weight, depth, false, parameters, covered, ik, deltasOnly );
+			AddLayers( pose, source, index, cycle, weight, depth, false, parameters, covered, ik, deltasOnly, omit );
 			if ( locks is not null )
 				SolveIkLocks( pose, locks );
 		}
 
-		// bone_setup's AddSequenceLayers and AddLocalLayers.
-		private void AddLayers( Transform[] pose, AnimationSource source, int index, float cycle, float weight, int depth, bool local, Dictionary<string, float> parameters, bool[] covered = null, List<IkRule>[] ik = null, bool deltasOnly = false )
+		private static SourceModelSequenceData.LayerRamp ReadRamp( ReadOnlySpan<byte> layer, int flags ) => new(
+			BinaryPrimitives.ReadSingleLittleEndian( layer[8..] ), BinaryPrimitives.ReadSingleLittleEndian( layer[12..] ),
+			BinaryPrimitives.ReadSingleLittleEndian( layer[16..] ), BinaryPrimitives.ReadSingleLittleEndian( layer[20..] ), (flags & LayerSpline) != 0 );
+
+		private SourceModelSequenceData.LayerRamp? PoseBlend( AnimationSource source, int index )
+		{
+			var sequence = source.Sequences[index];
+			if ( sequence.NumAutoLayers is <= 0 or > 64 )
+				return null;
+
+			SourceModelSequenceData.LayerRamp? blend = null;
+			for ( var i = 0; i < sequence.NumAutoLayers; i++ )
+			{
+				var layer = source.SequenceData( index, sequence.AutoLayerIndex + i * 24L, 24 );
+				var flags = BinaryPrimitives.ReadInt32LittleEndian( layer[4..] );
+				if ( Defined( source, BinaryPrimitives.ReadInt16LittleEndian( layer ) ) is not { } child
+					|| (child.Source.Sequences[child.Index].Flags & SequenceDelta) != 0 )
+					continue;
+
+				var ramp = ReadRamp( layer, flags );
+				if ( blend.HasValue || !ramp.IsTimed || child.Source.Sequences[child.Index].NumAutoLayers != 0
+					|| (flags & (LayerLocal | LayerPose | LayerCrossfade)) != 0 )
+					return null;
+				blend = ramp;
+			}
+			return blend.HasValue && !source.BoneMap.Any( bone => bone >= 0 && source.Weight( index, bone ) > 0 ) ? blend : null;
+		}
+
+		private void AddLayers( Transform[] pose, AnimationSource source, int index, float cycle, float weight, int depth, bool local, Dictionary<string, float> parameters, bool[] covered = null, List<IkRule>[] ik = null, bool deltasOnly = false, HashSet<(AnimationSource, int)> omit = null )
 		{
 			var sequence = source.Sequences[index];
 			if ( sequence.NumAutoLayers is < 0 or > 64 )
@@ -910,47 +1063,38 @@ internal sealed partial class MdlFile
 				var flags = BinaryPrimitives.ReadInt32LittleEndian( layer[4..] );
 				if ( ((flags & LayerLocal) != 0) != local )
 					continue;
-				var start = BinaryPrimitives.ReadSingleLittleEndian( layer[8..] );
-				var peak = BinaryPrimitives.ReadSingleLittleEndian( layer[12..] );
-				var tail = BinaryPrimitives.ReadSingleLittleEndian( layer[16..] );
-				var end = BinaryPrimitives.ReadSingleLittleEndian( layer[20..] );
+				var blend = ReadRamp( layer, flags );
 				var layerCycle = cycle;
 				var layerWeight = weight;
-				if ( start != end && float.IsFinite( start ) && float.IsFinite( peak ) && float.IsFinite( tail ) && float.IsFinite( end ) )
+				if ( blend.IsTimed )
 				{
 					// The layer ramps in and out over the cycle, or over a pose parameter.
 					var driven = (flags & LayerPose) != 0;
 					var position = driven ? ParameterValue( source, BinaryPrimitives.ReadInt16LittleEndian( layer[2..] ), parameters ) : cycle;
-					if ( position < start || position >= end )
+					if ( position < blend.Start || position >= blend.End )
 						continue;
-					var ramp = 1f;
-					if ( position < peak && start != peak )
-						ramp = (position - start) / (peak - start);
-					else if ( position > tail && end != tail )
-						ramp = (end - position) / (end - tail);
-					if ( (flags & LayerSpline) != 0 )
-						ramp = ramp * ramp * (3 - 2 * ramp);
-					if ( (flags & LayerCrossfade) != 0 && position > tail )
+					var ramp = blend.Weight( position );
+					if ( (flags & LayerCrossfade) != 0 && position > blend.Tail )
 						layerWeight = ramp * weight / (1 - weight + ramp * weight);
 					else if ( (flags & LayerNoBlend) != 0 )
 						layerWeight = ramp;
 					else
 						layerWeight = weight * ramp;
 					if ( !driven )
-						layerCycle = (cycle - start) / (end - start);
+						layerCycle = (cycle - blend.Start) / (blend.End - blend.Start);
 				}
 				int child = BinaryPrimitives.ReadInt16LittleEndian( layer );
-				if ( Defined( source, child ) is not { } resolved )
+				if ( Defined( source, child ) is not { } resolved || omit?.Contains( resolved ) == true )
 					continue;
 				(var layerSource, child) = resolved;
 				// A delta grid is not part of the remainder; the consumer drives it by its parameters.
 				if ( deltasOnly && (uint)child < layerSource.Sequences.Length && (layerSource.Sequences[child].Flags & SequenceDelta) != 0 && IsBlendGrid( layerSource, child ) )
 					continue;
-				Accumulate( pose, layerSource, child, layerCycle, layerWeight, depth + 1, null, parameters, covered, ik, deltasOnly );
+				Accumulate( pose, layerSource, child, layerCycle, layerWeight, depth + 1, null, parameters, covered, ik, deltasOnly, omit );
 			}
 		}
 
-		// bone_setup's SlerpBones, by the sequence's bone weights.
+		// Blend bones using the sequence's weights.
 		// <paramref name="covered"/> is set while baking a masked sequence: the bones a non-delta sequence has posed so far.
 		private void SlerpBones( Transform[] pose, AnimationSource source, int index, Transform[] local, float weight, bool[] covered )
 		{
@@ -996,7 +1140,7 @@ internal sealed partial class MdlFile
 			}
 		}
 
-		// bone_setup's WorldSpaceSlerp: a weighted bone turns towards the sequence's model-space rotation, so it keeps
+		// A weighted bone turns towards the sequence's model-space rotation, so it keeps
 		// that orientation whatever the bones above it do. Positions still blend in parent space, and the root's stays.
 		private void WorldSpaceSlerp( Transform[] pose, AnimationSource source, int index, Transform[] local, float weight )
 		{
@@ -1028,7 +1172,7 @@ internal sealed partial class MdlFile
 			}
 		}
 
-		// bone_setup's CalcPoseSingle: the sequence's blend grid at the current pose parameters, in master bone order.
+		// The sequence's blend grid at the current pose parameters, in master bone order.
 		private Transform[] CalcPose( AnimationSource source, int index, float cycle, (int X, int Y)? cell, Dictionary<string, float> parameters )
 		{
 			var sequence = source.Sequences[index];
@@ -1088,7 +1232,7 @@ internal sealed partial class MdlFile
 			for ( var bone = 0; bone < pose.Length; bone++ )
 			{
 				var mapped = source.BoneMap[bone];
-				if ( mapped < 0 || !frames.Animated[mapped] )
+				if ( mapped < 0 )
 				{
 					pose[bone] = frames.Delta ? Transform.Zero : bind[bone];
 					continue;
@@ -1102,7 +1246,7 @@ internal sealed partial class MdlFile
 			return pose;
 		}
 
-		// A pose parameter's value in authored units, wrapped and clamped to its range as Studio_SetPoseParameter does.
+		// A pose parameter's value in authored units, wrapped and clamped to its range.
 		// Parameters nobody set are zero, as on a freshly spawned entity.
 		private float ParameterValue( string name, Dictionary<string, float> parameters )
 		{
@@ -1121,7 +1265,7 @@ internal sealed partial class MdlFile
 		private float ParameterValue( AnimationSource source, int parameter, Dictionary<string, float> parameters )
 			=> (uint)parameter < source.PoseParameters.Length ? ParameterValue( source.PoseParameters[parameter].Name, parameters ) : 0;
 
-		// bone_setup's Studio_LocalPoseParameter: the lower cell along one grid axis and the blend towards the next.
+		// The lower cell along one grid axis and the blend towards the next.
 		private (int Index, float Weight) LocalPoseParameter( AnimationSource source, int index, int axis, Dictionary<string, float> parameters )
 		{
 			var sequence = source.Sequences[index];

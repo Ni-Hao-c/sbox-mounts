@@ -4,10 +4,10 @@ using System.Runtime.CompilerServices;
 
 namespace Source1;
 
-// IK as Source's bone setup runs it while posing a sequence. A rule holds the end bone of a chain relative
+// A sequence's IK rule holds the end bone of a chain relative
 // to another bone, which is how hands stay on a weapon that is animated on a bone of its own; a release rule
 // lets the chain go. A lock keeps an end bone where it was while a layer is added on top.
-// Ground and attachment rules need the world around the model and are not solved.
+// Ground rules are resolved against scene collision when the NPC is drawn.
 internal sealed partial class MdlFile
 {
 	// mstudioikrule_t types
@@ -18,7 +18,7 @@ internal sealed partial class MdlFile
 	private const int IkAttachment = 5;
 	private const int IkUnlatch = 6;
 
-	// Source gives up on a chain stretched to within about a degree of straight.
+	// Avoid solving a chain stretched to within about a degree of straight.
 	private const float StraightChain = 0.9998f;
 
 	/// <summary>Three bones from the root joint to the end bone, in the owning MDL's bone indices. End is -1 for an unusable chain.</summary>
@@ -54,6 +54,7 @@ internal sealed partial class MdlFile
 		int FirstFrame, int ErrorIndex, int CompressedIndex, float Start, float Peak, float Tail, float End )
 	{
 		public ReadOnlySpan<byte> Region => Buffer.AsSpan( RegionStart, RegionLength );
+		public Vector3 Ground => Vector96( Region[(Offset + 20)..] ); // height, radius, floor
 	}
 
 	private IkRuleData? ReadIkRule( byte[] data, Func<byte[]> blocks, int animationIndex, StudioAnimDesc animation, int rule )
@@ -103,7 +104,7 @@ internal sealed partial class MdlFile
 			BinaryPrimitives.ReadSingleLittleEndian( entry[88..] ) );
 	}
 
-	// Studio_IKRuleWeight: how strongly a rule applies at a cycle, ramping in to its peak and out from its tail.
+	// How strongly a rule applies at a cycle, ramping in to its peak and out from its tail.
 	private static float IkRuleWeight( float start, float peak, float tail, float end, float cycle )
 	{
 		if ( end > 1 && cycle < start )
@@ -122,7 +123,7 @@ internal sealed partial class MdlFile
 		return value * value * (3 - 2 * value);
 	}
 
-	// Studio_IKAnimationError: where a rule wants the end bone, in the space of the rule's bone.
+	// Where a rule wants the end bone, in the space of the rule's bone.
 	private static bool ReadIkError( IkRuleData rule, int frameCount, float cycle, out Vector3 position, out Rotation rotation )
 	{
 		position = default;
@@ -151,21 +152,22 @@ internal sealed partial class MdlFile
 
 		// mstudiocompressedikerror_t: six scales, then six offsets to RLE runs of position and Euler angles
 		var compressed = rule.Offset + rule.CompressedIndex;
-		Span<float> pair = stackalloc float[2];
+		var interpolate = fraction > 0.0001f;
+		Span<float> samples = stackalloc float[interpolate ? 2 : 1];
 		Span<float> first = stackalloc float[6];
 		Span<float> second = stackalloc float[6];
 		for ( var channel = 0; channel < 6; channel++ )
 		{
-			pair.Clear();
+			samples.Clear();
 			int run = BinaryPrimitives.ReadInt16LittleEndian( region[(compressed + 24 + channel * 2)..] );
 			if ( run > 0 )
-				DecodeRun( region, compressed + run, frame - rule.FirstFrame, pair, BinaryPrimitives.ReadSingleLittleEndian( region[(compressed + channel * 4)..] ) );
-			first[channel] = pair[0];
-			second[channel] = pair[1];
+				DecodeRun( region, compressed + run, frame - rule.FirstFrame, samples, BinaryPrimitives.ReadSingleLittleEndian( region[(compressed + channel * 4)..] ) );
+			first[channel] = samples[0];
+			if ( interpolate ) second[channel] = samples[1];
 		}
 		position = new Vector3( first[0], first[1], first[2] );
 		rotation = AngleQuaternion( first[3], first[4], first[5] );
-		if ( fraction > 0.0001f )
+		if ( interpolate )
 		{
 			position = Vector3.Lerp( position, new Vector3( second[0], second[1], second[2] ), fraction );
 			rotation = QuaternionBlend( rotation, AngleQuaternion( second[3], second[4], second[5] ), fraction );
@@ -214,7 +216,7 @@ internal sealed partial class MdlFile
 		}
 	}
 
-	// Studio_AlignIKMatrix: points the bone's X axis along a direction, keeping its Z axis as near as it can.
+	// Points the bone's X axis along a direction, keeping its Z axis as near as it can.
 	private static Rotation AlignBone( Rotation rotation, Vector3 direction )
 	{
 		var x = direction.Normal;
@@ -222,7 +224,7 @@ internal sealed partial class MdlFile
 		return FromAxes( x, y, Vector3.Cross( x, y ) ).Normal;
 	}
 
-	// Studio_SolveIK: bends a three-bone chain so its end bone reaches the target, keeping the middle joint
+	// Bends a three-bone chain so its end bone reaches the target, keeping the middle joint
 	// on the side it is on, or on the side the chain's knee direction names. Only the three world transforms change.
 	private static bool SolveIkChain( IkChain chain, Vector3 target, Transform[] world, Vector3? kneePosition = null, Vector3? kneeDirection = null )
 	{
@@ -282,12 +284,76 @@ internal sealed partial class MdlFile
 	}
 
 	/// <summary>An IK rule gathered while posing: where a chain's end bone should be, relative to a master bone.</summary>
-	private readonly record struct IkRule( int Type, int Chain, int Bone, Vector3 Position, Rotation Rotation, float Weight, float RuleWeight );
+	private readonly record struct IkRule( int Type, int Chain, int Bone, Vector3 Position, Rotation Rotation, float Weight, float RuleWeight, Vector3 Ground, float Latch );
 
 	private sealed partial class AnimationImporter
 	{
 		// The master model's usable IK chains.
 		private IkChain[] chains;
+		private readonly List<int> groundChains = [];
+		private readonly HashSet<(AnimationSource, int)> inspectedGround = [];
+
+		private void FindGroundChains( AnimationSource source, int index )
+		{
+			var seq = source.Sequences[index];
+			if ( seq.NumIkRules <= 0 || chains.Length == 0 ) return;
+			for ( var y = 0; y < seq.GroupSize2; y++ )
+			for ( var x = 0; x < seq.GroupSize; x++ )
+			{
+				var id = source.Animation( index, x, y );
+				if ( !inspectedGround.Add( (source, id) ) ) continue;
+				var anim = source.Mdl.ReadAnimationDescriptor( source.Data, id );
+				for ( var i = 0; i < Math.Min( anim.NumIkRules, 64 ); i++ )
+				{
+					if ( source.Mdl.ReadIkRule( source.Data, source.File.Blocks, id, anim, i ) is not { Type: IkGround } rule ) continue;
+					var chain = MasterChain( source, rule.Chain );
+					if ( chain >= 0 && !groundChains.Contains( chain ) ) groundChains.Add( chain );
+				}
+			}
+		}
+
+		private void BakeGround( Transform[] framePose, Transform[] pose, List<IkRule>[] context, int frame, int count, ref Dictionary<string, float[][]> tracks )
+		{
+			Transform[] world = null;
+			for ( var i = 0; i < groundChains.Count; i++ )
+			{
+				var chain = groundChains[i];
+				IkRule contact = default;
+				float weight = 0, latch = 0;
+				foreach ( var rule in context[chain] )
+				{
+					if ( rule.Type == IkGround )
+					{
+						contact = rule;
+						weight = MathX.Lerp( weight, rule.Weight, rule.RuleWeight );
+						latch = rule.Latch * rule.RuleWeight;
+					}
+					else if ( rule.Type == IkRelease || rule.Type == IkUnlatch )
+					{
+						latch *= 1 - rule.Weight * rule.RuleWeight;
+						if ( rule.Type == IkRelease ) weight *= 1 - rule.Weight * rule.RuleWeight;
+					}
+				}
+
+				world ??= WorldPose( pose );
+				var ankle = world[chains[chain].End];
+				var active = weight > 0 && contact.Ground.x > 0;
+				var pad = active ? ankle.ToWorld( new Transform( contact.Position, contact.Rotation ).ToLocal( Transform.Zero ) ) : ankle;
+				var slot = pose.Length + ikBones.Count + 2 * i;
+				framePose[slot] = world[0].ToLocal( pad );
+				framePose[slot + 1] = world[0].ToLocal( ankle );
+				if ( !active ) continue;
+				tracks ??= new();
+				var bone = master._boneNames[chains[chain].End];
+				if ( !tracks.TryGetValue( bone, out var samples ) )
+					tracks[bone] = samples = GroundFoot.Channels.Select( _ => new float[count] ).ToArray();
+				samples[0][frame] = weight;
+				samples[1][frame] = contact.Ground.x;
+				samples[2][frame] = contact.Ground.y;
+				samples[3][frame] = contact.Ground.z;
+				samples[4][frame] = latch;
+			}
+		}
 
 		private List<IkRule>[] NewIkContext()
 		{
@@ -312,7 +378,7 @@ internal sealed partial class MdlFile
 			return Array.FindIndex( chains, x => x.End >= 0 && x.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) );
 		}
 
-		// The animations a sequence blends at the pose parameters, with their weights: Studio_SeqAnims.
+		// The animations a sequence blends at the pose parameters, with their weights.
 		private List<(int Animation, float Weight)> BlendedAnimations( AnimationSource source, int index, (int X, int Y)? cell, Dictionary<string, float> parameters )
 		{
 			var x = cell is { } pinned ? (Index: pinned.X, Weight: 0f) : LocalPoseParameter( source, index, 0, parameters );
@@ -327,7 +393,7 @@ internal sealed partial class MdlFile
 			return result;
 		}
 
-		// CIKContext::AddDependencies: gathers the sequence's IK rules at a cycle. A rule at full weight
+		// Gathers the sequence's IK rules at a cycle. A rule at full weight
 		// replaces what the chain had; a full release just clears it.
 		private void AddIkRules( List<IkRule>[] context, AnimationSource source, int index, float cycle, float weight, (int X, int Y)? cell, Dictionary<string, float> parameters )
 		{
@@ -355,8 +421,6 @@ internal sealed partial class MdlFile
 					if ( rule.RuleWeight * rule.Weight > 0.999f && rule.Type != IkUnlatch )
 					{
 						context[chain].Clear();
-						if ( rule.Type == IkRelease )
-							continue;
 					}
 					context[chain].Add( rule );
 				}
@@ -367,7 +431,7 @@ internal sealed partial class MdlFile
 			}
 		}
 
-		// Studio_IKSequenceError: one rule blended over the sequence's animations.
+		// One rule blended over the sequence's animations.
 		private bool SequenceIkRule( AnimationSource source, List<(int Animation, float Weight)> animations, int index, float cycle, out IkRule result )
 		{
 			result = default;
@@ -404,11 +468,24 @@ internal sealed partial class MdlFile
 				tail -= 1;
 				end -= 1;
 			}
+			if ( start < 0 )
+			{
+				start += 1;
+				peak += 1;
+				tail += 1;
+				end += 1;
+			}
 			var weight = IkRuleWeight( start, peak, tail, end, cycle );
-			if ( !(weight > 0.001f) )
-				return false;
+			if ( weight <= 0.001f )
+			{
+				var anim = source.Mdl.ReadAnimationDescriptor( source.Data, animations[0].Animation );
+				if ( rules[0].Rule.Type != IkGround || (anim.Flags & SequenceLooping) == 0 || end - start <= .75f ) return false;
+				weight = .001f;
+				cycle = end - .001f;
+			}
 
 			var position = Vector3.Zero;
+			var ground = Vector3.Zero;
 			float x = 0, y = 0, z = 0, w = 0;
 			foreach ( var (rule, frameCount, ruleWeight) in rules )
 			{
@@ -417,6 +494,7 @@ internal sealed partial class MdlFile
 				if ( !ReadIkError( rule, frameCount, cycle, out var p, out var q ) )
 					return false;
 				position += p * ruleWeight;
+				if ( rule.Type == IkGround ) ground += rule.Ground * ruleWeight;
 				var sign = x * q.x + y * q.y + z * q.z + w * q.w < 0 ? -ruleWeight : ruleWeight;
 				x += q.x * sign;
 				y += q.y * sign;
@@ -425,8 +503,33 @@ internal sealed partial class MdlFile
 			}
 			var length = MathF.Sqrt( x * x + y * y + z * z + w * w );
 			var rotation = length > 0.0001f ? new Rotation( x / length, y / length, z / length, w / length ) : Rotation.Identity;
-			result = new( rules[0].Rule.Type, rules[0].Rule.Chain, rules[0].Rule.Bone, position, rotation, weight, 1 );
+			result = new( rules[0].Rule.Type, rules[0].Rule.Chain, rules[0].Rule.Bone, position, rotation, weight, 1, ground, (end > 1 && cycle < start ? cycle + 1 : cycle) >= peak ? weight : 0 );
 			return float.IsFinite( position.x ) && float.IsFinite( position.y ) && float.IsFinite( position.z );
+		}
+
+		// Each release blends the existing grip towards the animated end bone.
+		private void RecordReleases( List<IkRule>[] context, int frame, int frameCount, ref Dictionary<string, float[]> tracks )
+		{
+			for ( var i = 0; i < context.Length; i++ )
+			{
+				float release = 0, unlatch = 0;
+				foreach ( var rule in context[i] )
+				{
+					if ( rule.Type is not (IkRelease or IkUnlatch) ) continue;
+					unlatch = MathF.Max( unlatch, rule.Latch > 0 ? 1 : rule.Weight );
+					if ( rule.Type == IkRelease ) release += (1 - release) * rule.Weight * rule.RuleWeight;
+				}
+				if ( unlatch <= 0 && release <= 0 ) continue;
+				var bone = master._boneNames[chains[i].End];
+				tracks ??= new();
+				if ( release > 0 ) Sample( tracks, SourceAnimations.ReleaseChannel( bone ), release );
+				if ( unlatch > 0 && groundChains.Contains( i ) ) Sample( tracks, SourceAnimations.UnlatchChannel( bone ), unlatch );
+			}
+			void Sample( Dictionary<string, float[]> channels, string name, float value )
+			{
+				if ( !channels.TryGetValue( name, out var samples ) ) channels[name] = samples = new float[frameCount];
+				samples[frame] = value;
+			}
 		}
 
 		private Transform[] WorldPose( Transform[] pose )
@@ -454,17 +557,17 @@ internal sealed partial class MdlFile
 			return world;
 		}
 
-		// SolveBone: a bone's parent-space transform from the world transforms.
+		// A bone's parent-space transform from the world transforms.
 		private void WriteBone( Transform[] pose, Transform[] world, int bone )
 		{
 			var parent = master.Bones[bone].Parent;
 			pose[bone] = (uint)parent < pose.Length ? Relative( world[parent], world[bone] ) : world[bone];
 		}
 
-		// CIKContext::SolveDependencies: once every layer is in, moves each chain with rules to its target.
+		// Once every layer is in, moves each chain with rules to its target.
 		private void SolveIk( Transform[] pose, List<IkRule>[] context )
 		{
-			if ( context is null || context.All( x => x.Count == 0 ) )
+			if ( context is null || context.All( rules => !rules.Exists( rule => rule.Type == IkSelf ) ) )
 				return;
 			var world = WorldPose( pose );
 			var targets = new Transform[chains.Length];
@@ -510,7 +613,14 @@ internal sealed partial class MdlFile
 
 		private readonly record struct IkLock( int Chain, float PositionWeight, float RotationWeight, Transform End, Vector3 KneePosition, Vector3 KneeDirection );
 
-		// CIKContext::AddSequenceLocks: remembers where the locked chains' end bones are before a layer is added.
+		private (int Chain, float Position, float LocalRotation) ReadIkLock( AnimationSource source, int index, int lockIndex )
+		{
+			var entry = source.SequenceData( index, source.Sequences[index].IkLockIndex + lockIndex * 32L, 32 );
+			return (MasterChain( source, BinaryPrimitives.ReadInt32LittleEndian( entry ) ),
+				BinaryPrimitives.ReadSingleLittleEndian( entry[4..] ), BinaryPrimitives.ReadSingleLittleEndian( entry[8..] ));
+		}
+
+		// Remembers where the locked chains' end bones are before a layer is added.
 		private IkLock[] RecordIkLocks( AnimationSource source, int index, Transform[] pose )
 		{
 			var sequence = source.Sequences[index];
@@ -521,18 +631,17 @@ internal sealed partial class MdlFile
 			for ( var i = 0; i < sequence.NumIkLocks; i++ )
 			{
 				// mstudioiklock_t: chain, position weight, local rotation weight, flags
-				var entry = source.SequenceData( index, sequence.IkLockIndex + i * 32L, 32 );
-				var chain = MasterChain( source, BinaryPrimitives.ReadInt32LittleEndian( entry ) );
+				var (chain, position, rotation) = ReadIkLock( source, index, i );
 				if ( chain < 0 )
 					continue;
 				var knee = chains[chain].KneeDirection.LengthSquared > 0 ? world[chains[chain].Root].Rotation * chains[chain].KneeDirection : Vector3.Zero;
-				locks.Add( new( chain, BinaryPrimitives.ReadSingleLittleEndian( entry[4..] ), BinaryPrimitives.ReadSingleLittleEndian( entry[8..] ),
+				locks.Add( new( chain, position, rotation,
 					world[chains[chain].End], world[chains[chain].Middle].Position, knee ) );
 			}
 			return locks.Count > 0 ? locks.ToArray() : null;
 		}
 
-		// CIKContext::SolveSequenceLocks: after the layer, pulls each locked end bone back to where it was.
+		// After the layer, pulls each locked end bone back to where it was.
 		private void SolveIkLocks( Transform[] pose, IkLock[] locks )
 		{
 			foreach ( var ikLock in locks )
@@ -561,12 +670,29 @@ internal sealed partial class MdlFile
 			return rules.Count == 1 && rule.Type == IkSelf && rule.Bone >= 0 && rule.Weight * rule.RuleWeight > 0.999f;
 		}
 
-		private string IkBoneName( (int Chain, int Bone) target ) => $"ik_target:{chains[target.Chain].Name}:{master._boneNames[target.Bone]}";
+		private string IkBoneName( (int Chain, int Bone) target ) => target.Bone < 0 ? $"ik_lock:{chains[target.Chain].Name}"
+			: $"ik_target:{chains[target.Chain].Name}:{master._boneNames[target.Bone]}";
+
+		private SourceModelSequenceData.IkTarget[] LayerLocks( AnimationSource source, int index )
+		{
+			var count = source.Sequences[index].NumIkLocks;
+			if ( count is <= 0 or > 64 ) return [];
+			var result = new List<SourceModelSequenceData.IkTarget>();
+			for ( var i = 0; i < count; i++ )
+			{
+				var (chain, position, rotation) = ReadIkLock( source, index, i );
+				if ( chain < 0 || position != 1 || rotation != 0 ) continue;
+				var target = (chain, -1);
+				if ( !ikBones.Contains( target ) ) ikBones.Add( target );
+				result.Add( new() { Bone = master._boneNames[chains[chain].End], TargetBone = IkBoneName( target ) } );
+			}
+			return result.ToArray();
+		}
 
 		// What the sequence holds with IK, for a consumer that layers sequences at runtime and has to solve
-		// them on the final pose as Source does. Each target is a bone added to the skeleton as a child of the
+		// them on the final pose. Each target is a bone added to the skeleton as a child of the
 		// bone the rule is relative to; the clips animate it to where the chain's end bone belongs.
-		private SourceModelSequenceData.IkTarget[] IkTargets( AnimationSource source, int index )
+		private SourceModelSequenceData.IkTarget[] IkTargets( AnimationSource source, int index, SourceModelSequenceData.LayerRamp? ramp )
 		{
 			if ( chains.Length == 0 )
 				return [];
@@ -575,7 +701,8 @@ internal sealed partial class MdlFile
 			foreach ( var cycle in new[] { 0f, 0.25f, 0.5f, 0.75f, 0.9999f } )
 			{
 				var context = NewIkContext();
-				Accumulate( null, source, index, cycle, 1, 0, null, NoParameters, null, context );
+				var phase = ramp is { } timed ? MathX.Lerp( timed.Peak, timed.Tail, cycle ) : cycle;
+				Accumulate( null, source, index, phase, 1, 0, null, NoParameters, null, context );
 				for ( var chain = 0; chain < held.Length; chain++ )
 				{
 					var bone = HoldsChain( context[chain], out var rule ) ? rule.Bone : -1;
@@ -598,17 +725,25 @@ internal sealed partial class MdlFile
 
 		// A frame with the IK target bones behind the model's own: each sits where its rule puts the chain's
 		// end bone, in the space of the bone it is a child of.
-		private Transform[] WithIkBones( Transform[] pose, List<IkRule>[] context )
+		private Transform[] WithIkBones( Transform[] pose, List<IkRule>[] context, bool delta = false )
 		{
-			if ( ikBones.Count == 0 )
+			if ( ikBones.Count == 0 && groundChains.Count == 0 )
 				return pose;
-			var frame = new Transform[pose.Length + ikBones.Count];
+			var frame = new Transform[pose.Length + ikBones.Count + 2 * groundChains.Count];
+			Array.Fill( frame, Transform.Zero, pose.Length + ikBones.Count, 2 * groundChains.Count );
 			pose.CopyTo( frame, 0 );
+			Transform[] world = null;
 			for ( var i = 0; i < ikBones.Count; i++ )
 			{
-				frame[pose.Length + i] = context is not null && HoldsChain( context[ikBones[i].Chain], out var rule ) && rule.Bone == ikBones[i].Bone
-					? new Transform( rule.Position, rule.Rotation )
-					: Transform.Zero;
+				if ( ikBones[i].Bone < 0 && context is not null && !delta )
+				{
+					world ??= WorldPose( pose );
+					frame[pose.Length + i] = world[chains[ikBones[i].Chain].End];
+					continue;
+				}
+				var rules = context?[ikBones[i].Chain];
+				frame[pose.Length + i] = rules is [var rule] && rule.Type == IkSelf && rule.Bone == ikBones[i].Bone
+					? new Transform( rule.Position, rule.Rotation ) : Transform.Zero;
 			}
 			return frame;
 		}

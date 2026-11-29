@@ -16,9 +16,13 @@ internal sealed partial class MapLoader : SceneLoader<SourceGameMount>
 	private SourceMaterialOverrides _bakedShadowBindings;
 	private BspLightingContext _lighting;
 
-	protected override Texture GetThumbnail() =>
-		Texture.Load( $"mount://{Host.Ident}/maps/thumb/{Name.WithExtension( "png" )}.vtex", false )
-		?? Texture.Load( $"mount://{Host.Ident}/maps/{Name.WithExtension( "png" )}.vtex", false );
+	protected override Texture GetThumbnail()
+	{
+		var name = System.IO.Path.GetFileNameWithoutExtension( FullPath );
+		var image = Host.GetContentPath( $"maps/thumb/{name}.png" )
+			?? Host.GetContentPath( $"maps/{name}.png" );
+		return image is null ? null : Texture.Load( $"{image}.vtex", false );
+	}
 
 	public MapLoader( string fileName, bool skybox = false )
 	{
@@ -78,6 +82,7 @@ internal sealed partial class MapLoader : SceneLoader<SourceGameMount>
 
 		var (surfaces, aggregates) = BuildWorldModel( bsp );
 		var world = new GameObject( true, "worldspawn" );
+		world.AddComponent<MapClipRules>();
 		var geometry = new GameObject( true, "world" )
 		{
 			Parent = world,
@@ -101,7 +106,9 @@ internal sealed partial class MapLoader : SceneLoader<SourceGameMount>
 		var atmosphere = BuildFog( bsp, world );
 		BuildWater( bsp, geometry, atmosphere );
 		BuildWorldPhysics( bsp, geometry );
-		AddShadowBlocker( BuildShadowModel( bsp, 0 ), geometry );
+		var worldBrushes = GetModelBrushes( bsp, 0 );
+		BuildBrushLadders( bsp, world, worldBrushes );
+		AddShadowBlocker( BuildShadowModel( bsp, 0, worldBrushes ), geometry );
 		BuildEntities( bsp, world );
 		BuildLightProbes( bsp, world );
 		BuildSkybox3D( bsp, world );

@@ -3,129 +3,88 @@ using System;
 namespace Source1;
 
 /// <summary>
-/// Accumulates probe texture data during BSP loading and packs all leaves into shared 3D atlas
-/// textures, grouped by (width, height, format). Call <see cref="GetOrCreate"/> for each leaf,
-/// then <see cref="Finish"/> once all leaves are done. Each leaf gets an atlas handle that
-/// identifies the shared texture and the leaf's Z region within it.
+/// Packs leaves with matching XY dimensions into three volume textures. All three share
+/// one normalized Z range per leaf, with six ambient cube faces per direct-light slice.
 /// </summary>
 internal sealed class BspProbeTextures( string resourcePrefix ) : IDisposable
 {
-	/// <summary>
-	/// Vulkan guarantees maxImageDimension3D >= 2048 on desktop. Split an atlas when the
-	/// accumulated depth would exceed this, so each atlas texture stays within the limit.
-	/// </summary>
-	private const int MaxAtlasDepth = 2048;
+	private const int MaxDepth = 2048;
+	private readonly record struct Leaf( LightProbeVolume Volume, int Depth, byte[] Data );
 
-	internal readonly record struct AtlasHandle( int GroupIndex, int SliceOffset, int SliceCount );
-
-	private record struct PendingLeaf( int Width, int Height, int Depth, ImageFormat Format, byte[] Data );
-
-	private sealed class AtlasGroup( int width, int height, ImageFormat format )
+	private sealed class Page
 	{
-		public int Width => width;
-		public int Height => height;
-		public ImageFormat Format => format;
-		public int TotalDepth;
-		public readonly List<byte[]> Slabs = [];
-		public Texture Texture;
+		public readonly List<Leaf> Leaves = [];
+		public int Depth;
 	}
 
-	private readonly List<PendingLeaf> pending = [];
-	private readonly List<AtlasGroup> groups = [];
-	private readonly Dictionary<(ImageFormat Format, ulong Value), AtlasHandle> constants = [];
+	private readonly Dictionary<(int Width, int Height), Page> pages = [];
 	private readonly HashSet<Texture> textures = [];
-	private bool finished;
 
-	public int TextureCount => textures.Count;
-	public long ByteCount { get; private set; }
-
-	/// <summary>
-	/// Accumulate a leaf's probe data. Returns a handle used after <see cref="Finish"/> to
-	/// retrieve the shared texture and the leaf's Z offset/scale within it.
-	/// </summary>
-	public AtlasHandle GetOrCreate( Vector3Int counts, int depth, ImageFormat format, ReadOnlySpan<byte> data )
+	public void Add( LightProbeVolume volume, Vector3Int counts, BspProbeTextureData data )
 	{
-		if ( finished )
-			throw new InvalidOperationException( "Cannot add probes after Finish()." );
+		var size = (counts.x, counts.y);
+		if ( !pages.TryGetValue( size, out var page ) )
+			pages.Add( size, page = new Page() );
 
-		int stride = format switch
-		{
-			ImageFormat.RGBA8888 => 4,
-			ImageFormat.RGBA16161616F => 8,
-			_ => throw new NotSupportedException( $"Unsupported BSP probe texture format {format}." )
-		};
-		if ( counts.x is < 1 or > 32 || counts.y is < 1 or > 32 || counts.z is < 1 or > 32
-			|| depth != counts.z && depth != counts.z * 6
-			|| data.Length != checked(counts.x * counts.y * depth * stride) )
-			throw new InvalidDataException( "BSP probe texture dimensions do not match its data." );
+		if ( (page.Depth + counts.z) * 6 > MaxDepth )
+			Upload( counts.x, counts.y, page );
 
-		bool constant = depth == counts.z && IsConstant( data, stride );
-		ulong value = 0;
-		if ( constant )
-		{
-			depth = 1;
-			data = data[..stride];
-			value = stride == 4 ? BitConverter.ToUInt32( data ) : BitConverter.ToUInt64( data );
-			if ( constants.TryGetValue( (format, value), out var existing ) )
-				return existing;
-		}
-
-		// Find or create an atlas group with matching (width, height, format) that has room.
-		int width = constant ? 1 : counts.x;
-		int height = constant ? 1 : counts.y;
-		var group = FindOrCreateGroup( width, height, format, depth );
-		int groupIndex = groups.IndexOf( group );
-		int sliceOffset = group.TotalDepth;
-		group.Slabs.Add( data.ToArray() );
-		group.TotalDepth += depth;
-		ByteCount += data.Length;
-
-		var handle = new AtlasHandle( groupIndex, sliceOffset, depth );
-		if ( constant )
-			constants.Add( (format, value), handle );
-		return handle;
+		page.Leaves.Add( new Leaf( volume, counts.z, data.Data ) );
+		page.Depth += counts.z;
 	}
 
-	/// <summary>
-	/// Build the atlas textures from the accumulated data. Call once after all leaves are added.
-	/// </summary>
 	public void Finish()
 	{
-		if ( finished )
-			return;
-		finished = true;
+		foreach ( var ((width, height), page) in pages )
+			Upload( width, height, page );
 
-		int textureIndex = 0;
-		foreach ( var group in groups )
-		{
-			int totalBytes = 0;
-			foreach ( var slab in group.Slabs )
-				totalBytes += slab.Length;
-
-			var combined = new byte[totalBytes];
-			int offset = 0;
-			foreach ( var slab in group.Slabs )
-			{
-				slab.CopyTo( combined, offset );
-				offset += slab.Length;
-			}
-
-			var name = $"{resourcePrefix}/probes/atlas_{textureIndex++}";
-			var texture = Texture.CreateVolume( group.Width, group.Height, group.TotalDepth, group.Format )
-				.WithName( name ).WithStaticUsage().WithData( combined ).Finish();
-			if ( texture is null || !texture.IsValid || texture.IsError )
-				throw new InvalidOperationException( $"{resourcePrefix}: could not create {group.Width}x{group.Height}x{group.TotalDepth} {group.Format} probe atlas." );
-			group.Texture = texture;
-			textures.Add( texture );
-
-			// Free the slab data now that it's uploaded
-			group.Slabs.Clear();
-		}
+		pages.Clear();
 	}
 
-	public Texture GetTexture( AtlasHandle handle ) => groups[handle.GroupIndex].Texture;
-	public float GetAtlasZScale( AtlasHandle handle ) => (float)handle.SliceCount / groups[handle.GroupIndex].TotalDepth;
-	public float GetAtlasZOffset( AtlasHandle handle ) => (float)handle.SliceOffset / groups[handle.GroupIndex].TotalDepth;
+	private void Upload( int width, int height, Page page )
+	{
+		int probes = width * height * page.Depth;
+		var ambient = new byte[probes * 48];
+		var indices = new byte[probes * 4];
+		var scalars = new byte[probes * 8];
+		int offset = 0;
+		foreach ( var leaf in page.Leaves )
+		{
+			int count = width * height * leaf.Depth;
+			leaf.Data.AsSpan( 0, count * 48 ).CopyTo( ambient.AsSpan( offset * 48 ) );
+			leaf.Data.AsSpan( count * 48, count * 4 ).CopyTo( indices.AsSpan( offset * 4 ) );
+			leaf.Data.AsSpan( count * 52 ).CopyTo( scalars.AsSpan( offset * 8 ) );
+			offset += count;
+		}
+
+		var light = CreateTexture( width, height, page.Depth * 6, ImageFormat.RGBA16161616F, ambient );
+		var lightIndices = CreateTexture( width, height, page.Depth, ImageFormat.RGBA8888, indices );
+		var lightScalars = CreateTexture( width, height, page.Depth, ImageFormat.RGBA16161616F, scalars );
+		int slice = 0;
+		foreach ( var leaf in page.Leaves )
+		{
+			leaf.Volume.Texture = light;
+			leaf.Volume.IndicesTexture = lightIndices;
+			leaf.Volume.ScalarsTexture = lightScalars;
+			leaf.Volume.AtlasZOffset = (float)slice / page.Depth;
+			leaf.Volume.AtlasZScale = (float)leaf.Depth / page.Depth;
+			slice += leaf.Depth;
+		}
+
+		page.Leaves.Clear();
+		page.Depth = 0;
+	}
+
+	private Texture CreateTexture( int width, int height, int depth, ImageFormat format, byte[] data )
+	{
+		var texture = Texture.CreateVolume( width, height, depth, format )
+			.WithName( $"{resourcePrefix}/probes/atlas_{textures.Count}" ).WithStaticUsage().WithData( data ).Finish();
+		if ( texture is null || !texture.IsValid || texture.IsError )
+			throw new InvalidOperationException( $"{resourcePrefix}: could not create {width}x{height}x{depth} {format} probe atlas." );
+
+		textures.Add( texture );
+		return texture;
+	}
 
 	public bool Contains( Texture texture ) => textures.Contains( texture );
 
@@ -133,32 +92,8 @@ internal sealed class BspProbeTextures( string resourcePrefix ) : IDisposable
 	{
 		foreach ( var texture in textures )
 			texture.Dispose();
+
 		textures.Clear();
-		groups.Clear();
-		constants.Clear();
-		pending.Clear();
-		ByteCount = 0;
-	}
-
-	private AtlasGroup FindOrCreateGroup( int width, int height, ImageFormat format, int depthNeeded )
-	{
-		// Find an existing group with matching dimensions that has room
-		foreach ( var g in groups )
-		{
-			if ( g.Width == width && g.Height == height && g.Format == format && g.TotalDepth + depthNeeded <= MaxAtlasDepth )
-				return g;
-		}
-		var group = new AtlasGroup( width, height, format );
-		groups.Add( group );
-		return group;
-	}
-
-	private static bool IsConstant( ReadOnlySpan<byte> data, int stride )
-	{
-		var first = data[..stride];
-		for ( int offset = stride; offset < data.Length; offset += stride )
-			if ( !data.Slice( offset, stride ).SequenceEqual( first ) )
-				return false;
-		return true;
+		pages.Clear();
 	}
 }
