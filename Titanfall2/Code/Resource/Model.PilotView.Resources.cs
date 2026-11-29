@@ -68,8 +68,10 @@ partial class ModelLoader
 			var stance = sequence is null ? ResolvePilotStanceSequences( model ) : null;
 			if ( stance is not null )
 				sequence = stance.GetValueOrDefault( slideDelta ? Titanfall2PilotViewModel.SlideFire : role );
+			var wallDelta = role is Titanfall2PilotAnimationPlayer.WallFireDelta or Titanfall2PilotAnimationPlayer.WallFireAdsDelta;
+			if ( sequence is null ) sequence = ResolvePilotMovementSequences( model ).GetValueOrDefault( wallDelta ? Titanfall2PilotViewModel.WallFire : role );
 			if ( sequence is null ) return null;
-			var decoded = role is Titanfall2PilotAnimationPlayer.FireAdsDelta or Titanfall2PilotViewModel.RechamberAds
+			var decoded = role is Titanfall2PilotAnimationPlayer.FireAdsDelta or Titanfall2PilotViewModel.RechamberAds || PilotMovementUsesAdsCell( role )
 				? Titanfall2Mdl53AnimationReader.Decode( bytes, model,
 					ResolvePilotAdsAnimationIndex( Titanfall2SequenceRuntimeData.Read( bytes, model, sequence ) ), sequence.Label, sequence.Sequence.Flags )
 				: role == Titanfall2PilotViewModel.CooldownAds && sequence.AnimationIndices.Length == 2
@@ -81,7 +83,7 @@ partial class ModelLoader
 				if ( slideAds is null ) return null;
 				if ( role == Titanfall2PilotAnimationPlayer.SlideFireAdsDelta ) decoded = slideAds;
 			}
-			var additive = slideDelta || role is Titanfall2PilotAnimationPlayer.IdleDelta or Titanfall2PilotAnimationPlayer.FireDelta
+			var additive = slideDelta || wallDelta || Titanfall2PilotViewModel.IsMovementTransition( role ) || role is Titanfall2PilotAnimationPlayer.IdleDelta or Titanfall2PilotAnimationPlayer.FireDelta
 				or Titanfall2PilotAnimationPlayer.FireAdsDelta;
 			if ( additive && !decoded.Delta ) return null;
 			var skeleton = Sandbox.Animation.Skeleton.Load( $"{owner.Path}/pilot/skeleton.skel" );
@@ -97,6 +99,16 @@ partial class ModelLoader
 					: !draw.Delta && draw.Frames.Length > 0 ? draw.Frames[^1]
 					: throw new InvalidDataException( $"Pilot ready stance unavailable: {owner.Path}" );
 				ready = frame.Select( Pose ).ToArray();
+				if ( role is Titanfall2PilotViewModel.WallFire or Titanfall2PilotViewModel.WallFireAds && sequences.OneHandedIdle is { } wallIdle )
+				{
+					var index = role == Titanfall2PilotViewModel.WallFireAds ? ResolvePilotAdsAnimationIndex( Titanfall2SequenceRuntimeData.Read( bytes, model, wallIdle ) ) : wallIdle.AnimationIndices[0];
+					var wall = Titanfall2Mdl53AnimationReader.Decode( bytes, model, index, wallIdle.Label, wallIdle.Sequence.Flags );
+					for ( var i = 0; i < ready.Length; ++i )
+					{
+						var p = Pose( wall.Frames[0][i] );
+						ready[i] = wall.Delta ? new( ready[i].Position + p.Position, ready[i].Rotation * p.Rotation, ready[i].Scale * p.Scale ) : p;
+					}
+				}
 				if ( role == Titanfall2PilotViewModel.SlideFire && stance.TryGetValue( Titanfall2PilotViewModel.SlideIdle, out var slide ) )
 				{
 					var slideIdle = PilotSlideIdle( Decode( slide ), slide );

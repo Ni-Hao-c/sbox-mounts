@@ -1,5 +1,8 @@
 using Sandbox.Movement;
 
+/// <summary>One-shot movement events for the local first-person animation graph.</summary>
+public enum Titanfall2PilotMovementEventKind { None, Jump, DoubleJump, WallJump, Land }
+
 /// <summary>Snapshot of Pilot parkour kinematics consumed by weapons and first-person viewmodels.</summary>
 public readonly record struct Titanfall2PilotViewPoseState(
 	float WallrunSide,
@@ -15,7 +18,10 @@ public readonly record struct Titanfall2PilotViewPoseState(
 	float OffhandDip = 0f,
 	float MeleeProgress = 0f,
 	Titanfall2PilotMeleeStrikeKind MeleeStrikeKind = Titanfall2PilotMeleeStrikeKind.None,
-	bool IsWallhanging = false );
+	bool IsWallhanging = false,
+	Titanfall2PilotMovementEventKind MovementEvent = Titanfall2PilotMovementEventKind.None,
+	int MovementEventSerial = 0,
+	double MovementEventTime = 0 );
 
 /// <summary>Typed state surface exposed by the Pilot Jump Kit controller for weapons and HUDs.</summary>
 public interface ITitanfall2PilotParkourState
@@ -44,7 +50,7 @@ public interface ITitanfall2PilotParkourState
 public sealed class Titanfall2JumpKitPersistence : GameObjectSystem<Titanfall2JumpKitPersistence>
 {
 	sealed record EquippedEntry( string MountIdent, Titanfall2PilotSettings Settings, string PackModelPath,
-		Titanfall2OffhandOrdnanceConfig? Ordnance, Titanfall2PilotTacticalKind? Tactical );
+		Titanfall2OffhandOrdnanceConfig? Ordnance, Titanfall2PilotTacticalKind? Tactical, bool Hover );
 
 	readonly Dictionary<Guid, EquippedEntry> _equipped = [];
 
@@ -61,7 +67,14 @@ public sealed class Titanfall2JumpKitPersistence : GameObjectSystem<Titanfall2Ju
 		if ( !player.IsValid() ) return;
 		var key = OwnerKey( player );
 		var existing = _equipped.TryGetValue( key, out var prev ) ? prev : null;
-		_equipped[key] = new( mountIdent ?? "titanfall2", settings, packModelPath, existing?.Ordnance, existing?.Tactical );
+		_equipped[key] = new( mountIdent ?? "titanfall2", settings, packModelPath, existing?.Ordnance, existing?.Tactical, existing?.Hover ?? false );
+	}
+
+	internal void RememberHover( PlayerController player )
+	{
+		if ( !player.IsValid() ) return;
+		var key = OwnerKey( player );
+		if ( _equipped.TryGetValue( key, out var entry ) ) _equipped[key] = entry with { Hover = true };
 	}
 
 	internal void RememberOrdnance( PlayerController player, in Titanfall2OffhandOrdnanceConfig config )
@@ -102,6 +115,7 @@ public sealed class Titanfall2JumpKitPersistence : GameObjectSystem<Titanfall2Ju
 			var parkour = player.GameObject.GetComponent<Titanfall2PilotParkour>();
 			if ( parkour is { Equipped: true } ) continue;
 			Titanfall2PilotParkour.AttachEquipped( player, entry.MountIdent, entry.Settings, entry.PackModelPath, entry.Ordnance, entry.Tactical );
+			if ( entry.Hover ) Titanfall2PilotHoverKit.EquipOnHost( player, remember: false );
 		}
 	}
 }

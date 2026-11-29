@@ -29,6 +29,7 @@ Converts CPU data decoded by `Formats/` into s&box engine resources (`Model`, `M
 - **Actor traversal motion**: `Model.Infantry.cs` preserves original root XYZ/yaw curves in `Titanfall2ActorAnimationData.Clip`. Traversal and Northstar airborne action clips are exported in place by `HasExternalRootMotion` in both native model and independent AG2 paths. Their world movement belongs to the traversal/Titan movement owner; do not apply the root curve twice. Ordinary walk/run only strip horizontal motion as before.
 - **Titan action roles**: Use the exact verified retail labels in `TitanActionAnimationRank`; never map generic `ACT_MP_OFFHAND_CHARGING` to every kit. Northstar `lt_npc_flight_core` is a dedicated core role, not a generic jump despite its retail `ACT_JUMP` tag.
 - **Map loaders**: See [Map/AGENTS.md](Map/AGENTS.md).
+- **Pilot traversal clips**: `Model.PilotTraversal.cs` maps verified `pov_pete_core.mdl` mantle sequences by bone name to the first-person arms, with the full authored `CAMERA` attachment (bone plus local matrix). Remove its world movement from the clip because the swept Pilot motor owns displacement. Do not substitute third-person wallrun clips or add guessed offsets to make arms visible; host `viewer` tagging can hide correctly decoded rigs.
 
 ## Verification
 ```powershell

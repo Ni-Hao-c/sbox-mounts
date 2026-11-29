@@ -60,34 +60,29 @@ internal static class Titanfall2PilotParkourRules
 		return next.WithZ( velocity.z );
 	}
 
-	/// <summary>Current double-jump adapter; retail state-dependent redirect/boost branches are not fully reproduced yet.</summary>
+	/// <summary>
+	/// Retail 0x180200200 ordinary superjump, before gravity/collision integration and special surface modifiers.
+	/// Jump energy uses world gravity, while the airborne motor applies the separate character gravity scale.
+	/// </summary>
 	internal static Vector3 ComputeDoubleJumpVelocity( Vector3 velocity, Vector3 wishDir, in Titanfall2PilotSettings settings )
 	{
-		var jumpZ = JumpSpeedForHeight( settings.DoubleJumpHeight, settings.Gravity );
-		var nextZ = MathF.Max( velocity.z, 0f ) * 0.2f + jumpZ;
+		var height = MathF.Max( settings.DoubleJumpHeight, 0f );
+		var fraction = Math.Clamp( settings.DoubleJumpMinHeightFraction, 0f, 1f );
+		var remainingHeight = velocity.z >= 0f && settings.WorldGravity > 0f
+			? velocity.z * velocity.z / (2f * settings.WorldGravity) : 0f;
+		var retainUpwardSpeed = height <= height * fraction + remainingHeight;
+		var nextZ = (retainUpwardSpeed ? velocity.z : 0f)
+			+ JumpSpeedForHeight( retainUpwardSpeed ? height * fraction : height, settings.WorldGravity );
 		var flat = velocity.WithZ( 0 );
-
-		if ( wishDir.LengthSquared > 0.01f )
-		{
-			var dir = wishDir.WithZ( 0 ).Normal;
-			var speed = flat.Length;
-			// Redirect momentum cleanly when turning in mid-air without losing high wallrun/slide speed.
-			var targetSpeed = MathF.Max( speed, MathF.Max( settings.SprintSpeed, settings.DoubleJumpHorzSpeed ) );
-			var aligned = Vector3.Dot( flat, dir );
-			if ( aligned < settings.DoubleJumpHorzSpeed )
-			{
-				var redirected = Vector3.Lerp( flat, dir * targetSpeed, 0.55f );
-				var boost = MathF.Min( settings.DoubleJumpHorzSpeed * 0.45f, MathF.Max( 0f, settings.WallrunMaxSpeedHorizontal - redirected.Length ) );
-				flat = redirected + dir * boost;
-			}
-			else
-			{
-				var bonus = MathF.Min( 55f, MathF.Max( 0f, settings.WallrunMaxSpeedHorizontal - speed ) );
-				flat += dir * bonus;
-			}
-		}
-
-		return ClampHorizontal( flat.WithZ( nextZ ), MaxHorizontalSpeed );
+		var wish = wishDir.WithZ( 0 );
+		if ( wish.LengthSquared > 1f ) wish = wish.Normal;
+		var impulse = wish * settings.DoubleJumpHorzSpeed;
+		var speed = flat.Length;
+		var impulseSpeed = impulse.Length;
+		var retained = speed > impulseSpeed ? 1f - impulseSpeed / speed : 0f;
+		// Native momentum retention depends on the impulse/current-speed ratio, not a fixed turn fraction.
+		// This branch has no 1200 u/s clamp: a high-speed jump must not erase existing momentum.
+		return (flat * retained + impulse).WithZ( nextZ );
 	}
 
 	/// <summary>Checks whether a surface normal qualifies as a runnable wall (retail 0x180202090 bounds).</summary>
@@ -277,17 +272,24 @@ internal static class Titanfall2PilotParkourRules
 		return ClampHorizontal( velocity, MaxHorizontalSpeed );
 	}
 
+	internal static float AdvanceWallPushAwayTime( float elapsed, bool previouslyPushing, float dt ) =>
+		previouslyPushing ? elapsed + MathF.Max( 0f, dt ) : 0f;
+
 	/// <summary>
-	/// Retail 0x180201170 ordinary wallkick: add the outward/input impulse, then supplement upward speed.
-	/// Looking and pushing into the wall attenuates the outward impulse (flat eye forward from 0x1802d8b40).
+	/// Retail 0x180201170: add outward/input impulse, then supplement upward speed.
+	/// Hanging fills missing input from full eye forward before computing the impulse.
 	/// </summary>
 	internal static Vector3 ComputeWallkickVelocity( Vector3 velocity, Vector3 wallNormal, Vector3 wishDir,
-		Vector3 eyeForward, in Titanfall2PilotSettings settings )
+		Vector3 eyeForward, in Titanfall2PilotSettings settings, bool wallhanging = false )
 	{
 		var n = wallNormal;
 		n = n.LengthSquared > 0.0001f ? n.Normal : Vector3.Forward;
 		var input = wishDir.WithZ( 0 );
 		if ( input.LengthSquared > 1f ) input = input.Normal;
+		// Retail 0x180201170: hanging fills missing analog input with full eye
+		// forward (including pitch). Ordinary wallrunning keeps the player's input.
+		if ( wallhanging && eyeForward.IsFinite && eyeForward.LengthSquared > 0.0001f )
+			input += eyeForward.Normal * MathF.Max( 0f, 1f - input.Length );
 		var impulse = input * settings.WallrunJumpInputDirSpeed;
 		var inwardFacing = MathF.Min( Vector3.Dot( n, eyeForward.WithZ( 0 ).Normal ), 0f );
 		var inwardInput = MathF.Min( Vector3.Dot( n, input ), 0f );
@@ -367,7 +369,7 @@ internal static class Titanfall2PilotParkourRules
 	/// <summary>Current slide-hop adapter; retail early boost cancellation and max-jump-speed branches remain unmodeled.</summary>
 	internal static Vector3 ComputeSlideJumpVelocity( Vector3 velocity, in Titanfall2PilotSettings settings )
 	{
-		var jumpZ = JumpSpeedForHeight( settings.SlideJumpHeight, settings.Gravity );
+		var jumpZ = JumpSpeedForHeight( settings.SlideJumpHeight, settings.WorldGravity );
 		// Keep the existing adapter's momentum until the retail conditional boost cancellation is mapped.
 		return ClampHorizontal( velocity.WithZ( 0 ), MaxHorizontalSpeed ).WithZ( MathF.Max( jumpZ, velocity.z ) );
 	}

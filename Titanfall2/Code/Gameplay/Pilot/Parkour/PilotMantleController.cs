@@ -12,9 +12,11 @@ internal sealed class Titanfall2PilotMantleController
 	float _duration;
 	float _elapsed;
 	TimeUntil _cooldownUntil;
+	Titanfall2PilotTraversalPresentation _presentation;
 
 	internal void Reset()
 	{
+		StopPresentation();
 		IsActive = false;
 		WallNormal = Vector3.Zero;
 		_start = Vector3.Zero;
@@ -56,8 +58,18 @@ internal sealed class Titanfall2PilotMantleController
 
 		// Verify standing headroom at the destination so we never mantle into a solid ceiling.
 		var destPos = new Vector3( ledgePointXY.x, ledgePointXY.y, ledgeHit.HitPosition.z + 2f );
-		var hullCheck = host.TracePilotHull( destPos + Vector3.Up * 2f, destPos + Vector3.Up * 2f );
+		var hullCheck = host.TracePilotHull( destPos, destPos );
 		if ( hullCheck.StartedSolid || hullCheck.Hit ) return false;
+		// Endpoint clearance alone misses overhangs. Sweep the complete curved path
+		// before taking control, and sweep again while moving for dynamic obstacles.
+		var previous = host.WorldPosition;
+		for ( var i = 1; i <= 24; ++i )
+		{
+			var next = Titanfall2PilotParkourRules.EvaluateMantlePosition( host.WorldPosition, destPos, i / 24f );
+			var trace = host.TracePilotHull( previous, next );
+			if ( trace.StartedSolid || trace.Hit ) return false;
+			previous = next;
+		}
 
 		host.Wallrun.End( host );
 		host.Wallhang.End( host, playDetachSound: false );
@@ -68,6 +80,7 @@ internal sealed class Titanfall2PilotMantleController
 		WallNormal = wallNormalFlat.Normal;
 		_duration = Titanfall2PilotParkourRules.ComputeMantleDuration( climbHeight );
 		_elapsed = 0f;
+		_presentation = Titanfall2PilotTraversalPresentation.Begin( host, climbHeight );
 		host.OnMantleStarted();
 		host.Controller.Body.Velocity = Vector3.Zero;
 		host.Controller.PreventGrounding( _duration + 0.05f );
@@ -84,11 +97,11 @@ internal sealed class Titanfall2PilotMantleController
 		var settings = host.Settings;
 		host.ConsumeJumpBuffer();
 		IsActive = false;
+		StopPresentation();
 		host.ResetAirJumpAfterVault();
 		var dir = host.EyeForwardFlat();
-		body.Velocity = dir * MathF.Max( settings.SprintSpeed, 280f )
-			+ Vector3.Up * Titanfall2PilotParkourRules.JumpSpeedForHeight( settings.JumpHeight, settings.Gravity );
-		host.Controller.PreventGrounding( 0.15f );
+		host.ApplyPilotJump( dir * MathF.Max( settings.SprintSpeed, 280f )
+			+ Vector3.Up * Titanfall2PilotParkourRules.JumpSpeedForHeight( settings.JumpHeight, settings.WorldGravity ), 0.15f );
 		host.Parkour?.TriggerThrusterBurst( 0.9f );
 		host.Parkour?.PlayJumpJetBurst();
 		host.SyncParkourState();
@@ -97,16 +110,37 @@ internal sealed class Titanfall2PilotMantleController
 
 	internal void Step( Titanfall2PilotMoveMode host, float dt )
 	{
-		_elapsed += dt;
-		var progress = _duration > 0.01f ? Math.Clamp( _elapsed / _duration, 0f, 1f ) : 1f;
-		var nextPos = Titanfall2PilotParkourRules.EvaluateMantlePosition( _start, _end, progress );
-		host.Controller.Body.WorldPosition = nextPos;
-		host.WorldPosition = nextPos;
+		var oldProgress = Progress;
+		var nextElapsed = _elapsed + MathF.Max( dt, 0 );
+		var progress = _duration > 0.01f ? Math.Clamp( nextElapsed / _duration, 0f, 1f ) : 1f;
+		var steps = Math.Clamp( (int)MathF.Ceiling( (progress - oldProgress) * 24f ), 1, 24 );
+		var previous = host.WorldPosition;
+		for ( var i = 1; i <= steps; ++i )
+		{
+			var sample = float.Lerp( oldProgress, progress, i / (float)steps );
+			var next = Titanfall2PilotParkourRules.EvaluateMantlePosition( _start, _end, sample );
+			var trace = host.TracePilotHull( previous, next );
+			if ( trace.StartedSolid || trace.Hit )
+			{
+				IsActive = false;
+				StopPresentation();
+				_cooldownUntil = host.Settings.TraversalCooldown;
+				host.Controller.PreventGrounding( 0.05f );
+				host.Controller.Body.Velocity = Vector3.Zero;
+				host.SyncParkourState();
+				return;
+			}
+			host.Controller.Body.WorldPosition = next;
+			host.WorldPosition = next;
+			previous = next;
+		}
+		_elapsed = nextElapsed;
 		host.Controller.Body.Velocity = Vector3.Zero;
 
 		if ( progress >= 1f )
 		{
 			IsActive = false;
+			StopPresentation();
 			_cooldownUntil = host.Settings.TraversalCooldown;
 			host.OnMantleCompleted();
 			// Preserve snappy forward momentum cresting the ledge.
@@ -114,5 +148,11 @@ internal sealed class Titanfall2PilotMantleController
 			if ( forward.LengthSquared > 0.01f )
 				host.Controller.Body.Velocity = forward.Normal * MathF.Min( host.Settings.SprintSpeed, 210f );
 		}
+	}
+
+	void StopPresentation()
+	{
+		if ( _presentation.IsValid() ) _presentation.Stop();
+		_presentation = null;
 	}
 }

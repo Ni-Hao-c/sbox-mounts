@@ -30,6 +30,17 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	[Sync] public Vector3 WallNormal { get; internal set; }
 	[Sync] public Vector3 SlideDirection { get; internal set; }
 	[Sync] public int DoubleJumpsRemaining { get; internal set; } = 1;
+	[Sync] public Titanfall2PilotMovementEventKind MovementEvent { get; internal set; }
+	[Sync] public int MovementEventSerial { get; internal set; }
+	[Sync] public double MovementEventTime { get; internal set; }
+
+	internal void NotifyMovementEvent( Titanfall2PilotMovementEventKind kind )
+	{
+		if ( IsProxy || !Equipped ) return;
+		MovementEvent = kind;
+		MovementEventTime = Time.NowDouble;
+		MovementEventSerial++;
+	}
 
 	public bool CombatBusy => (_combat.IsValid() && _combat.CombatBusy) || (_tactical.IsValid() && _tactical.IsPhaseActive);
 	internal bool YieldedToSandbox => _combat.IsValid() && _combat.YieldedToSandbox;
@@ -40,7 +51,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		_combat.IsValid() ? _combat.OffhandDip : 0f,
 		_combat.IsValid() ? _combat.MeleeProgress : 0f,
 		_combat.IsValid() ? _combat.MeleeStrikeKind : Titanfall2PilotMeleeStrikeKind.None,
-		IsWallhanging );
+		IsWallhanging, MovementEvent, MovementEventSerial, MovementEventTime );
 
 	// Camera modifier state (local owner only).
 	float _cameraRoll;
@@ -93,6 +104,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 			combat.ResetOnUnequip();
 		if ( player.GameObject.GetComponent<Titanfall2PilotTactical>() is { } tactical )
 			tactical.ResetOnUnequip();
+		player.GameObject.Components.Get<Titanfall2PilotHoverKit>( FindMode.EverythingInSelf )?.ResetOnUnequip();
 		if ( player.GameObject.GetComponent<Titanfall2PilotMoveMode>() is { } mode )
 			mode.Enabled = false;
 		return true;
@@ -242,30 +254,40 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	GameObject _wallrunJetAudioRoot;
 	Titanfall2SoundEventEmitter _wallrunJetAudio;
 	bool _wallrunJetPlaying;
+	bool _wallrunJetFirstPerson;
+	bool HasLocalMovementListener => !IsProxy && _controller is { IsValid: true, Active: true, ThirdPerson: false, UseCameraControls: true }
+		&& Scene?.Camera is { IsValid: true, Active: true } camera && !camera.RenderExcludeTags.Has( "firstperson" );
 
-	internal void PlayMovementSound( string event1P, string event3P = null, string fallbackEvent = null )
+	internal void PlayMovementSound( string event1P, string event3P = null, string fallbackEvent = null, float mixGain = 0.65f )
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() ) return;
-		var localFirstPerson = !IsProxy && _controller is { ThirdPerson: false };
+		var localFirstPerson = HasLocalMovementListener;
 		var name = localFirstPerson ? event1P : (event3P ?? event1P);
 		var origin = WorldPosition + Vector3.Up * 36f;
 		if ( !string.IsNullOrWhiteSpace( name )
-			&& Titanfall2SoundEventEmitter.OneShot( Scene, MountIdent, name, origin, firstPerson: localFirstPerson ) )
+			&& Titanfall2SoundEventEmitter.OneShot( Scene, MountIdent, name, origin, firstPerson: localFirstPerson, mixGain: mixGain ) )
 			return;
 		if ( !string.IsNullOrWhiteSpace( fallbackEvent ) )
-			Titanfall2SoundEventEmitter.OneShot( Scene, MountIdent, fallbackEvent, origin, firstPerson: localFirstPerson );
+			Titanfall2SoundEventEmitter.OneShot( Scene, MountIdent, fallbackEvent, origin, firstPerson: localFirstPerson, mixGain: mixGain );
 	}
 
-	/// <summary>Plays the audible retail Jump Kit thruster ignition + body burst (double jump, wallkick, equip).</summary>
-	internal void PlayJumpJetBurst()
+	/// <summary>Normal launch hiss and the distinct air-jump ignition/body use separate retail event families.</summary>
+	internal void PlayJumpJetBurst( bool doubleJump = false )
 	{
 		var settings = Settings;
 		var body1P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBody1P ) ? "Jumpjet_Jump_Body_1P" : settings.SoundJumpJetBody1P;
 		var body3P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBody3P ) ? "Jumpjet_Jump_Body_3P" : settings.SoundJumpJetBody3P;
 		var jet1P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBurst1P ) ? "Jumpjet_Jet_Body_1P" : settings.SoundJumpJetBurst1P;
 		var jet3P = string.IsNullOrWhiteSpace( settings.SoundJumpJetBurst3P ) ? "Jumpjet_Jet_Body_3P" : settings.SoundJumpJetBurst3P;
-		PlayMovementSound( body1P, body3P );
-		PlayMovementSound( jet1P, jet3P );
+		if ( doubleJump )
+		{
+			// Jet_Start_1P is NOT silent: its chuff and pitched impact layers carry
+			// the ignition punch, despite the first layer alone being authored muted.
+			PlayMovementSound( settings.SoundJumpJetBurstStart1P ?? "Jumpjet_Jet_Start_1P",
+				settings.SoundJumpJetBurstStart3P ?? "Jumpjet_Jet_Start_3P", mixGain: 1f );
+			PlayMovementSound( jet1P, jet3P, mixGain: 1f );
+		}
+		else PlayMovementSound( body1P, body3P, mixGain: 1f );
 	}
 
 	/// <summary>Starts the sustained retail Jumpjet_Wallrun_Body thruster loop while running on a wall.</summary>
@@ -273,8 +295,9 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() ) return;
 		StopWallrunJetSound();
-		var localFirstPerson = !IsProxy && _controller is { ThirdPerson: false };
+		var localFirstPerson = HasLocalMovementListener;
 		var settings = Settings;
+		_wallrunJetFirstPerson = localFirstPerson;
 		var name = localFirstPerson
 			? (string.IsNullOrWhiteSpace( settings.SoundWallrunBody1P ) ? "Jumpjet_Wallrun_Body_1P" : settings.SoundWallrunBody1P)
 			: (string.IsNullOrWhiteSpace( settings.SoundWallrunBody3P ) ? "Jumpjet_Wallrun_Body_3P" : settings.SoundWallrunBody3P);
@@ -282,7 +305,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		_wallrunJetAudioRoot.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		_wallrunJetAudioRoot.LocalTransform = global::Transform.Zero;
 		_wallrunJetAudio = _wallrunJetAudioRoot.AddComponent<Titanfall2SoundEventEmitter>();
-		_wallrunJetPlaying = _wallrunJetAudio.Play( MountIdent, name, firstPerson: localFirstPerson, WorldPosition + Vector3.Up * 36f, sustain: true );
+		_wallrunJetPlaying = _wallrunJetAudio.Play( MountIdent, name, firstPerson: localFirstPerson, WorldPosition + Vector3.Up * 36f, sustain: true, mixGain: 1f );
 		if ( _wallrunJetPlaying ) _wallrunJetAudioRoot.Enabled = true;
 		else DestroyWallrunJetAudioRoot();
 	}
@@ -307,6 +330,11 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		if ( !IsWallrunning && !IsWallhanging )
 		{
 			StopWallrunJetSound();
+			return;
+		}
+		if ( _wallrunJetFirstPerson != HasLocalMovementListener )
+		{
+			StartWallrunJetSound();
 			return;
 		}
 		if ( _wallrunJetAudio.IsValid() ) _wallrunJetAudio.SetSource( WorldPosition + Vector3.Up * 36f );
@@ -422,6 +450,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		WallNormal = Vector3.Zero;
 		SlideDirection = Vector3.Zero;
 		DoubleJumpsRemaining = 1;
+		MovementEvent = Titanfall2PilotMovementEventKind.None;
 		_cameraRoll = 0f;
 		_fovScale = 1f;
 		_landingDip = 0f;
@@ -587,6 +616,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		hud.Parkour = this;
 		hud.Combat = _combat;
 		hud.Tactical = _tactical;
+		_combatHud.AddComponent<Titanfall2PilotSpeedHud>().Parkour = this;
 		_combatHud.Enabled = true;
 	}
 

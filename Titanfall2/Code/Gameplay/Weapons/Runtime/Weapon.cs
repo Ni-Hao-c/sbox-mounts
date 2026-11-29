@@ -272,7 +272,10 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 		_adsBlend = SpreadProfile.Enabled ? SpreadProfile.AdvanceZoom( _adsBlend, aiming, Time.Delta )
 			: Math.Clamp( _adsBlend + (aiming ? 1f : -1f) * rate * Time.Delta, 0f, 1f );
 		if ( ViewModel.GetComponent<Titanfall2PilotViewModel>() is { } pilotView )
+		{
+			pilotView.SetMovementState( _parkourPose );
 			pilotView.SetLocomotionState( aiming, sprinting, oneHanded, _adsBlend, Owner.IsValid() && Owner.IsDucking, _parkourPose.IsSliding );
+		}
 	}
 
 	void ReadPilotParkourState( out Titanfall2PilotViewPoseState pose )

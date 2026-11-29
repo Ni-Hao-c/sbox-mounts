@@ -25,6 +25,7 @@ Imports Titanfall 2 rBSP maps into serializable s&box `SceneFile`s (`maps/<map>.
 - `Entities/`:
   - `Map.Spawns.cs` — Spawn points, dynamic props (with skin/body variants), spectator camera.
   - `ParticleMapEntities.cs` — Map-placed `info_particle_system` entities.
+  - `Map.Ropes.cs` — Explicit `Zipline=1` static rope endpoints become neutral `Titanfall2MapRope` descriptors only in full scenes. Resolve `NextKey`/`targetname`, reject invalid/missing/moving-parent endpoints, deduplicate partition copies. Gameplay owns actual interaction; decorative ropes and pure-world imports must not acquire gameplay.
 
 ## Invariants & Pitfalls
 - **Full vs Pure-World**: Pure-world (`.world.scene`) omits spawns, spectator camera, and dynamic props, does not force NavMesh on, keeps all prop collision resident, and sets `ResourceFlags.DeveloperOnly` so map pickers only list the playable full scene (`maps/<map>.bsp.scene`) while `.world.scene` remains addressable.

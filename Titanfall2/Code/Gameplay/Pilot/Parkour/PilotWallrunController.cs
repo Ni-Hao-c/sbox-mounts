@@ -19,6 +19,7 @@ internal sealed class Titanfall2PilotWallrunController
 	internal float Elapsed { get; private set; }
 
 	float _pushAwayTime;
+	bool _pushingAway;
 	float _lostTime;
 	TimeSince _sinceFootstep = 10f;
 
@@ -31,6 +32,7 @@ internal sealed class Titanfall2PilotWallrunController
 		WallSide = 0f;
 		Elapsed = 0f;
 		_pushAwayTime = 0f;
+		_pushingAway = false;
 		_lostTime = 0f;
 	}
 
@@ -105,6 +107,7 @@ internal sealed class Titanfall2PilotWallrunController
 		WallSide = Titanfall2PilotParkourRules.WallSide( TravelDir, WallNormal );
 		Elapsed = 0f;
 		_pushAwayTime = 0f;
+		_pushingAway = false;
 		_lostTime = 0f;
 		_sinceFootstep = 0f;
 		host.OnWallAttached();
@@ -164,8 +167,10 @@ internal sealed class Titanfall2PilotWallrunController
 		// Retail 0x18020e7e0: pushing away from wall (looking away + W or strafing away) detaches after 0.05s.
 		if ( Titanfall2PilotParkourRules.IsPushingAwayFromWall( host.WishDir, WallNormal ) )
 		{
-			_pushAwayTime += dt;
-			if ( _pushAwayTime >= settings.WallrunPushAwayFallOffTime )
+			// Native timestamps the first sample, then compares elapsed strictly > duration.
+			_pushAwayTime = Titanfall2PilotParkourRules.AdvanceWallPushAwayTime( _pushAwayTime, _pushingAway, dt );
+			_pushingAway = true;
+			if ( _pushAwayTime > settings.WallrunPushAwayFallOffTime )
 			{
 				Detach( host, pushAway: true );
 				return;
@@ -174,6 +179,7 @@ internal sealed class Titanfall2PilotWallrunController
 		else
 		{
 			_pushAwayTime = 0f;
+			_pushingAway = false;
 		}
 
 		// Retail 0x18020e7e0: hard detach once wallrun_timeLimit (1.75s) elapses.
@@ -201,7 +207,8 @@ internal sealed class Titanfall2PilotWallrunController
 			_lostTime += dt;
 			if ( _lostTime >= GapGraceSeconds )
 			{
-				Detach( host, pushAway: false );
+				// Retail lost-wall exits share the ordinary fall-away impulse.
+				Detach( host, pushAway: true );
 				return;
 			}
 		}
@@ -258,6 +265,7 @@ internal sealed class Titanfall2PilotWallrunController
 
 	internal void Detach( Titanfall2PilotMoveMode host, bool pushAway )
 	{
+		if ( !IsActive ) return;
 		var wallNormal = WallNormal;
 		host.RecordPreviousWall( wallNormal );
 		End( host );
@@ -274,6 +282,7 @@ internal sealed class Titanfall2PilotWallrunController
 		HugVelocity = Vector3.Zero;
 		Elapsed = 0f;
 		_pushAwayTime = 0f;
+		_pushingAway = false;
 		_lostTime = 0f;
 		host.Parkour?.StopWallrunJetSound();
 	}
@@ -283,6 +292,7 @@ internal sealed class Titanfall2PilotWallrunController
 		IsActive = false;
 		Elapsed = 0f;
 		_pushAwayTime = 0f;
+		_pushingAway = false;
 		_lostTime = 0f;
 		TravelDir = Vector3.Zero;
 		HugVelocity = Vector3.Zero;

@@ -32,6 +32,7 @@ public readonly record struct Titanfall2PilotSettings
 	public float AirSpeed { get; init; }
 	public float AirAcceleration { get; init; }
 	public float DoubleJumpHeight { get; init; }
+	public float DoubleJumpMinHeightFraction { get; init; }
 	public float DoubleJumpHorzSpeed { get; init; }
 
 	// Wallrun, wallhang & wallkick (pilot_mp.set + pilot_base.set + client.dll wallrun_* ConVars).
@@ -89,16 +90,24 @@ public readonly record struct Titanfall2PilotSettings
 	// Mantle / traversal (client.dll traversal_* defaults).
 	public float TraversalCooldown { get; init; }
 	public float TraversalViewLerpInDuration { get; init; }
+	public float ZiplineSpeed { get; init; }
+	public float HoverTightnessVertical { get; init; }
+	public float HoverTightnessHorizontal { get; init; }
+	public float HoverMeterRate { get; init; }
+	public float HoverStrafeScale { get; init; }
+	public float HoverSafety { get; init; }
 
 	// Retail Miles sound event keys from pilot_base.set / pilot_medium.set.
-	// Note: *_Start_* and *_End_* events in general.mbnk are muted (-96 dB) or sound/null;
-	// the audible jump-jet thrusters live in *_Body_* and Jumpjet_Jet_* events.
+	// Jump/Wallrun Start and End are muted in the retail bank. Jet_Start_1P is
+	// different: only its first layer is muted; chuff and pitched impact are audible.
 	public string SoundJumpJetStart1P { get; init; }
 	public string SoundJumpJetStart3P { get; init; }
 	public string SoundJumpJetBody1P { get; init; }
 	public string SoundJumpJetBody3P { get; init; }
 	public string SoundJumpJetBurst1P { get; init; }
 	public string SoundJumpJetBurst3P { get; init; }
+	public string SoundJumpJetBurstStart1P { get; init; }
+	public string SoundJumpJetBurstStart3P { get; init; }
 	public string SoundWallrunStart1P { get; init; }
 	public string SoundWallrunStart3P { get; init; }
 	public string SoundWallrunBody1P { get; init; }
@@ -138,6 +147,7 @@ public readonly record struct Titanfall2PilotSettings
 		AirSpeed = 60f,
 		AirAcceleration = 500f,
 		DoubleJumpHeight = 60f,
+		DoubleJumpMinHeightFraction = 0.25f, // superjump_min_height_fraction (0x180865670).
 		DoubleJumpHorzSpeed = 180f,
 		WallrunTimeLimit = 1.75f,
 		WallhangTimeLimit = 4.0f,
@@ -189,12 +199,20 @@ public readonly record struct Titanfall2PilotSettings
 		SlideViewTiltDecreaseSpeed = 2.5f,
 		TraversalCooldown = 0.5f,
 		TraversalViewLerpInDuration = 0.15f,
+		ZiplineSpeed = 600f,
+		HoverTightnessVertical = 0.02f,
+		HoverTightnessHorizontal = 0.1f,
+		HoverMeterRate = 1f,
+		HoverStrafeScale = 3f,
+		HoverSafety = 0.25f,
 		SoundJumpJetStart1P = "Jumpjet_Jump_Start_1P",
 		SoundJumpJetStart3P = "Jumpjet_Jump_Start_3P",
 		SoundJumpJetBody1P = "Jumpjet_Jump_Body_1P",
 		SoundJumpJetBody3P = "Jumpjet_Jump_Body_3P",
 		SoundJumpJetBurst1P = "Jumpjet_Jet_Body_1P",
 		SoundJumpJetBurst3P = "Jumpjet_Jet_Body_3P",
+		SoundJumpJetBurstStart1P = "Jumpjet_Jet_Start_1P",
+		SoundJumpJetBurstStart3P = "Jumpjet_Jet_Start_3P",
 		SoundWallrunStart1P = "Jumpjet_Wallrun_Start_1P",
 		SoundWallrunStart3P = "Jumpjet_Wallrun_Start_3P",
 		SoundWallrunBody1P = "Jumpjet_Wallrun_Body_1P",
@@ -254,8 +272,15 @@ public readonly record struct Titanfall2PilotSettings
 			CrouchViewHeight = TryParseVectorZ( crouch, "viewheight", out var cvh ) ? Math.Clamp( cvh, 16f, 60f ) : settings.CrouchViewHeight,
 			ViewModelDuckOffset = GlobalFloat( "viewmodelDuckOffset", settings.ViewModelDuckOffset, -16f, 16f ),
 			StepHeight = GlobalFloat( "stepheight", settings.StepHeight, 4f, 36f ),
+			ZiplineSpeed = GlobalFloat( "ziplineSpeed", settings.ZiplineSpeed, 50f, 1600f ),
+			HoverTightnessVertical = GlobalFloat( "hoverTightnessVertical", settings.HoverTightnessVertical, 0.001f, 1f ),
+			HoverTightnessHorizontal = GlobalFloat( "hoverTightnessHorizontal", settings.HoverTightnessHorizontal, 0.001f, 1f ),
+			HoverMeterRate = GlobalFloat( "hoverMeterRate", settings.HoverMeterRate, 0.05f, 10f ),
+			HoverStrafeScale = GlobalFloat( "hoverStrafeScale", settings.HoverStrafeScale, 0f, 10f ),
+			HoverSafety = GlobalFloat( "hoverSafety", settings.HoverSafety, 0f, 2f ),
 			JumpHeight = GlobalFloat( "jumpheight", settings.JumpHeight, 20f, 180f ),
-			DoubleJumpHeight = GlobalFloat( "superjumpMaxHeight", settings.DoubleJumpHeight, 20f, 180f ),
+			// Retail 0x1802c7720 supplies zero interpolation power, selecting the minimum endpoint.
+			DoubleJumpHeight = GlobalFloat( "superjumpMinHeight", settings.DoubleJumpHeight, 20f, 180f ),
 			DoubleJumpHorzSpeed = GlobalFloat( "superjumpHorzSpeed", settings.DoubleJumpHorzSpeed, 0f, 600f ),
 			WallrunTimeLimit = GlobalFloat( "wallrun_timeLimit", settings.WallrunTimeLimit, 0.5f, 8f ),
 			WallhangTimeLimit = GlobalFloat( "wallrun_hangTimeLimit", settings.WallhangTimeLimit, 0.5f, 20f ),
@@ -279,6 +304,8 @@ public readonly record struct Titanfall2PilotSettings
 			SoundJumpJetBody3P = GlobalString( "sound_jumpjet_jump_body_3p", settings.SoundJumpJetBody3P ),
 			SoundJumpJetBurst1P = GlobalString( "sound_jumpjet_jet_body_1p", settings.SoundJumpJetBurst1P ),
 			SoundJumpJetBurst3P = GlobalString( "sound_jumpjet_jet_body_3p", settings.SoundJumpJetBurst3P ),
+			SoundJumpJetBurstStart1P = GlobalString( "sound_jumpjet_jet_start_1p", settings.SoundJumpJetBurstStart1P ),
+			SoundJumpJetBurstStart3P = GlobalString( "sound_jumpjet_jet_start_3p", settings.SoundJumpJetBurstStart3P ),
 			SoundWallrunStart1P = GlobalString( "sound_jumpjet_wallrun_start_1p", settings.SoundWallrunStart1P ),
 			SoundWallrunStart3P = GlobalString( "sound_jumpjet_wallrun_start_3p", settings.SoundWallrunStart3P ),
 			SoundWallrunBody1P = GlobalString( "sound_jumpjet_wallrun_body_1p", settings.SoundWallrunBody1P ),

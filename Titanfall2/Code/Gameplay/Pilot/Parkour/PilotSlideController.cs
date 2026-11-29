@@ -21,10 +21,11 @@ internal sealed class Titanfall2PilotSlideController
 		var settings = host.Settings;
 		var body = host.Controller.Body;
 		var canBoost = _sinceStart > settings.SlideBoostCooldown;
-		var (nextVel, boosted) = Titanfall2PilotParkourRules.ApplySlideBoost( body.Velocity, canBoost, settings );
+		var support = host.Controller.IsOnGround ? host.Controller.GroundVelocity : Vector3.Zero;
+		var (nextVel, boosted) = Titanfall2PilotParkourRules.ApplySlideBoost( body.Velocity - support, canBoost, settings );
 		// Retail starts the cooldown on every successful slide entry, including unboosted landings.
 		_sinceStart = 0f;
-		body.Velocity = nextVel;
+		body.Velocity = nextVel + support;
 		IsActive = true;
 		host.ClearDuckBuffer();
 		Direction = nextVel.WithZ( 0 ).LengthSquared > 1f ? nextVel.WithZ( 0 ).Normal : host.EyeForwardFlat();

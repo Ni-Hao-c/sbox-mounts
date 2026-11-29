@@ -110,6 +110,7 @@ partial class ModelLoader
 	{
 		var sequences = ResolvePilotViewSequences( model, ImportPath );
 		var stance = ResolvePilotStanceSequences( model );
+		var movement = ResolvePilotMovementSequences( model );
 		var cache = new Dictionary<int, Titanfall2Mdl53AnimationReader.DecodedAnimation>();
 		var events = new List<Titanfall2PilotViewData.ClipEvent>();
 
@@ -265,6 +266,30 @@ partial class ModelLoader
 			{
 				resourceClips.Add( Titanfall2PilotAnimationPlayer.SlideFireDelta );
 				resourceClips.Add( Titanfall2PilotAnimationPlayer.SlideFireAdsDelta );
+			}
+		}
+
+		var wallReady = sequences.OneHandedIdle is { } wallIdle ? ApplyBase( Decode( wallIdle ).Frames[0], Decode( wallIdle ).Delta, ready ) : ready;
+		var wallAdsReady = wallReady;
+		if ( sequences.OneHandedIdle is { } wallIdleAds )
+		{
+			var decoded = Titanfall2Mdl53AnimationReader.Decode( data, model, ResolvePilotAdsAnimationIndex( Titanfall2SequenceRuntimeData.Read( data, model, wallIdleAds ) ), wallIdleAds.Label, wallIdleAds.Sequence.Flags );
+			wallAdsReady = ApplyBase( decoded.Frames[0], decoded.Delta, ready );
+		}
+		foreach ( var (role, sequence) in movement )
+		{
+			var animation = PilotMovementUsesAdsCell( role )
+				? Titanfall2Mdl53AnimationReader.Decode( data, model, ResolvePilotAdsAnimationIndex( Titanfall2SequenceRuntimeData.Read( data, model, sequence ) ), sequence.Label, sequence.Sequence.Flags ) : Decode( sequence );
+			// These transition sequences are authored deltas. Do not reinterpret an
+			// unknown absolute sequence as an additive skeleton layer.
+			if ( Titanfall2PilotViewModel.IsMovementTransition( role ) && !animation.Delta ) continue;
+			var basePose = role == Titanfall2PilotViewModel.WallFire ? wallReady : role == Titanfall2PilotViewModel.WallFireAds ? wallAdsReady : ready;
+			Add( role, animation, basePose, role == Titanfall2PilotViewModel.OneHandedAdsIdle ); count++;
+			CollectEvents( role, sequence );
+			if ( role == Titanfall2PilotViewModel.WallFire && PilotSlideFireAds( data, model, sequence, animation ) is not null )
+			{
+				resourceClips.Add( Titanfall2PilotAnimationPlayer.WallFireDelta );
+				resourceClips.Add( Titanfall2PilotAnimationPlayer.WallFireAdsDelta );
 			}
 		}
 

@@ -29,6 +29,7 @@ partial class ModelLoader
 	{
 		type = default;
 		if ( _staticInstance || collisionOnly || heldWeapon || previewOnly ) return null;
+		if ( ResolvePilotTraversalChild( name, out type ) is { } traversalChild ) return traversalChild;
 		if ( pilotViewAnimations && ResolvePilotViewAnimationChild( name, out type ) is { } pilotChild ) return pilotChild;
 		if ( name.Equals( "physics.prefab", StringComparison.OrdinalIgnoreCase ) )
 		{

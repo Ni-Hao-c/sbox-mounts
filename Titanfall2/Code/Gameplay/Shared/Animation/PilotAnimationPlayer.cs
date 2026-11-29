@@ -13,6 +13,8 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 	internal const string FireAdsDelta = "pilot_fire_ads_delta";
 	internal const string SlideFireDelta = "pilot_slide_fire_delta";
 	internal const string SlideFireAdsDelta = "pilot_slide_fire_ads_delta";
+	internal const string WallFireDelta = "pilot_wall_fire_delta";
+	internal const string WallFireAdsDelta = "pilot_wall_fire_ads_delta";
 	readonly SkinnedModelRenderer _renderer;
 	readonly Graph _graph;
 	readonly Dictionary<string, Clip> _actions = new( StringComparer.OrdinalIgnoreCase );
@@ -22,7 +24,14 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 	static readonly string[] ActionTimeKeys = ["action_time0", "action_time1"];
 	static readonly string[] ActionRoleKeys = ["action_role0", "action_role1"];
 	static readonly string[] SlideShotKeys = ["slide_shot0", "slide_shot1"];
+	static readonly string[] WallShotKeys = ["wall_shot0", "wall_shot1"];
 	readonly Clip _idle, _fire, _fireAds, _slideFire, _slideFireAds;
+	readonly Clip _wallIn, _wallOut, _wallIdle, _wallAdsIdle, _wallFire, _wallFireAds;
+	readonly Dictionary<string, (Clip Hip, Clip Ads)> _movementClips = new( StringComparer.Ordinal );
+	readonly bool[] _wallShots = new bool[2];
+	float _wallPose, _wallAdsOutPose, _movementDuration;
+	double _lastWallSample = double.NaN, _movementStarted;
+	string _movementRole = "none";
 	readonly bool _hasStancePose, _hasCrouchAds, _hasReversePose;
 	readonly string[] _actionRoles = ["none", "none"];
 	readonly bool[] _slideShots = new bool[2];
@@ -40,11 +49,13 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 	public float Zoom { get; private set; }
 	public int FireSerial { get; private set; }
 	internal bool HasSlideFire => _slideFire is not null;
+	internal bool HasWallFire => _wallFire is not null;
+	internal float MovementCycle => Cycle( Time.NowDouble, _movementStarted, _movementDuration, false );
 	public bool IsReady => _graph.IsValid() && _renderer.IsValid() && _renderer.Animation.IsValid;
 	public float FireCycle => Cycle( Time.NowDouble, _shotStarts[_shotSlot], _shotDurations[_shotSlot], false );
 	public float ActionCycle => _actionKey == "base" ? Cycle( Time.NowDouble, _idleStart, _idle.Duration, true )
 		: Cycle( Time.NowDouble, _actionStarts[_actionSlot], _actionDurations[_actionSlot], _actionLoops[_actionSlot] );
-	public float Duration( string role ) => role is Titanfall2PilotViewModel.Fire or Titanfall2PilotViewModel.SlideFire ? (_shotDurations[_shotSlot] > 0
+	public float Duration( string role ) => role is Titanfall2PilotViewModel.Fire or Titanfall2PilotViewModel.SlideFire or Titanfall2PilotViewModel.WallFire ? (_shotDurations[_shotSlot] > 0
 		? _shotDurations[_shotSlot] : float.Lerp( _fire.Duration, _fireAds.Duration, Zoom ))
 		: _actions.GetValueOrDefault( role ?? "" )?.Duration ?? _idle.Duration;
 
@@ -64,6 +75,17 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		_hasReversePose = crouchOut is not null;
 		_slideFire = Optional( SlideFireDelta );
 		_slideFireAds = _slideFire is null ? null : Optional( SlideFireAdsDelta );
+		_wallIn = Optional( Titanfall2PilotViewModel.WallAdsIn );
+		_wallOut = Optional( Titanfall2PilotViewModel.WallAdsOut );
+		_wallIdle = Optional( Titanfall2PilotViewModel.OneHandedIdle );
+		_wallAdsIdle = Optional( Titanfall2PilotViewModel.OneHandedAdsIdle );
+		_wallFire = Optional( WallFireDelta );
+		_wallFireAds = _wallFire is null ? null : Optional( WallFireAdsDelta );
+		foreach ( var role in data.Clips.Where( role => Titanfall2PilotViewModel.IsMovementTransition( role ) && !role.EndsWith( "_ads", StringComparison.Ordinal ) ) )
+		{
+			var hip = Load( role );
+			_movementClips[role] = (hip, Optional( Titanfall2PilotViewModel.MovementAdsRole( role ) ) ?? hip);
+		}
 		_idle = Load( IdleDelta );
 		_fire = Load( FireDelta );
 		_fireAds = Load( FireAdsDelta );
@@ -80,6 +102,14 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		var adsOutWeight = _hasReversePose ? Float( "ads_out_pose" ) : null;
 		var reverseZoom = _hasReversePose ? Float( "ads_out_time" ) : null;
 		var slideShots = _slideFire is not null ? SlideShotKeys.Select( Float ).ToArray() : null;
+		var wallShots = _wallFire is not null ? WallShotKeys.Select( Float ).ToArray() : null;
+		var wallWeight = Float( "wall_pose" );
+		var wallOutWeight = Float( "wall_ads_out" );
+		var wallOutTime = Float( "wall_ads_out_time" );
+		var movementTime = Float( "movement_time" );
+		var movementWeight = Float( "movement_weight" );
+		var movementRoles = _movementClips.Keys.Prepend( "none" ).ToArray();
+		var movementId = builder.IdParameter( "movement", movementRoles );
 		var idleTime = Float( "idle_time" );
 		var idleWeight = builder.AddControlParameter( "idle_weight", GraphBuilder.NodeKind.Float,
 			new() { DefaultFloat = 1, Min = 0, Max = 1 } );
@@ -101,6 +131,13 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		}
 		else if ( slideIdle is not null )
 			basePose = Blend( stanceWeight, basePose, Sample( slideIdle, zoom ) );
+		if ( _wallIn is not null || _wallIdle is not null )
+		{
+			var wall = _wallIn is not null ? Sample( _wallIn, zoom )
+				: Blend( zoom, Sample( _wallIdle, idleTime ), Sample( _wallAdsIdle ?? _wallIdle, idleTime ) );
+			if ( _wallOut is not null ) wall = Blend( wallOutWeight, wall, Sample( _wallOut, wallOutTime ) );
+			basePose = Blend( wallWeight, basePose, wall );
+		}
 		var layers = builder.Layers( basePose );
 		layers.AddLayer( builder.TimeControlledClip( _idle, idleTime, new() { SampleRootMotion = false } ),
 			new() { BlendMode = GraphBuilder.LayerBlendMode.Additive, Weight = idleWeight, IgnoreEvents = true } );
@@ -109,7 +146,11 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		// Action role is chosen on slot entry. Two slots retain the previous clip
 		// during the crossfade while keeping the state machine at three states.
 		var action = Selector( actionId, ActionKeys, index => index == 0 ? layers : ActionSlot( index - 1 ), 0.05f );
-		_graph = builder.Create( action.Build(), "Titanfall 2 continuous pilot ADS" );
+		var movementLayer = builder.Layers( action.Build() );
+		var movement = builder.IdBasedSelector( movementId, movementRoles.Select( role => (role,
+			role == "none" ? builder.ZeroPose() : Blend( zoom, Sample( _movementClips[role].Hip, movementTime ), Sample( _movementClips[role].Ads, movementTime ) ) ) ).ToArray(), builder.ZeroPose() );
+		movementLayer.AddLayer( movement, new() { BlendMode = GraphBuilder.LayerBlendMode.Additive, Weight = movementWeight, IgnoreEvents = true } );
+		_graph = builder.Create( movementLayer, "Titanfall 2 continuous pilot ADS" );
 		renderer.Animation.Graph = _graph;
 		renderer.UseAnimGraph = true;
 		ApplyParameters();
@@ -121,6 +162,8 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 			var ads = Sample( _fireAds, shotTime[slot] );
 			if ( _slideFire is not null ) hip = Blend( slideShots[slot], hip, Sample( _slideFire, shotTime[slot] ) );
 			if ( _slideFireAds is not null ) ads = Blend( slideShots[slot], ads, Sample( _slideFireAds, shotTime[slot] ) );
+			if ( _wallFire is not null ) hip = Blend( wallShots[slot], hip, Sample( _wallFire, shotTime[slot] ) );
+			if ( _wallFireAds is not null ) ads = Blend( wallShots[slot], ads, Sample( _wallFireAds, shotTime[slot] ) );
 			return Blend( zoom, hip, ads );
 		}
 		GraphBuilder.Node ActionSlot( int slot )
@@ -163,13 +206,14 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		}
 	}
 
-	static bool IsAction( string role ) => role is Titanfall2PilotViewModel.Draw or Titanfall2PilotViewModel.Reload
+	static bool IsAction( string role ) => !Titanfall2PilotViewModel.IsMovementTransition( role ) && (role is Titanfall2PilotViewModel.Draw or Titanfall2PilotViewModel.Reload
 		or Titanfall2PilotViewModel.EmptyReload or Titanfall2PilotViewModel.ReloadSegLoop or Titanfall2PilotViewModel.ReloadSegEnd or Titanfall2PilotViewModel.ReloadEmptySegEnd
 		or Titanfall2PilotViewModel.Sprint or Titanfall2PilotViewModel.SprintRaise or Titanfall2PilotViewModel.OneHandedIdle
 		or Titanfall2PilotViewModel.Charge or Titanfall2PilotViewModel.Cooldown or Titanfall2PilotViewModel.CooldownAds
 		or Titanfall2PilotViewModel.Rechamber or Titanfall2PilotViewModel.RechamberAds
 		|| Titanfall2PilotViewModel.IsOrdnanceAction( role ) || Titanfall2PilotViewModel.IsStanceAction( role )
-		|| role.StartsWith( Titanfall2PilotViewModel.EmptyReload + "_late", StringComparison.Ordinal );
+		|| Titanfall2PilotViewModel.IsWallAction( role )
+		|| role.StartsWith( Titanfall2PilotViewModel.EmptyReload + "_late", StringComparison.Ordinal ));
 	internal static float Cycle( double now, double started, float duration, bool loop )
 	{
 		if ( !double.IsFinite( now ) || !double.IsFinite( started ) || !float.IsFinite( duration ) || duration <= 0 ) return 0;
@@ -184,8 +228,8 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		{
 			// A fresh crouch ADS-in from hipfire (or ADS-out from full zoom) starts on
 			// its own authored curve; only mid-transition reversals crossfade the two.
-			if ( Zoom <= 0.001f && zoom > Zoom ) _adsOutPose = 0f;
-			else if ( Zoom >= 0.999f && zoom < Zoom ) _adsOutPose = 1f;
+			if ( Zoom <= 0.001f && zoom > Zoom ) { _adsOutPose = 0f; _wallAdsOutPose = 0f; }
+			else if ( Zoom >= 0.999f && zoom < Zoom ) { _adsOutPose = 1f; _wallAdsOutPose = 1f; }
 			_adsOut = zoom < Zoom;
 		}
 		Zoom = zoom;
@@ -225,19 +269,25 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 
 	public void Play( string role, float? seconds = null, float elapsed = 0 )
 	{
-		if ( role is Titanfall2PilotViewModel.Fire or Titanfall2PilotViewModel.SlideFire )
+		if ( role is Titanfall2PilotViewModel.Fire or Titanfall2PilotViewModel.SlideFire or Titanfall2PilotViewModel.WallFire )
 		{
 			_actionKey = "base";
 			_shotSlot = 1 - _shotSlot;
 			_slideShots[_shotSlot] = role == Titanfall2PilotViewModel.SlideFire && _slideFire is not null;
+			_wallShots[_shotSlot] = role == Titanfall2PilotViewModel.WallFire && _wallFire is not null;
 			_shotStarts[_shotSlot] = Time.NowDouble;
 			// Freeze the shot's duration at launch: changing zoom during it changes
 			// the pose blend without jumping its normalized phase or event cursor.
-			var hipDuration = _slideShots[_shotSlot] ? _slideFire.Duration : _fire.Duration;
-			var adsDuration = _slideShots[_shotSlot] && _slideFireAds is not null ? _slideFireAds.Duration : _fireAds.Duration;
+			var hipDuration = _wallShots[_shotSlot] ? _wallFire.Duration : _slideShots[_shotSlot] ? _slideFire.Duration : _fire.Duration;
+			var adsDuration = _wallShots[_shotSlot] && _wallFireAds is not null ? _wallFireAds.Duration
+				: _slideShots[_shotSlot] && _slideFireAds is not null ? _slideFireAds.Duration : _fireAds.Duration;
 			_shotDurations[_shotSlot] = float.Lerp( hipDuration, adsDuration, Zoom );
 			_firing = true;
 			FireSerial++;
+		}
+		else if ( role == Titanfall2PilotViewModel.OneHandedIdle && (_wallIn is not null || _wallIdle is not null) )
+		{
+			_actionKey = "base"; _firing = false;
 		}
 		else if ( _actions.TryGetValue( role, out var clip ) && role is not (Titanfall2PilotViewModel.CooldownAds or Titanfall2PilotViewModel.RechamberAds) )
 		{
@@ -262,6 +312,13 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		var now = Time.NowDouble;
 		var parameters = _renderer.Animation.Parameters;
 		parameters.TrySet( "zoom", Zoom );
+		parameters.TrySet( "wall_pose", _wallPose );
+		parameters.TrySet( "wall_ads_out", _wallAdsOutPose );
+		parameters.TrySet( "wall_ads_out_time", 1f - Zoom );
+		parameters.TrySet( "movement", _movementRole );
+		parameters.TrySet( "movement_time", MovementCycle );
+		var movementRemaining = _movementDuration - (float)(now - _movementStarted);
+		parameters.TrySet( "movement_weight", _movementRole == "none" ? 0f : Math.Clamp( movementRemaining / 0.05f, 0f, 1f ) );
 		if ( _hasStancePose )
 		{
 			parameters.TrySet( "stance_pose", _stancePose );
@@ -284,11 +341,29 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 		for ( var i = 0; i < 2; ++i )
 		{
 			if ( _slideFire is not null ) parameters.TrySet( SlideShotKeys[i], _slideShots[i] ? 1f : 0f );
+			if ( _wallFire is not null ) parameters.TrySet( WallShotKeys[i], _wallShots[i] ? 1f : 0f );
 			parameters.TrySet( ActionRoleKeys[i], _actionRoles[i] );
 			parameters.TrySet( ShotTimeKeys[i], Cycle( now, _shotStarts[i], _shotDurations[i], false ) );
 			parameters.TrySet( ActionTimeKeys[i], Cycle( now, _actionStarts[i], _actionDurations[i], _actionLoops[i] ) );
 		}
 	}
+	internal void SetWallPose( bool active )
+	{
+		if ( _lastWallSample == Time.NowDouble ) return;
+		var first = !double.IsFinite( _lastWallSample ); _lastWallSample = Time.NowDouble;
+		var step = first ? 1f : Math.Clamp( Time.Delta * 14f, 0f, 1f );
+		_wallPose = MoveTowards( _wallPose, active ? 1f : 0f, step );
+		_wallAdsOutPose = MoveTowards( _wallAdsOutPose, _adsOut ? 1f : 0f, step );
+	}
+	internal bool PlayMovement( string role, float elapsed )
+	{
+		if ( !_movementClips.TryGetValue( role, out var clips ) ) return false;
+		_movementRole = role;
+		_movementDuration = float.Lerp( clips.Hip.Duration, clips.Ads.Duration, Zoom );
+		_movementStarted = Time.NowDouble - Math.Clamp( elapsed, 0, _movementDuration );
+		return true;
+	}
+	internal void StopMovement() => _movementRole = "none";
 	public void Dispose()
 	{
 		if ( _renderer.IsValid() && _renderer.Animation.Graph == _graph ) { _renderer.Animation.Graph = null; _renderer.UseAnimGraph = false; }

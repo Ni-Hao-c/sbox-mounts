@@ -57,6 +57,17 @@ public partial class Titanfall2Mount
 			catalog.Add( new( ResourceType.PrefabFile, "entities/items/pilot_jump_kit", kitLoader ) );
 		}
 
+		if ( packModel is not null )
+		{
+			var hoverLoader = new Titanfall2PilotHoverPrefabLoader( packModel );
+			hoverLoader.Tags.Add( "item" ); hoverLoader.Tags.Add( "equipment" );
+			hoverLoader.Tags.Add( "pilot" ); hoverLoader.Tags.Add( "passive" );
+			catalog.Add( new( ResourceType.PrefabFile, "entities/items/pilot_hover_kit", hoverLoader ) );
+		}
+		var ziplineLoader = new Titanfall2PilotZiplinePrefabLoader();
+		ziplineLoader.Tags.Add( "pilot" ); ziplineLoader.Tags.Add( "zipline" );
+		catalog.Add( new( ResourceType.PrefabFile, "entities/traversal/pilot_zipline", ziplineLoader ) );
+
 		// Most retail tacticals have an empty-handed world model. Use a visible retail pack as
 		// their pickup container; the Pulse Blade can use its actual kunai world model.
 		foreach ( var kind in new[] { Titanfall2PilotTacticalKind.Stim, Titanfall2PilotTacticalKind.Grapple,

@@ -70,10 +70,12 @@ public sealed partial class Titanfall2PilotViewModel
 		return role;
 	}
 
-	string ReloadAction( string role ) => SelectAction( role, _reloadStance.Crouching, _reloadStance.Sliding );
-	string RestingClip => _aiming && _clips.Contains( AdsIdle ) ? AdsIdle : _sprinting ? Sprint
+	string ReloadAction( string role ) => _reloadWall && _clips.Contains( WallRole( role ) ) ? WallRole( role )
+		: SelectAction( role, _reloadStance.Crouching, _reloadStance.Sliding );
+	string RestingClip => _oneHanded && _wallRequested ? _animation is null && _aiming && _clips.Contains( OneHandedAdsIdle ) ? OneHandedAdsIdle : OneHandedIdle
+		: _aiming && _clips.Contains( AdsIdle ) ? AdsIdle : _sprinting ? Sprint
 		: _sliding && _clips.Contains( SlideIdle ) ? SlideIdle : _oneHanded ? OneHandedIdle : Idle;
-	bool IsRestOrRaise => _action is Idle or AdsIdle or OneHandedIdle or SlideIdle or Sprint or SprintRaise or SlideRaise;
+	bool IsRestOrRaise => _action is Idle or AdsIdle or OneHandedIdle or OneHandedAdsIdle or SlideIdle or Sprint or SprintRaise or SlideRaise or WallEnter or WallExit;
 
 	Titanfall2DuckViewState _duckView;
 

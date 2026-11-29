@@ -10,7 +10,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		internal Titanfall2Mount Mount;
 		internal SoundHandle Handle;
 		internal TimeSince Age = 0;
-		internal float Delay, VolumeRandom, PitchRandom, InitialSeek;
+		internal float Delay, VolumeRandom, PitchRandom, InitialSeek, MixGain;
 		internal bool FirstPerson, Sustain, Started;
 		internal int Remaining;
 	}
@@ -30,7 +30,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 	MilesSoundContext Context( bool firstPerson ) => new( firstPerson || !Scene.Camera.IsValid()
 		? 0 : Scene.Camera.WorldPosition.Distance( SourcePosition ), _ammoPercent );
 
-	internal bool Play( string mountIdent, string name, bool firstPerson, Vector3 position, bool sustain = false, float ammoPercent = 100, float seekSeconds = 0 )
+	internal bool Play( string mountIdent, string name, bool firstPerson, Vector3 position, bool sustain = false, float ammoPercent = 100, float seekSeconds = 0, float mixGain = 0.65f )
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer || string.IsNullOrWhiteSpace( name )
 			|| Sandbox.Mounting.Directory.Get( mountIdent ?? "titanfall2" ) is not Titanfall2Mount mount ) return false;
@@ -55,7 +55,8 @@ public sealed class Titanfall2SoundEventEmitter : Component
 			var voice = new Voice { Layer = layer, Source = source, EventName = definition.Name, Mount = mount, FirstPerson = firstPerson, Sustain = sustain,
 				Delay = Math.Clamp( (layer.Delay.Evaluate( context ) + RandomSigned( layer.DelayRandom )) / 1000f, 0, 10 ),
 				VolumeRandom = RandomSigned( layer.VolumeRandom ), PitchRandom = RandomSigned( layer.PitchRandom ),
-				Remaining = Math.Clamp( layer.Repeats, 1, 8 ), InitialSeek = float.IsFinite( seekSeconds ) ? MathF.Max( 0, seekSeconds ) : 0 };
+				Remaining = Math.Clamp( layer.Repeats, 1, 8 ), InitialSeek = float.IsFinite( seekSeconds ) ? MathF.Max( 0, seekSeconds ) : 0,
+				MixGain = float.IsFinite( mixGain ) ? Math.Clamp( mixGain, 0f, 4f ) : 0.65f };
 			if ( !UpdateVoice( voice ) ) continue;
 			_voices.Add( voice );
 			accepted = true;
@@ -71,7 +72,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		var layer = voice.Layer;
 		var db = layer.Volume.Evaluate( context ) + voice.VolumeRandom
 			+ (layer.Distance?.Evaluate( context.Value( layer.Distance.Controller ) ) ?? 0);
-		var volume = db <= -94 ? 0 : Math.Clamp( MathF.Pow( 10, Math.Clamp( db, -96, 24 ) / 20f ) * layer.Gain * 0.65f, 0, 16 );
+		var volume = db <= -94 ? 0 : Math.Clamp( MathF.Pow( 10, Math.Clamp( db, -96, 24 ) / 20f ) * layer.Gain * voice.MixGain, 0, 16 );
 		var pitch = MathF.Pow( 2, Math.Clamp( layer.Pitch.Evaluate( context ) + voice.PitchRandom, -40, 40 ) / 12f );
 		if ( !voice.Started )
 		{
@@ -121,7 +122,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 	}
 	protected override void OnDisabled() => StopAll();
 
-	internal static bool OneShot( Scene scene, string mount, string name, Vector3 position, bool firstPerson = false )
+	internal static bool OneShot( Scene scene, string mount, string name, Vector3 position, bool firstPerson = false, float mixGain = 0.65f )
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer || !scene.IsValid() || string.IsNullOrWhiteSpace( name ) ) return false;
 		var go = new GameObject( scene, false, "TF2 Sound Event" );
@@ -129,7 +130,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		go.WorldPosition = position;
 		var emitter = go.AddComponent<Titanfall2SoundEventEmitter>();
 		emitter._transient = true;
-		if ( !emitter.Play( mount, name, firstPerson, position ) ) { go.Destroy(); return false; }
+		if ( !emitter.Play( mount, name, firstPerson, position, mixGain: mixGain ) ) { go.Destroy(); return false; }
 		go.Enabled = true;
 		return true;
 	}

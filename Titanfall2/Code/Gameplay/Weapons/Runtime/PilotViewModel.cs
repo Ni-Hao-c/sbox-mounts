@@ -42,7 +42,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 	internal float PresentationZoom => _animation?.Zoom ?? _zoom;
 	internal string PresentationAction => _action;
 	internal float PresentationCycle => _animation is not null
-		? _action is Fire or SlideFire ? _animation.FireCycle : _animation.ActionCycle
+		? IsFireAction( _action ) ? _animation.FireCycle : _animation.ActionCycle
 		: Renderer.IsValid() ? Renderer.Sequence.TimeNormalized : 0;
 	internal int FireSerial => _animation?.FireSerial ?? 0;
 
@@ -127,19 +127,23 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		aiming &= HasAds;
 		_animation?.SetStancePose( crouching, sliding, aiming );
 		var locked = _action is Reload or EmptyReload or ReloadSegLoop or ReloadSegEnd or ReloadEmptySegEnd or Draw or Charge or Cooldown or Rechamber or RechamberAds
-			|| (_action != SlideRaise && IsStanceAction( _action )) || _action?.StartsWith( EmptyReload + "_late", StringComparison.Ordinal ) == true;
+			|| (_action != SlideRaise && IsStanceAction( _action )) || _action?.EndsWith( "_wall", StringComparison.Ordinal ) == true
+			|| _action?.StartsWith( EmptyReload + "_late", StringComparison.Ordinal ) == true;
 		if ( locked || IsOrdnanceAction( _action ) ) return;
 
 		var wasSprinting = _sprinting;
 		var wasAiming = _aiming;
+		var wasOneHanded = _oneHanded;
 		_aiming = aiming;
 		_sprinting = sprinting && !aiming && !sliding && _clips.Contains( Sprint );
-		_oneHanded = (oneHanded || (sliding && !_clips.Contains( SlideIdle ))) && !aiming && !_sprinting && _clips.Contains( OneHandedIdle );
+		_oneHanded = (oneHanded || (sliding && !aiming && !_clips.Contains( SlideIdle ))) && !_sprinting && _clips.Contains( OneHandedIdle );
 		if ( _animation is null && wasAiming != aiming )
 		{
 			var role = aiming ? AdsIn : AdsOut;
+			var wallAds = aiming ? WallAdsIn : WallAdsOut;
 			var stanceAds = aiming ? CrouchAdsIn : CrouchAdsOut;
-			if ( (crouching || sliding) && _clips.Contains( stanceAds ) ) role = stanceAds;
+			if ( oneHanded && _clips.Contains( wallAds ) ) role = wallAds;
+			else if ( (crouching || sliding) && _clips.Contains( stanceAds ) ) role = stanceAds;
 			if ( _clips.Contains( role ) )
 			{
 				Play( role );
@@ -153,6 +157,12 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 			return;
 		}
 		if ( !IsRestOrRaise ) return; // never replace a shot with a movement transition
+		if ( wasOneHanded != _oneHanded && !aiming && !sliding )
+		{
+			var transition = _oneHanded ? WallEnter : WallExit;
+			if ( _clips.Contains( transition ) ) { Play( transition ); return; }
+		}
+		if ( _action is WallEnter or WallExit && _actionEnds > 0f && !aiming ) return;
 		if ( sliding && !wasSliding && wasSprinting && !aiming && _clips.Contains( SlideRaise ) ) Play( SlideRaise );
 		else if ( wasSprinting && !_sprinting && !sliding && !aiming && !_oneHanded && _clips.Contains( SprintRaise ) ) Play( SprintRaise );
 		else
@@ -207,7 +217,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		{
 			_inertiaTime = Time.NowDouble;
 			var dt = Math.Clamp( Time.Delta, 0f, 0.05f );
-			var targetWall = Math.Clamp( pose.WallrunSide, -1f, 1f );
+			var targetWall = _clips.Contains( OneHandedIdle ) ? 0f : Math.Clamp( pose.WallrunSide, -1f, 1f );
 			var targetSlide = _clips.Contains( SlideIdle ) ? 0f : Math.Clamp( pose.SlideBlend, 0f, 1f );
 			var targetMantle = Math.Clamp( pose.MantleProgress, 0f, 1f );
 			_wallrunBlend = MathX.Lerp( _wallrunBlend, targetWall, Math.Clamp( dt * 12f, 0f, 1f ), true );
@@ -237,8 +247,9 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		var mantleLocalOffset = new Vector3( -1.5f, 0.6f, -6.2f ) * mantleArc;
 
 		// Landing spring follow & subtle airborne float.
-		var landingPitch = -pose.LandingDip * 0.8f * hipScale;
-		var airLocalOffset = new Vector3( 0f, 0f, pose.LandingDip * 0.45f - pose.AirborneBlend * 0.45f ) * hipScale;
+		var landingPitch = _clips.Contains( LandTransition ) ? 0f : -pose.LandingDip * 0.8f * hipScale;
+		var airLocalOffset = new Vector3( 0f, 0f, (_clips.Contains( LandTransition ) ? 0f : pose.LandingDip * 0.45f)
+			- (_clips.Contains( JumpTransition ) ? 0f : pose.AirborneBlend * 0.45f) ) * hipScale;
 
 		// Offhand [G] ordnance tuck and [F] melee strike sweep.
 		var offhandDip = Math.Clamp( pose.OffhandDip, 0f, 1f );
@@ -265,6 +276,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		}
 		_animation?.ApplyParameters();
 		DispatchEvents();
+		DispatchMovementEvents();
 		if ( TickOrdnancePresentation() ) return;
 
 		var restingClip = RestingClip;
@@ -277,6 +289,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		base.OnDeploy();
 		_viewMotion.Reset();
 		_duckView.Reset();
+		ResetMovementPresentation();
 		_aiming = false;
 		_sprinting = false;
 		_oneHanded = false;
@@ -287,10 +300,12 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		_sliding = player.IsValid() && player.GameObject.GetComponent<ITitanfall2PilotParkourState>() is { Equipped: true, IsSliding: true };
 		_animation?.SetStancePose( _crouching, _sliding, false );
 		var draw = SelectAction( Draw, _crouching, _sliding );
+		if ( _wallRequested && _clips.Contains( WallRole( Draw ) ) ) draw = WallRole( Draw );
 		// Retail has one-handed slide draws, but no one-handed first-draw variant.
 		if ( _owner.IsValid() && !(_sliding && draw == StanceRole( Draw, true )) && _owner.BeginPilotDraw() )
 		{
 			var first = SelectAction( FirstDraw, _crouching, _sliding );
+			if ( _wallRequested && _clips.Contains( WallRole( FirstDraw ) ) ) first = WallRole( FirstDraw );
 			if ( _clips.Contains( first ) && (first != FirstDraw || draw == Draw) ) draw = first;
 		}
 		Play( draw );
@@ -303,6 +318,8 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		_sprinting = false;
 		var canSlideFire = _sliding && (_animation is not null ? _animation.HasSlideFire : _zoom < 0.5f && _clips.Contains( SlideFire ));
 		var fireClip = canSlideFire ? SlideFire
+			: _wallRequested && (_animation is not null ? _animation.HasWallFire : _clips.Contains( WallFire ))
+				? _animation is null && _aiming && _clips.Contains( WallFireAds ) ? WallFireAds : WallFire
 			: _animation is null && _aiming && _clips.Contains( AdsFire ) ? AdsFire : Fire;
 		Play( fireClip );
 		if ( !HasEvent( fireClip, Titanfall2PilotViewData.EventKind.MuzzleFlash ) )
@@ -319,6 +336,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		var reloadTime = _owner.IsValid() ? _owner.ReloadDuration : (float?)null;
 		var elapsed = _owner.IsValid() ? _owner.ReloadElapsed : 0;
 		_reloadStance = (_crouching, _sliding);
+		_reloadWall = _wallRequested && !_sliding;
 		var role = ReloadAction( isEmpty ? EmptyReload : Reload );
 		if ( isEmpty && _owner.ReloadMilestone > 0 )
 		{
@@ -379,7 +397,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 		}
 		var seq = Renderer.Sequence;
 		seq.Name = name;
-		seq.Looping = name is Idle or AdsIdle or SlideIdle or Sprint or OneHandedIdle or Charge or TossHold;
+		seq.Looping = name is Idle or AdsIdle or SlideIdle or Sprint or OneHandedIdle or OneHandedAdsIdle or Charge or TossHold;
 		seq.PlaybackRate = seconds is > 0.05f ? seq.Duration / seconds.Value : 1f;
 		var realDuration = seq.Duration / MathF.Max( 0.01f, seq.PlaybackRate );
 		seq.TimeNormalized = elapsed > 0 && realDuration > 0 ? Math.Clamp( elapsed / realDuration, 0, 1 ) : 0;
@@ -484,6 +502,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 	}
 	protected override void OnDestroy()
 	{
+		SetTraversalPresentation( false );
 		StopStateParticles();
 		_animation?.Dispose();
 		_animation = null;

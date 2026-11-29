@@ -12,6 +12,7 @@ Builds and registers all spawnable gameplay `PrefabFile`s (`weapons`, `items`, `
 - `WeaponPrefabLoader.cs` — `Titanfall2WeaponPrefabLoader` & `Titanfall2TitanArmamentPrefabLoader`.
 - `JumpKitPrefabLoader.cs` — `Titanfall2JumpKitPrefabLoader` (`entities/items/pilot_jump_kit`, tagged `item`, `equipment`, `pilot`).
 - `PilotTacticalPrefabLoader.cs` — Four consumable tactical pickups (`entities/items/pilot_tactical_{stim,grapple,phase,pulse}`), registered when the respective retail weapon script and a visible world model exist. Empty-handed retail models are not usable pickup visuals; Stim/Grapple/Phase use a retail pack, Pulse uses the kunai.
+- `PilotMovementPrefabLoader.cs` — Separate `entities/items/pilot_hover_kit` passive pickup (does not use the tactical slot) and editable `entities/traversal/pilot_zipline`. Hover uses an available retail pack world model. Zipline is a straight-line s&box adapter with local endpoints or anchor GameObjects.
 
 ## Invariants & Pitfalls
 - **Ally / Enemy / Neutral mount layout**:

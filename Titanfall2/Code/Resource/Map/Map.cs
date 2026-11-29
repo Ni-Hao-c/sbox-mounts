@@ -298,6 +298,7 @@ partial class MapLoader(
 		var particleCount = server ? 0 : CreateParticleSystems( parsed, streamingAnchor );
 		var audioCount = server ? 0 : CreateMapAudio( parsed, streamingAnchor );
 		var dynamicPropCount = _pureWorld ? 0 : CreateDynamicProps( world, parsed );
+		if ( !_pureWorld ) CreateMapZiplines( world, parsed );
 		var worldProps = parsed.StaticProps.Where( static prop => !IsVistaModelPath( prop.ModelPath ) ).ToArray();
 		// Compile only source data into the map resource. Scene clones create their own
 		// render/physics resources during OnLoad, never while configuring the template.
