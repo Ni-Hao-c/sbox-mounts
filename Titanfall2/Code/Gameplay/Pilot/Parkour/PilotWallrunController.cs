@@ -10,6 +10,8 @@ internal sealed class Titanfall2PilotWallrunController
 	const float GapGraceSeconds = 0.035f;
 	const float MaxTrimStepOut = 10f;
 	const float ProbeRadius = 2.5f;
+	const float WallStickStandoff = 0.25f;
+	const float EntryPredictSeconds = 0.06f;
 
 	internal bool IsActive { get; private set; }
 	internal Vector3 WallNormal { get; private set; }
@@ -56,11 +58,10 @@ internal sealed class Titanfall2PilotWallrunController
 
 		var eyeForward = host.EyeForwardFlat();
 		var eyeRight = Vector3.Cross( eyeForward, Vector3.Up ).Normal;
-		var maxWallDist = host.BodyHalfWidth + settings.WallrunAllowedWallDist;
-		var traceDist = MathF.Max( 1f, maxWallDist - ProbeRadius );
-		var chest = host.WorldPosition + Vector3.Up * (host.Controller.CurrentHeight * 0.55f);
+		var wallDistLimit = settings.WallrunAllowedWallDist;
+		var hullStart = host.WorldPosition;
 
-		// Probe sides and 45-degree forward diagonals only (never grab walls behind the pilot).
+		// Probe sides and 45-degree forward diagonals with the full Pilot hull (never grab walls behind the pilot).
 		ReadOnlySpan<Vector3> probeDirs =
 		[
 			eyeRight,
@@ -74,29 +75,26 @@ internal sealed class Titanfall2PilotWallrunController
 		Titanfall2PilotWallAdhesion.Contact entryContact = default;
 		foreach ( var dir in probeDirs )
 		{
-			var hit = host.TraceWallSphere( chest, chest + dir * traceDist, ProbeRadius );
-			if ( !Titanfall2PilotWallAdhesion.TryGetContact( hit, ProbeRadius, maxWallDist, out var contact ) ) continue;
-			if ( host.IsSameWallBlocked( hit.Normal ) ) continue;
-
-			var candidateNormal = hit.Normal;
-			if ( candidateNormal.LengthSquared < 0.01f ) continue;
-			candidateNormal = candidateNormal.Normal;
-
-			// Never attach onto a wall the pilot is actively pushing away from or moving away from.
-			if ( Titanfall2PilotParkourRules.IsPushingAwayFromWall( host.WishDir, candidateNormal ) ) continue;
-			var outwardVel = Vector3.Dot( flatVel, candidateNormal );
-			var pushingIntoWall = host.WishDir.LengthSquared > 0.01f && Vector3.Dot( host.WishDir, candidateNormal ) < -0.25f;
-			if ( outwardVel > 25f && !pushingIntoWall ) continue;
-
-			var tangent = Titanfall2PilotParkourRules.WallTangent( candidateNormal, flatVel.LengthSquared > 900f ? flatVel : eyeForward );
-			var velAlong = flatVel.LengthSquared > 900f ? Vector3.Dot( flatVel.Normal, tangent ) : 0f;
-			var eyeAlong = Vector3.Dot( eyeForward, tangent );
-			if ( velAlong < 0.25f && eyeAlong < 0.35f ) continue;
-
+			var hit = host.TracePilotHull( hullStart, hullStart + dir * wallDistLimit );
+			if ( !TryAcceptEntryHit( host, hit, flatVel, eyeForward, out var contact ) ) continue;
 			if ( !found || hit.Distance < best.Distance )
 			{
 				best = hit;
 				entryContact = contact;
+				found = true;
+			}
+		}
+
+		// Retail 0x18020E7E0 airborne predictive hull sweep along upcoming ballistic arc.
+		if ( !found && flatVel.LengthSquared >= 1600f )
+		{
+			var predictedEnd = hullStart + body.Velocity * EntryPredictSeconds
+				- Vector3.Up * (0.5f * settings.Gravity * EntryPredictSeconds * EntryPredictSeconds);
+			var predictedHit = host.TracePilotHull( hullStart, predictedEnd );
+			if ( TryAcceptEntryHit( host, predictedHit, flatVel, eyeForward, out var predictedContact ) )
+			{
+				best = predictedHit;
+				entryContact = predictedContact;
 				found = true;
 			}
 		}
@@ -239,6 +237,36 @@ internal sealed class Titanfall2PilotWallrunController
 		}
 	}
 
+	/// <summary>
+	/// Retail 0x1801F3160 StayOnWall: after physics integration, sweep the Pilot hull along -WallNormal
+	/// up to StepHeight and snap flush to the wall (minus WallStickStandoff), matching StickToGround.
+	/// </summary>
+	internal void StickToWall( Titanfall2PilotMoveMode host )
+	{
+		if ( !IsActive || _pushingAway || WallNormal.LengthSquared < 0.5f ) return;
+		var body = host.Controller.Body;
+		if ( !body.IsValid() ) return;
+
+		var settings = host.Settings;
+		var normal = WallNormal.Normal;
+		if ( Vector3.Dot( body.Velocity, normal ) > 1f ) return;
+
+		var start = host.WorldPosition;
+		var stickRange = MathF.Max( settings.StepHeight, settings.WallrunAllowedWallDist );
+		var hit = host.TracePilotHull( start, start - normal * stickRange );
+		if ( !Titanfall2PilotMoveMode.IsRunnableWallHit( hit ) ) return;
+
+		var pull = Titanfall2PilotParkourRules.ComputeWallStickPullDistance(
+			hit.Distance, hit.Fraction, hit.StartedSolid, normal, hit.Normal, body.Velocity, settings, WallStickStandoff );
+		if ( pull <= 0f ) return;
+
+		var target = start - normal * pull;
+		body.WorldPosition = target;
+		host.WorldPosition = target;
+		if ( TryMakeHullContact( hit, out var contact ) )
+			_contact = contact;
+	}
+
 	internal void TryGlideObstacle( Titanfall2PilotMoveMode host )
 	{
 		if ( TravelDir.LengthSquared < 0.5f || WallNormal.LengthSquared < 0.5f ) return;
@@ -328,9 +356,52 @@ internal sealed class Titanfall2PilotWallrunController
 			found = true;
 		}
 
-		// The ordinary straight-in probe keeps its old behavior (including flat map brush seams).
+		if ( found ) return true;
+
+		// Full Pilot hull fallback along -WallNormal catches low walls, ledges, and trim seams missed by chest rays.
+		var hullHit = host.TracePilotHull( host.WorldPosition, host.WorldPosition - WallNormal * host.Settings.WallrunAllowedWallDist );
+		if ( TryMakeHullContact( hullHit, out var hullContact )
+			&& Vector3.Dot( WallNormal, hullContact.Normal ) >= minCos )
+		{
+			contact = hullContact;
+			wallDistance = host.BodyHalfWidth + hullHit.Distance;
+			return true;
+		}
+
 		// Only a verified local turn of the same support can substitute a missed probe.
-		return found || (!_pushingAway
-			&& Titanfall2PilotWallAdhesion.TryProbeAround( host, chest, _contact, WallNormal, TravelDir, maxWallDist, out contact ));
+		return !_pushingAway
+			&& Titanfall2PilotWallAdhesion.TryProbeAround( host, chest, _contact, WallNormal, TravelDir, maxWallDist, out contact );
+	}
+
+	static bool TryAcceptEntryHit( Titanfall2PilotMoveMode host, in SceneTraceResult hit, Vector3 flatVel, Vector3 eyeForward,
+		out Titanfall2PilotWallAdhesion.Contact contact )
+	{
+		contact = default;
+		if ( !TryMakeHullContact( hit, out var candidate ) ) return false;
+		if ( host.IsSameWallBlocked( candidate.Normal ) ) return false;
+
+		var candidateNormal = candidate.Normal;
+		if ( Titanfall2PilotParkourRules.IsPushingAwayFromWall( host.WishDir, candidateNormal ) ) return false;
+
+		var outwardVel = Vector3.Dot( flatVel, candidateNormal );
+		var pushingIntoWall = host.WishDir.LengthSquared > 0.01f && Vector3.Dot( host.WishDir, candidateNormal ) < -0.25f;
+		if ( outwardVel > 25f && !pushingIntoWall ) return false;
+
+		var tangent = Titanfall2PilotParkourRules.WallTangent( candidateNormal, flatVel.LengthSquared > 900f ? flatVel : eyeForward );
+		var velAlong = flatVel.LengthSquared > 900f ? Vector3.Dot( flatVel.Normal, tangent ) : 0f;
+		var eyeAlong = Vector3.Dot( eyeForward, tangent );
+		if ( velAlong < 0.1f && eyeAlong < 0.2f ) return false;
+
+		contact = candidate;
+		return true;
+	}
+
+	static bool TryMakeHullContact( in SceneTraceResult hit, out Titanfall2PilotWallAdhesion.Contact contact )
+	{
+		contact = default;
+		if ( !Titanfall2PilotMoveMode.IsRunnableWallHit( hit ) ) return false;
+		if ( hit.Normal.LengthSquared < 0.01f ) return false;
+		contact = new( hit.Collider, hit.Body, hit.HitPosition, hit.Normal.Normal );
+		return contact.HasSupport;
 	}
 }

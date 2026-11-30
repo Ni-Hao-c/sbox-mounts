@@ -28,6 +28,10 @@ internal sealed class Titanfall2WeaponPrefabLoader( string title, Titanfall2Weap
 			gun.FireSound = Host.GetGameplayFireSound( data.FireSounds );
 			gun.FireSound1P = Host.GetGameplayFireSound( data.FireSounds1P ) ?? gun.FireSound;
 			gun.AdsFov = data.AdsFov;
+			gun.AdsMoveSpeedScale = data.AdsMoveSpeedScale;
+			gun.PrimaryFireDoesNotBlockSprint = data.PrimaryFireDoesNotBlockSprint;
+			gun.CrosshairForceSprintFadeDisabled = data.CrosshairForceSprintFadeDisabled;
+			gun.SprintRaiseDelay = data.SprintRaiseDelay;
 			gun.HoldType = data.HoldType;
 			gun.PreferredSlot = data.HoldType == "grenade" ? 2 : data.HoldType == "pistol" ? 1 : 0;
 			gun.SmartLockEnabled = data.SmartAmmo.Enabled;

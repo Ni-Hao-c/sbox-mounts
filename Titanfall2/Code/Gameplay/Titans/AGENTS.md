@@ -4,7 +4,7 @@ Implements all 8 drivable Titans (Monarch, BT-7274, Legion, Ion, Tone, Scorch, N
 
 ## Subfolders & Key Files
 - `Chassis/`:
-  - `TitanSeat.cs` — Pilot-only embarkation gate (`HasPilotCombatState` requires equipped Jump Kit), cancellable boarding transition, `SitMoveMode` driving, `AlignWithPilot`, exit/ejection.
+  - `TitanSeat.cs` / `TitanSeat.Session.cs` — Pilot-only embarkation gate (`HasPilotCombatState` requires equipped Jump Kit), cancellable boarding transition, unified `Titanfall2TitanPilotSession` (`EnsureSession` / idempotent `EndSession` owning suspended inventory/viewmodel/`ThirdPerson`/AI-nav/transient input), `SitMoveMode` driving, `AlignWithPilot`, exit/ejection.
   - `TitanSeat.Locomotion.cs` / `TitanLocomotionRules.cs` — Directional walk and crouch, acceleration into forward sprint, collision hull/eye posture, low-ceiling stand clearance.
   - `TitanLifeState.cs` — Active -> Doomed -> Dead transitions and self-destruct ejection.
   - `TitanTermination.cs` — Invulnerable 3P cinematic Titan-vs-Titan executions (including Monarch Battery Thief rewards).

@@ -10,6 +10,9 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 	internal Titanfall2ReloadProfile ReloadProfile { get; init; }
 	internal float RechamberSeconds { get; init; }
 	internal float AdsMoveSpeedScale { get; init; } = 1f;
+	internal bool PrimaryFireDoesNotBlockSprint { get; init; }
+	internal bool CrosshairForceSprintFadeDisabled { get; init; }
+	internal float SprintRaiseDelay { get; init; } = 0.135f;
 
 	internal static Titanfall2WeaponData Read( string path, Func<string, string> read, bool titan = false, bool projectile = false, bool integrated = false, float fallbackSpeed = 0, Color? tint = null, bool ordnance = false, bool antiTitan = false, Titanfall2ProjectileBehavior behavior = Titanfall2ProjectileBehavior.Standard, IReadOnlyList<string> selectedMods = null, Action<string> warn = null )
 	{
@@ -198,6 +201,9 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 				UiDisplays = ReadUiDisplays( root, Get ),
 				RechamberSeconds = Math.Clamp( Number( "rechamber_time", 0f ), 0f, 10f ),
 				AdsMoveSpeedScale = Math.Clamp( Number( "ads_move_speed_scale", 1f ), 0.2f, 1f ),
+				PrimaryFireDoesNotBlockSprint = Get( "primary_fire_does_not_block_sprint" ) == "1",
+				CrosshairForceSprintFadeDisabled = Get( "crosshair_force_sprint_fade_disabled" ) == "1",
+				SprintRaiseDelay = Math.Clamp( Number( "raise_time", 0.3f ) * 0.45f, 0.08f, 0.28f ),
 				DamageProfile = ReadDamageProfile( Number, damage, Math.Clamp( Number( "damage_near_value_titanarmor", damage ), 1, 4000 ) ) };
 	}
 

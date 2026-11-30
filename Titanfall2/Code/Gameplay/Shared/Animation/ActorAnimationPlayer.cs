@@ -59,6 +59,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 	double _lastTick = double.NaN;
 	readonly Graph _graph;
 	readonly Channel _body = new( "body" ), _upper = new( "upper" ), _reload = new( "reload" ), _flinch = new( "flinch" ), _action = new( "action" ), _actionAdditive = new( "action_add" );
+	readonly Channel[] _channels;
 	bool _reloadRequested;
 	const string BodyBlendSecondsParameter = "body_blend_seconds";
 	readonly bool _compactBodySelector;
@@ -75,6 +76,8 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 		public bool Active, Loop;
 		public bool PhaseLocked;
 		public float PhaseLockRemaining;
+		public double PresentedCycle;
+		public bool EventStart;
 	}
 	internal bool OwnsRenderer => _renderer.IsValid() && _renderer.Animation.Graph == _graph;
 	public string Current => _body.Clip;
@@ -95,6 +98,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 	public Titanfall2ActorAnimationPlayer( SkinnedModelRenderer renderer, Titanfall2ActorAnimationData data, bool enableGruntDepth = true )
 	{
 		_renderer = renderer;
+		_channels = [_body, _upper, _reload, _flinch, _action, _actionAdditive];
 		var gruntDepth = enableGruntDepth && data.GruntRig && Titanfall2Options.GetBool( "SBOX_TITANFALL2_GRUNT_ANIMATION_DEPTH", true );
 		var skeleton = Skeleton.Load( data.Skeleton );
 		if ( !skeleton.IsValid() ) throw new InvalidDataException( "Actor skeleton unavailable" );
@@ -119,6 +123,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 		var builder = Graph.Builder;
 		builder.Skeleton = skeleton.Name;
 		if ( gruntDepth ) InitializeGruntDepth( data, builder );
+		InitializePresentationEvents();
 		// AG2 requires every control parameter before the first pose/graph node.
 		var choicesByChannel = new Dictionary<Channel, (string Role, int Slot)[]>();
 		var keysByChannel = new Dictionary<Channel, string[]>();
@@ -311,8 +316,8 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 	{
 		_body.Cycles[_body.Slot] = float.IsFinite( cycle ) ? Math.Max( 0, cycle ) : 0;
 		_body.PhaseLocked = false;
-		_bodyEventStart = false;
-		_presentedBodyCycle = _body.Cycles[_body.Slot];
+		_body.EventStart = false;
+		_body.PresentedCycle = _body.Cycles[_body.Slot];
 		if ( _renderer.IsValid() && _renderer.Animation.IsValid )
 			_renderer.Animation.Parameters.TrySet( $"body_cycle{_body.Slot}", NormalizedCycle( _body.Cycles[_body.Slot], _body.Loop ) );
 	}
@@ -327,7 +332,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 	public void Reload( bool active, float seconds )
 	{
 		if ( active && !_reloadRequested && HasUpperMask ) Select( _reload, ModelLoader.ReloadRole, Duration( ModelLoader.ReloadRole ) / MathF.Max( 0.1f, seconds ), false, true );
-		if ( !active ) _reload.Active = false;
+		if ( !active ) { _reload.Active = false; RestoreReloadClip(); }
 		_reloadRequested = active;
 		if ( active ) _upper.Active = false;
 	}
@@ -343,7 +348,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 		return true;
 	}
 	public void ClearActionOverlay() { _action.Active = false; _actionAdditive.Active = false; }
-	public void ClearOverlays() { _upper.Active = false; _reload.Active = false; _flinch.Active = false; _action.Active = false; _actionAdditive.Active = false; _reloadRequested = false; }
+	public void ClearOverlays() { _upper.Active = false; _reload.Active = false; _flinch.Active = false; _action.Active = false; _actionAdditive.Active = false; _reloadRequested = false; RestoreReloadClip(); }
 
 	internal void ResetAfterNativeBody()
 	{
@@ -360,7 +365,8 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 				&& ModelLoader.IsLocomotionRole( channel.Clip )
 				&& ModelLoader.IsLocomotionRole( role );
 			var phase = preservePhase ? Titanfall2ActorPhaseRules.NormalizePhase( channel.Cycles[channel.Slot] ) : 0;
-			if ( channel == _body ) { _bodyEventStart = !preservePhase; _presentedBodyCycle = phase; }
+			channel.EventStart = !preservePhase;
+			channel.PresentedCycle = phase;
 			var oldFadeOut = channel.Clip is not null ? _metadata.GetValueOrDefault( channel.Clip )?.Sequence?.FadeOut ?? 0.12f : 0.12f;
 			var newFadeIn = _metadata.GetValueOrDefault( role )?.Sequence?.FadeIn ?? 0.12f;
 			if ( channel == _body ) _bodyBlendSeconds = Titanfall2ActorPhaseRules.ComputeTransitionDuration( newFadeIn, oldFadeOut, preservePhase, overlay: false );
@@ -388,9 +394,6 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 			parameters.TrySet( ForwardYaw, _forwardYaw );
 			parameters.TrySet( BackwardYaw, _backwardYaw );
 		}
-		var bodySample = _body.Cycles[_body.Slot];
-		var eventFrom = _bodyEventStart ? -0.000001 : _presentedBodyCycle;
-		if ( dt > 0 ) _bodyEventStart = false;
 		foreach ( var aim in _aims.Values )
 			for ( var axis = 0; axis < 2; ++axis )
 			{
@@ -400,9 +403,12 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 				var keys = aim.Sequence.Keys[axis];
 				parameters.TrySet( $"aim_{aim.Id}_{axis}", Math.Clamp( value, keys[0], keys[^1] ) );
 			}
-		foreach ( var channel in new[] { _body, _upper, _reload, _flinch, _action, _actionAdditive } )
+		foreach ( var channel in _channels )
 		{
 			var overlay = channel != _body;
+			var sample = channel.Cycles[channel.Slot];
+			var wasActive = channel.Active;
+			var eventFrom = channel.EventStart ? -0.000001 : channel.PresentedCycle;
 			var remaining = (1 - (float)channel.Cycles[channel.Slot]) * Duration( channel.Clip ) / channel.Rates[channel.Slot];
 			if ( overlay && remaining <= 0 ) channel.Active = false;
 			var metadata = _metadata.GetValueOrDefault( channel.Clip ?? "" );
@@ -432,18 +438,24 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 				if ( slot != channel.Slot && channel.PhaseLocked ) continue;
 				if ( Duration( role ) > 0 ) channel.Cycles[slot] += dt * channel.Rates[slot] / Duration( role );
 			}
+
+			if ( dt > 0 && ShouldDispatchEvents( channel ) && (wasActive || !overlay) )
+			{
+				var eventTo = !channel.Loop && channel.Cycles[channel.Slot] >= 1 ? 1.0 : sample;
+				channel.EventStart = false;
+				DispatchChannelEvents( channel, eventFrom, eventTo, npc );
+				channel.PresentedCycle = eventTo;
+			}
 		}
-		if ( dt > 0 )
-		{
-			var eventTo = !_body.Loop && _body.Cycles[_body.Slot] >= 1 ? 1.0 : bodySample;
-			DispatchPresentationEvents( eventFrom, eventTo, npc );
-			_presentedBodyCycle = eventTo;
-		}
+		if ( _reloadClipHidden && !_reload.Active && !string.Equals( _body.Clip, ModelLoader.ReloadRole, StringComparison.OrdinalIgnoreCase ) )
+			RestoreReloadClip( npc );
 		_gruntRig?.Update( _renderer, npc, _body.Clip, ReloadWeight, dt );
 	}
+	bool ShouldDispatchEvents( Channel channel ) => channel == _body || channel == _reload || channel == _action || channel == _actionAdditive;
 	static float NormalizedCycle( double cycle, bool loop ) => (float)(loop ? Titanfall2ActorPhaseRules.NormalizePhase( cycle ) : Math.Clamp( cycle, 0, 1 ));
 	public void Dispose()
 	{
+		RestoreReloadClip();
 		if ( OwnsRenderer ) { _renderer.Animation.Graph = null; _renderer.UseAnimGraph = false; }
 		_graph?.Dispose();
 	}

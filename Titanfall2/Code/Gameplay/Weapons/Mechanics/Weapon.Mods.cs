@@ -1,4 +1,4 @@
-public enum Titanfall2WeaponModSlot { Optic, Magazine, Reload, Ads }
+public enum Titanfall2WeaponModSlot { Optic, Magazine, Reload, Ads, RunAndGun }
 
 /// <summary>A retail mod resolved during mount indexing; only its own slot's fields are applied.</summary>
 public record struct Titanfall2WeaponModOption
@@ -11,6 +11,8 @@ public record struct Titanfall2WeaponModOption
 	public float ZoomIn { get; set; }
 	public float ZoomOut { get; set; }
 	public float AdsFov { get; set; }
+	public bool PrimaryFireDoesNotBlockSprint { get; set; }
+	public bool CrosshairForceSprintFadeDisabled { get; set; }
 	public Titanfall2WeaponPresentation Presentation { get; set; }
 	public Titanfall2ViewMotionProfile ViewMotion { get; set; }
 	public Titanfall2WeaponUiDisplay[] UiDisplays { get; set; }
@@ -24,12 +26,15 @@ internal sealed partial record Titanfall2WeaponData
 	{
 		Id = id,
 		Title = id switch { "extended_ammo" => "Extended Mag", "pas_fast_reload" => "Speedloader", "pas_fast_ads" => "Gun Ready",
-			"hcog" => "HCOG", "redline_sight" => "AOG", "holosight" => "Holo", "iron_sights" => "Iron Sights", _ => id },
+			"pas_run_and_gun" => "Gunrunner", "hcog" => "HCOG", "redline_sight" => "AOG", "holosight" => "Holo", "iron_sights" => "Iron Sights", _ => id },
 		Slot = id switch { "extended_ammo" => Titanfall2WeaponModSlot.Magazine, "pas_fast_reload" => Titanfall2WeaponModSlot.Reload,
-			"pas_fast_ads" => Titanfall2WeaponModSlot.Ads, _ => Titanfall2WeaponModSlot.Optic },
+			"pas_fast_ads" => Titanfall2WeaponModSlot.Ads, "pas_run_and_gun" => Titanfall2WeaponModSlot.RunAndGun, _ => Titanfall2WeaponModSlot.Optic },
 		Magazine = variant.Magazine, Reload = variant.ReloadProfile,
 		ZoomIn = variant.SpreadProfile.ZoomIn, ZoomOut = variant.SpreadProfile.ZoomOut,
-		AdsFov = variant.AdsFov, Presentation = variant.Presentation, UiDisplays = variant.UiDisplays,
+		AdsFov = variant.AdsFov,
+		PrimaryFireDoesNotBlockSprint = variant.PrimaryFireDoesNotBlockSprint,
+		CrosshairForceSprintFadeDisabled = variant.CrosshairForceSprintFadeDisabled,
+		Presentation = variant.Presentation, UiDisplays = variant.UiDisplays,
 		ViewMotion = variant.ViewMotion
 	};
 }
@@ -93,6 +98,10 @@ public sealed partial class Titanfall2Weapon
 					break;
 				case Titanfall2WeaponModSlot.Ads:
 					SpreadProfile = SpreadProfile with { ZoomIn = option.ZoomIn, ZoomOut = option.ZoomOut };
+					break;
+				case Titanfall2WeaponModSlot.RunAndGun:
+					PrimaryFireDoesNotBlockSprint = option.PrimaryFireDoesNotBlockSprint;
+					CrosshairForceSprintFadeDisabled = option.CrosshairForceSprintFadeDisabled;
 					break;
 				case Titanfall2WeaponModSlot.Optic:
 					Presentation = option.Presentation;

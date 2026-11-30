@@ -60,7 +60,7 @@ public sealed partial class Titanfall2Weapon
 	public override void DrawCrosshair( Painter painter, Vector2 center )
 	{
 		CrosshairArmOpacity = CrosshairAdsDotOpacity = 0;
-		if ( !HasLocalFirstPersonHud || IsSprinting || IsReloading || ScopeOpacity > 0 ) return;
+		if ( !HasLocalFirstPersonHud || (IsSprinting && !CrosshairForceSprintFadeDisabled) || IsReloading || ScopeOpacity > 0 ) return;
 
 		var opacity = Math.Clamp( 1 - _adsBlend / 0.8f, 0, 1 );
 		var dotOpacity = Math.Clamp( (_adsBlend - 0.15f) / 0.65f, 0, 1 );

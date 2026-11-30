@@ -16,24 +16,11 @@ internal static class Titanfall2GruntPresentationRules
 		: delta >= 135 ? ModelLoader.GruntTurnBackLeft : delta <= -135 ? ModelLoader.GruntTurnBackRight
 		: delta > 0 ? ModelLoader.GruntTurnLeft : ModelLoader.GruntTurnRight;
 
-	internal static bool IsFootContact( string name ) => name is "AE_FOOTSTEP_L" or "AE_FOOTSTEP_R" or "AE_GROUND_CONTACT_L" or "AE_GROUND_CONTACT_R";
+	internal static bool IsFootContact( string name ) => Titanfall2ActorEventRules.IsFootContact( name );
 
 	internal static void VisitEvents( Titanfall2Mdl53Reader.EventInfo[] events, double from, double to, bool loop,
-		Action<Titanfall2Mdl53Reader.EventInfo> visit )
-	{
-		if ( !double.IsFinite( from ) || !double.IsFinite( to ) || to <= from ) return;
-		if ( !loop ) to = Math.Min( to, 1 );
-		// Only inspect the latest cycle interval after a gap; never replay minutes of audio.
-		from = Math.Max( from, to - 1 );
-		var endLoop = loop ? Math.Floor( to ) : 0;
-		var startLoop = loop ? Math.Max( 0, Math.Floor( from ) ) : 0;
-		for ( var pass = 0; pass < 2 && startLoop + pass <= endLoop; ++pass )
-			foreach ( var evt in events )
-			{
-				var occurrence = startLoop + pass + evt.Cycle;
-				if ( evt.Cycle is >= 0 and <= 1 && occurrence > from && occurrence <= to ) visit( evt );
-			}
-	}
+		Action<Titanfall2Mdl53Reader.EventInfo> visit ) =>
+		Titanfall2ActorEventRules.VisitEvents( events, from, to, loop, visit );
 }
 
 internal sealed partial class Titanfall2ActorAnimationPlayer
@@ -41,16 +28,13 @@ internal sealed partial class Titanfall2ActorAnimationPlayer
 	const string ForwardYaw = "pete_move_yaw", BackwardYaw = "pete_move_yaw_backward";
 	readonly record struct MovementSamples( Titanfall2ActorAnimationData.MovementGrid Data, Clip[] Cells );
 	readonly Dictionary<string, MovementSamples> _movement = new( StringComparer.Ordinal );
-	readonly Dictionary<string, Titanfall2Mdl53Reader.EventInfo[]> _presentationEvents = new( StringComparer.Ordinal );
 	GraphBuilder.Node _forwardYawNode, _backwardYawNode;
 	Titanfall2GruntRig _gruntRig;
-	bool _movingBackward, _bodyEventStart;
+	bool _movingBackward;
 	float _forwardYaw, _backwardYaw;
-	double _presentedBodyCycle;
 	internal bool HasMovementGrid => _movement.Count == 4;
 	internal float GruntGripWeight => _gruntRig?.GripWeight ?? 0;
 	internal int GruntGroundContacts => _gruntRig?.GroundContacts ?? 0;
-	internal event Action<Titanfall2Mdl53Reader.EventInfo> PresentationEvent;
 
 	void InitializeGruntDepth( Titanfall2ActorAnimationData data, GraphBuilder builder )
 	{
@@ -110,15 +94,5 @@ internal sealed partial class Titanfall2ActorAnimationPlayer
 			: (running ? ModelLoader.RunForwardRole : ModelLoader.WalkForwardRole);
 		speed = _movement[role].Data.Speed;
 		return true;
-	}
-
-	void DispatchPresentationEvents( double from, double to, Titanfall2Npc npc )
-	{
-		if ( _body.Clip is null || !_presentationEvents.TryGetValue( _body.Clip, out var events ) || (npc is null && PresentationEvent is null) ) return;
-		Titanfall2GruntPresentationRules.VisitEvents( events, from, to, _body.Loop, evt =>
-		{
-			PresentationEvent?.Invoke( evt );
-			if ( npc is not null ) Titanfall2GruntRig.PlayContact( npc, _renderer, evt );
-		} );
 	}
 }
