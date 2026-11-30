@@ -85,6 +85,25 @@ internal static class Titanfall2HostDamage
 		finally { _current = previous; }
 	}
 
+	/// <summary>Applies retail 1.5x weakpoint/headshot scaling when the trace hits a head or crit hitbox.</summary>
+	internal static float ResolveCritMultiplier( in SceneTraceResult hit, float critScale )
+	{
+		if ( !float.IsFinite( critScale ) || critScale <= 1f || !hit.Hit ) return 1f;
+		if ( hit.Hitbox is { } hitbox )
+		{
+			if ( hitbox.Tags.Has( "head" ) || hitbox.Tags.Has( "crit" ) || hitbox.Tags.Has( "weakpoint" ) )
+				return critScale;
+			var boneName = hitbox.Bone?.Name;
+			if ( !string.IsNullOrEmpty( boneName )
+				&& (boneName.Contains( "head", StringComparison.OrdinalIgnoreCase )
+					|| boneName.Contains( "cockpit", StringComparison.OrdinalIgnoreCase )
+					|| boneName.Contains( "hatch", StringComparison.OrdinalIgnoreCase )
+					|| boneName.Contains( "crit", StringComparison.OrdinalIgnoreCase )) )
+				return critScale;
+		}
+		return 1f;
+	}
+
 	internal static SceneTraceResult ShootBullet( SceneTraceResult hit, float damage, float force,
 		GameObject attacker, GameObject weapon, TagSet tags )
 	{

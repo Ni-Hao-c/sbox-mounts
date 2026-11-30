@@ -122,7 +122,7 @@ static class Titanfall2RetailWeaponEffects
 	}
 
 	internal static bool Spawn( GameObject anchor, string mountIdent, string effectName, bool firstPerson,
-		float lifetime = 2, Vector3? end = null )
+		float lifetime = 2, Vector3? end = null, Transform? startOverride = null )
 	{
 		if ( Application.IsDedicatedServer || Application.IsHeadless || !anchor.IsValid() || string.IsNullOrEmpty( effectName )
 			|| Sandbox.Mounting.Directory.Get( mountIdent ?? "titanfall2" ) is not Titanfall2Mount mount ) return false;
@@ -130,10 +130,12 @@ static class Titanfall2RetailWeaponEffects
 		if ( !mount.TryPrepareWeaponParticle( effectName, out var definition ) ) return false;
 		var go = new GameObject( anchor.Scene, false, effectName );
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		var startPosition = startOverride?.Position ?? anchor.WorldPosition;
+		var startRotation = startOverride?.Rotation ?? anchor.WorldRotation;
 		if ( !end.HasValue ) { go.Parent = anchor; go.LocalTransform = global::Transform.Zero; }
-		else { go.WorldPosition = anchor.WorldPosition; go.WorldRotation = anchor.WorldRotation; }
+		else { go.WorldPosition = startPosition; go.WorldRotation = startRotation; }
 		var points = go.AddComponent<Titanfall2ParticleControlPoints>();
-		if ( end is { } target ) { points.SetControlPoint( 0, anchor.WorldPosition ); points.SetControlPoint( 1, target ); }
+		if ( end is { } target ) { points.SetControlPoint( 0, startPosition ); points.SetControlPoint( 1, target ); }
 		if ( !Titanfall2ParticleFactory.TryCreate( go, mount, definition, out _, out _ ) ) { go.Destroy(); return false; }
 		foreach ( var renderer in go.GetComponentsInChildren<ParticleSpriteRenderer>( true ) )
 		{

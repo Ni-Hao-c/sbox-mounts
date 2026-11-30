@@ -7,6 +7,15 @@ internal static class Titanfall2TetherRules
 	internal const float Gravity = 750; // sv_gravity; projectile_gravity_scale defaults to 1.
 	internal const int MaximumDeployed = 4, MaximumAttached = 2;
 	internal static float MineLifetime( bool npcOwner, bool frontierDefense ) => npcOwner ? 10 : frontierDefense ? 10000 : 60;
+
+	/// <summary>Aligns a Z-up deployable's local +Z axis to the floor/surface normal while preserving yaw.</summary>
+	internal static Rotation AlignUpToSurface( Vector3 surfaceNormal, Rotation referenceRotation )
+	{
+		var up = surfaceNormal.IsFinite && surfaceNormal.LengthSquared > 0.001f ? surfaceNormal.Normal : Vector3.Up;
+		var yawDegrees = referenceRotation.Yaw();
+		var yaw = float.IsFinite( yawDegrees ) ? Rotation.FromYaw( yawDegrees ) : Rotation.Identity;
+		return Rotation.FromToRotation( Vector3.Up, up ) * yaw;
+	}
 	internal static bool InTriggerRange( Vector3 anchor, Vector3 feet, float eyeHeight, bool piloted )
 	{
 		if ( piloted && anchor.z > feet.z ) feet.z = MathF.Min( feet.z + eyeHeight, anchor.z );

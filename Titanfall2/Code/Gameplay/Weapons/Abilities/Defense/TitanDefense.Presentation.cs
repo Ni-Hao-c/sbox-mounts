@@ -145,6 +145,8 @@ public sealed partial class Titanfall2TitanKit
 		var hideWorldParticle = local && Actor.Seat?.CockpitView is { IsShowingFirstPersonDefense: true };
 		foreach ( var renderer in _defensePresentationRoot.GetComponentsInChildren<ParticleSpriteRenderer>( true ) )
 			renderer.RenderOptions.Game = !hideWorldParticle;
+		foreach ( var renderer in _defensePresentationRoot.GetComponentsInChildren<ParticleModelRenderer>( true ) )
+			renderer.RenderOptions.Game = !hideWorldParticle;
 		foreach ( var renderer in _defensePresentationRoot.GetComponentsInChildren<Titanfall2ParticleRefractionRenderer>( true ) )
 			renderer.RenderOptions.Game = !hideWorldParticle;
 		foreach ( var renderer in _defensePresentationRoot.GetComponentsInChildren<Titanfall2ParticleRopeRenderer>( true ) )

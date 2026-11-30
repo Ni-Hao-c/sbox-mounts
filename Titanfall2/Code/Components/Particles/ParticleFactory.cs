@@ -96,13 +96,44 @@ static class Titanfall2ParticleFactory
 		definition.Shape is Titanfall2ParticleShape.Sphere or Titanfall2ParticleShape.Ring
 		&& (definition.PositionMinimum != Vector3.Zero || definition.PositionMaximum != Vector3.Zero);
 
+	internal static bool HasModelOrientationOffset( Titanfall2ParticleDefinition definition ) =>
+		(definition.Renderer & Titanfall2ParticleRenderer.Model) != 0
+		&& ((definition.OrientModelZToNormal && definition.NormalAlignToControlPoint)
+			|| MathF.Abs( definition.ModelPitchDegrees ) > 0.001f
+			|| MathF.Abs( definition.ModelYawDegrees ) > 0.001f
+			|| MathF.Abs( definition.ModelRollDegrees ) > 0.001f);
+
+	/// <summary>
+	/// Reconstructs retail C_OP_RenderModels static local orientation: when orient_model_z_to_normal
+	/// is paired with Normal Align to CP (normal = CP +X), map model +Z onto +X via +90 deg pitch,
+	/// then apply authored Model-space pitch/yaw/roll offsets.
+	/// </summary>
+	internal static Rotation ResolveModelParticleRotation(
+		bool orientModelZToNormal,
+		bool normalAlignToControlPoint,
+		float modelPitchDegrees,
+		float modelYawDegrees,
+		float modelRollDegrees )
+	{
+		var rotation = orientModelZToNormal && normalAlignToControlPoint
+			? Rotation.FromPitch( 90f )
+			: Rotation.Identity;
+		if ( MathF.Abs( modelPitchDegrees ) > 0.001f
+			|| MathF.Abs( modelYawDegrees ) > 0.001f
+			|| MathF.Abs( modelRollDegrees ) > 0.001f )
+		{
+			rotation *= new Angles( modelPitchDegrees, modelYawDegrees, modelRollDegrees ).ToRotation();
+		}
+		return rotation;
+	}
+
 	internal static Titanfall2ParticleGeometry ConfigureSimulation( GameObject gameObject, Titanfall2ParticleDefinition definition,
 		Titanfall2ParticleControlPoints controlPoints, float startDelay = 0f )
 	{
 		var effect = gameObject.AddComponent<ParticleEffect>();
 		ConfigureEffect( effect, definition, controlPoints );
 		Titanfall2ParticleGeometry geometry = null;
-		if ( definition.OrientationType == 2 || definition.Path.HasValue || definition.MoveBetweenPoints.HasValue || definition.Visibility.HasValue || definition.EndCapLifetime || definition.DistanceRemaps.Count > 0
+		if ( definition.OrientationType == 2 || HasModelOrientationOffset( definition ) || definition.Path.HasValue || definition.MoveBetweenPoints.HasValue || definition.Visibility.HasValue || definition.EndCapLifetime || definition.DistanceRemaps.Count > 0
 			|| definition.ColorRemaps.Count > 0 || definition.ScalarRemaps.Count > 0 || definition.RandomFadeIn.HasValue || definition.RandomFadeOut.HasValue || definition.PositionWarpMinimum != Vector3.One
 			|| definition.PositionWarpMaximum != Vector3.One || (definition.Renderer & Titanfall2ParticleRenderer.Trail) != 0
 			|| definition.Oscillations.Count > 0 || HasShapePositionOffset( definition ) || definition.LocalVelocity || definition.LockControlPoint >= 0
@@ -188,9 +219,9 @@ static class Titanfall2ParticleFactory
 				? CreateYawFlip()
 				: Range( definition.YawMinimum, definition.YawMaximum );
 		}
-		// World-Z sprites still need their source angles reset each simulation
-		// step before the geometry controller rotates the card into the XY plane.
-		if ( definition.OrientationType == 2 ) effect.ApplyRotation = true;
+		// World-Z sprites and oriented model particles still need their source angles reset
+		// each simulation step before the geometry controller applies their fixed local rotation.
+		if ( definition.OrientationType == 2 || HasModelOrientationOffset( definition ) ) effect.ApplyRotation = true;
 
 		if ( definition.Gravity.LengthSquared > float.Epsilon )
 		{

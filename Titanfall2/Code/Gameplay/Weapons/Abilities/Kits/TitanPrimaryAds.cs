@@ -57,8 +57,15 @@ internal static class Titanfall2TitanPrimaryAdsRules
 
 	internal static (float PilotBonus, float TitanBonus) NorthstarBonusDamage( int level )
 	{
-		var clamped = Math.Clamp( level, 0, NorthstarMaxChargeLevel );
+		// Retail mp_titanweapon_sniper.nut:181: bulletsToFire = 1 + weapon.GetWeaponChargeLevel() (1..6).
+		var clamped = Math.Clamp( level, 0, NorthstarMaxChargeLevel ) + 1;
 		return (clamped * NorthstarExtraPilotDamagePerLevel, clamped * NorthstarExtraTitanDamagePerLevel);
+	}
+
+	internal static string NorthstarFireSound( int level, bool firstPerson )
+	{
+		var tier = Math.Clamp( level <= 0 ? 1 : level <= 1 ? 2 : level <= 3 ? 3 : 4, 1, 4 );
+		return firstPerson ? $"Weapon_Titan_Sniper_Level_{tier}_1P" : $"Weapon_Titan_Sniper_Level_{tier}_3P";
 	}
 
 	internal static string NorthstarTrailEffect( int level ) => level switch
@@ -76,17 +83,18 @@ internal static class Titanfall2TitanPrimaryAdsRules
 	internal static bool IsLegionSpinReady( float spinFraction ) =>
 		float.IsFinite( spinFraction ) && spinFraction >= LegionSpinReadyThreshold;
 
-	internal static Vector3 LeadwallPelletDirection( Vector3 forward, int pelletIndex, float zoomFraction, float jitter = 1.45f )
+	internal static Vector3 LeadwallPelletDirection( Vector3 forward, int pelletIndex, float zoomFraction, float jitter = 1.45f, float? horizontalJitter = null )
 	{
 		var dir = forward.LengthSquared > 0.0001f ? forward.Normal : Vector3.Forward;
 		var offset = LeadwallOffsets[((pelletIndex % LeadwallOffsets.Length) + LeadwallOffsets.Length) % LeadwallOffsets.Length];
 		var clampedZoom = float.IsFinite( zoomFraction ) ? Math.Clamp( zoomFraction, 0f, 1f ) : 0f;
 		var adsMultiplier = float.Lerp( 1f, 0.5f, clampedZoom );
-		var clampedJitter = float.IsFinite( jitter ) ? Math.Clamp( jitter, 0.5f, 2.5f ) : 1.45f;
-		var scale = 0.05f * clampedJitter * adsMultiplier;
+		var vJitter = float.IsFinite( jitter ) ? Math.Clamp( jitter, 0.5f, 2.5f ) : 1.45f;
+		var hSource = horizontalJitter ?? jitter;
+		var hJitter = float.IsFinite( hSource ) ? Math.Clamp( hSource, 0.5f, 2.5f ) : 1.45f;
 
 		var basis = Rotation.LookAt( dir );
-		return (dir + basis.Up * (offset.Up * scale) + basis.Right * (offset.Right * scale)).Normal;
+		return (dir + basis.Up * (offset.Up * 0.05f * vJitter * adsMultiplier) + basis.Right * (offset.Right * 0.05f * hJitter * adsMultiplier)).Normal;
 	}
 
 	internal static bool SimulateBallisticArc(
@@ -155,7 +163,7 @@ public sealed partial class Titanfall2TitanKit
 			NorthstarChargeFraction = 0f;
 			return;
 		}
-		var charging = PrimaryAdsFraction >= 0.85f && CanPrimaryAds;
+		var charging = PrimaryAdsFraction >= 0.05f && CanPrimaryAds;
 		NorthstarChargeFraction = Titanfall2TitanPrimaryAdsRules.StepNorthstarCharge( NorthstarChargeFraction, charging, Time.Delta );
 	}
 
@@ -171,17 +179,18 @@ public sealed partial class Titanfall2TitanKit
 	internal bool TryPreparePrimaryShot( bool piloted, out Titanfall2TitanPrimaryShot shot )
 	{
 		shot = default;
-		if ( !piloted || !Ready ) return true;
+		if ( !Ready ) return true;
 
 		if ( Kit == Chassis.Legion )
-			return LegionSpinReady;
+			return !piloted || LegionSpinReady;
 
 		if ( Kit == Chassis.Northstar )
 		{
-			var level = NorthstarChargeLevel;
+			// Retail mp_titanweapon_sniper.nut:216-217: AI Northstar fires at chargeLevel = 3 (+900 Titan / +750 Pilot).
+			var level = piloted ? NorthstarChargeLevel : 2;
 			var (pilotBonus, titanBonus) = Titanfall2TitanPrimaryAdsRules.NorthstarBonusDamage( level );
 			shot = new( pilotBonus, titanBonus, Titanfall2TitanPrimaryAdsRules.NorthstarTrailEffect( level ), level );
-			NorthstarChargeFraction = 0f;
+			if ( piloted ) NorthstarChargeFraction = 0f;
 			return true;
 		}
 

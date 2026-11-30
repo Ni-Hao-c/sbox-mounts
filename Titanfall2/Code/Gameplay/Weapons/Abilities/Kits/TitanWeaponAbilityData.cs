@@ -56,6 +56,7 @@ internal sealed partial record Titanfall2WeaponData
 		var heavy = Number( "damage_near_value_titanarmor", damage );
 		var speed = Number( "projectile_launch_speed", scriptSpeed );
 		if ( damage is <= 0 or > 10000 || heavy is <= 0 or > 10000 || speed is < 0 or > 20000 ) return null;
+		var splashRadius = Math.Clamp( Number( "explosionradius" ), 0, 1024 );
 		var settings = new Titanfall2ProjectileSettings
 		{
 			Speed = speed,
@@ -63,13 +64,18 @@ internal sealed partial record Titanfall2WeaponData
 			TrailEffect = Get( "projectile_trail_effect_0" ),
 			TrailAttachment = Get( "projectile_trail_attachment" ),
 			ImpactTable = Get( "impact_effect_table" ),
+			FlightSound = Get( "projectile_flight_sound" ) is { Length: > 0 } flightSound ? flightSound : null,
 			VortexAbsorbOnly = Get( "vortex_refire_behavior" ).Equals( "absorb", StringComparison.OrdinalIgnoreCase ),
+			VortexDrain = Math.Clamp( Number( "vortex_drain" ), 0, 1 ),
+			CritScale = Get( "critical_hit" ) == "1" ? Math.Clamp( Number( "critical_hit_damage_scale", 1.5f ), 1f, 4f ) : 1f,
 			Lifetime = Math.Clamp( Number( "projectile_lifetime", 8 ), 0.1f, 12 ),
 			Radius = Math.Clamp( Number( "projectile_radius", 3 ), 0.5f, 10 ),
 			GravityScale = Math.Clamp( Number( "projectile_gravity_scale" ), 0, 4 ),
-			SplashRadius = Math.Clamp( Number( "explosionradius" ), 0, 1024 ),
+			SplashRadius = splashRadius,
+			SplashInnerRadius = Math.Clamp( Number( "explosion_inner_radius" ), 0, splashRadius ),
 			SplashDamage = Math.Clamp( Number( "explosion_damage" ), 0, 10000 ),
 			SplashTitanDamage = Math.Clamp( Number( "explosion_damage_heavy_armor", Number( "explosion_damage" ) ), 0, 10000 ),
+			DamageOwner = Get( "explosion_damages_owner" ) == "1",
 			Behavior = behavior,
 			Tint = new Color( 1f, 0.45f, 0.1f )
 		};

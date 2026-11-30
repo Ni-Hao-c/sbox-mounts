@@ -1,5 +1,51 @@
 using Chassis = Titanfall2TitanKit.Chassis;
 
+/// <summary>Pure geometry rules for piloted Titan 1P muzzle resolution and eye-to-barrel cover clearance.</summary>
+internal static class Titanfall2TitanMuzzleRules
+{
+	// Retail Titan 1P POV weapons (atpov_*.mdl) are authored at full Titan scale;
+	// Predator Cannon and Plasma Railgun barrels extend ~180u forward (~275u from CAMERA_BASE in bind pose).
+	internal const float MaxFirstPersonMuzzleDistance = 320f;
+	internal static readonly Vector3 FallbackPrimaryOffset = new( 120f, -24f, -18f );
+	internal static readonly Vector3 FallbackRightPodOffset = new( 52f, -26f, 16f );
+	internal static readonly Vector3 FallbackLeftPodOffset = new( 52f, 26f, 16f );
+
+	internal static Vector3 ComputeFallbackFirstPersonMuzzle( Transform eye, Vector3 localOffset ) =>
+		eye.Position + eye.Rotation * localOffset;
+
+	internal static Vector3 ResolveClearedMuzzleOrigin(
+		Vector3 eyePosition,
+		Vector3 candidateMuzzle,
+		float maxOffsetDistance,
+		bool clearanceHit,
+		bool clearanceStartedSolid,
+		Vector3 clearanceEnd,
+		Vector3 clearanceNormal )
+	{
+		if ( !eyePosition.IsFinite ) return candidateMuzzle;
+		if ( !candidateMuzzle.IsFinite || candidateMuzzle.Distance( eyePosition ) > maxOffsetDistance )
+			return eyePosition;
+		if ( clearanceStartedSolid ) return eyePosition;
+		if ( clearanceHit )
+		{
+			var pullBack = clearanceNormal.IsFinite && clearanceNormal.LengthSquared > 0.01f
+				? clearanceNormal.Normal * 0.5f
+				: Vector3.Zero;
+			return clearanceEnd + pullBack;
+		}
+		return candidateMuzzle;
+	}
+
+	internal static Vector3 ResolveConvergedDirection( Vector3 eyeForward, Vector3 origin, Vector3 targetPoint )
+	{
+		var fallback = eyeForward.IsFinite && eyeForward.LengthSquared > 0.0001f ? eyeForward.Normal : Vector3.Forward;
+		if ( !origin.IsFinite || !targetPoint.IsFinite ) return fallback;
+		var delta = targetPoint - origin;
+		if ( delta.LengthSquared <= 1f || Vector3.Dot( delta, fallback ) <= 0f ) return fallback;
+		return delta.Normal;
+	}
+}
+
 public sealed partial class Titanfall2TitanCockpitView
 {
 	const string TitanSwordViewModel = "models/weapons/titan_sword/atpov_titan_sword.mdl";
@@ -30,8 +76,16 @@ public sealed partial class Titanfall2TitanCockpitView
 	bool _pendingFirstPersonShell;
 	bool? _pendingPowerShotMuzzle;
 	int _lastShotSerial = -1;
+	GameObject _legionGunShieldFp;
+	Titanfall2ParticleControlPoints _legionGunShieldFpPoints;
+	GameObject _legionPowerShotGlowFp;
+
+	internal bool IsShowingFirstPersonGunShield =>
+		_legionGunShieldFp.IsValid() && _weaponRenderer.IsValid() && _weaponRenderer.RenderOptions.Overlay;
 
 	readonly Titanfall2PilotCameraAnchor _weaponCameraAnchor = new( "CAMERA_BASE" );
+	Titanfall2PilotCameraAnchor _weaponMuzzleAnchor;
+	string _weaponMuzzleAnchorName;
 
 	internal static string SourceArmsModel( Chassis chassis ) => Titanfall2TitanChassisCatalog.Get( chassis ).ArmsModel;
 
@@ -65,6 +119,55 @@ public sealed partial class Titanfall2TitanCockpitView
 			return explicitMuzzle;
 		return _weaponRenderer.GetAttachmentObject( "muzzle_flash" )
 			?? _weaponRenderer.GetAttachmentObject( "muzzle" );
+	}
+
+	internal bool TryGetFirstPersonPrimaryMuzzle( Titanfall2Npc actor, Transform eyePose, out Vector3 position, out Rotation rotation )
+	{
+		position = default;
+		rotation = Rotation.Identity;
+		if ( !_weaponRenderer.IsValid() || !eyePose.Position.IsFinite ) return false;
+
+		if ( _weaponCameraAnchor.TryRead( _weaponRenderer, out var localCamera ) && localCamera.Position.IsFinite
+			&& TryReadPrimaryMuzzleAnchor( actor, out var localMuzzle ) && localMuzzle.Position.IsFinite )
+		{
+			var rel = localCamera.ToLocal( localMuzzle );
+			var world = eyePose.ToWorld( rel );
+			if ( world.Position.IsFinite )
+			{
+				position = world.Position;
+				rotation = world.Rotation;
+				return true;
+			}
+		}
+
+		if ( FirstPersonMuzzleObject( actor ) is { IsValid: true } muzzle && muzzle.WorldPosition.IsFinite )
+		{
+			position = muzzle.WorldPosition;
+			rotation = muzzle.WorldRotation;
+			return true;
+		}
+		return false;
+	}
+
+	bool TryReadPrimaryMuzzleAnchor( Titanfall2Npc actor, out Transform localMuzzle )
+	{
+		localMuzzle = default;
+		if ( !_weaponRenderer.IsValid() || _weaponRenderer.Model is not { } model ) return false;
+		var presentation = actor?.WeaponPresentation ?? default;
+		string[] candidates = [presentation.MuzzleAttachment, "muzzle_flash", "muzzle"];
+		string resolved = null;
+		foreach ( var name in candidates )
+		{
+			if ( string.IsNullOrEmpty( name ) ) continue;
+			if ( model.Attachments.Get( name ) is not null ) { resolved = name; break; }
+		}
+		if ( resolved is null ) return false;
+		if ( _weaponMuzzleAnchor is null || !string.Equals( _weaponMuzzleAnchorName, resolved, StringComparison.OrdinalIgnoreCase ) )
+		{
+			_weaponMuzzleAnchor = new Titanfall2PilotCameraAnchor( resolved, fallbackToCameraBase: false );
+			_weaponMuzzleAnchorName = resolved;
+		}
+		return _weaponMuzzleAnchor.TryRead( _weaponRenderer, out localMuzzle );
 	}
 
 	internal bool QueueFirstPersonTracer( Vector3 target )
@@ -357,7 +460,7 @@ public sealed partial class Titanfall2TitanCockpitView
 	/// Spawns queued 1P muzzle flashes, shells, Power Shot flashes, state particles, and tracers
 	/// strictly after PostCameraSetup has positioned the viewmodel for the current frame.
 	/// </summary>
-	void FlushPendingWeaponEffects( Titanfall2Npc actor )
+	void FlushPendingWeaponEffects( Titanfall2Npc actor, Transform viewModelCamera )
 	{
 		if ( !_weaponRenderer.IsValid() || !actor.IsValid() ) return;
 		var presentation = actor.WeaponPresentation;
@@ -431,16 +534,119 @@ public sealed partial class Titanfall2TitanCockpitView
 				: presentation.TracerWorld;
 			if ( muzzle.IsValid() && !string.IsNullOrEmpty( tracerEffect ) )
 			{
+				Transform? startOverride = TryGetFirstPersonPrimaryMuzzle( actor, viewModelCamera, out var tracerPos, out var tracerRot )
+					? new Transform( tracerPos, tracerRot )
+					: null;
 				foreach ( var target in _pendingFirstPersonTracers )
-					Titanfall2RetailWeaponEffects.Spawn( muzzle, actor.MountIdent, tracerEffect, firstPerson: false, lifetime: 0.5f, end: target );
+					Titanfall2RetailWeaponEffects.Spawn( muzzle, actor.MountIdent, tracerEffect, firstPerson: false, lifetime: 0.5f, end: target, startOverride: startOverride );
 			}
 			_pendingFirstPersonTracers.Clear();
 		}
+
+		UpdateLegionFirstPersonEffects( actor, muzzle );
+	}
+
+	void UpdateLegionFirstPersonEffects( Titanfall2Npc actor, GameObject fallbackMuzzle )
+	{
+		var kit = actor.GetComponent<Titanfall2TitanKit>();
+		var gunShieldActive = kit is { Kit: Chassis.Legion, GuardRemaining: > 0f, GunShieldHealth: > 0f };
+		if ( gunShieldActive )
+		{
+			if ( !_legionGunShieldFp.IsValid() )
+			{
+				var anchor = _weaponRenderer.GetAttachmentObject( "gun_shield_fp" )
+					?? _weaponRenderer.GetAttachmentObject( "gun_shield" )
+					?? fallbackMuzzle;
+				if ( anchor.IsValid() )
+				{
+					var fraction = kit.GunShieldHealth / Titanfall2TitanDefense.GunShieldHealth;
+					_legionGunShieldFp = SpawnFirstPersonOverlayParticle( anchor, actor.MountIdent, "P_titan_gun_shield_FP",
+						Titanfall2DefensePresentation.ChargeColor( fraction ), out _legionGunShieldFpPoints );
+				}
+			}
+			if ( _legionGunShieldFpPoints.IsValid() )
+			{
+				var fraction = kit.GunShieldHealth / Titanfall2TitanDefense.GunShieldHealth;
+				_legionGunShieldFpPoints.SetControlPoint( 1, Titanfall2DefensePresentation.ChargeColor( fraction ) );
+			}
+		}
+		else if ( _legionGunShieldFp.IsValid() )
+		{
+			_legionGunShieldFp.Destroy();
+			_legionGunShieldFp = null;
+			_legionGunShieldFpPoints = null;
+		}
+
+		var powerShotGlowing = kit is { IsLegionPowerShotCharging: true, LegionSpinReady: true };
+		if ( powerShotGlowing )
+		{
+			if ( !_legionPowerShotGlowFp.IsValid() )
+			{
+				var anchor = _weaponRenderer.GetAttachmentObject( "fx_barrel" ) ?? fallbackMuzzle;
+				if ( anchor.IsValid() )
+					_legionPowerShotGlowFp = SpawnFirstPersonOverlayParticle( anchor, actor.MountIdent, "P_predator_barrel_blur_glow_FP", null, out _ );
+			}
+		}
+		else if ( _legionPowerShotGlowFp.IsValid() )
+		{
+			_legionPowerShotGlowFp.Destroy();
+			_legionPowerShotGlowFp = null;
+		}
+	}
+
+	static GameObject SpawnFirstPersonOverlayParticle( GameObject anchor, string mountIdent, string effectName, Vector3? controlPoint1, out Titanfall2ParticleControlPoints points )
+	{
+		points = null;
+		if ( !anchor.IsValid() || string.IsNullOrEmpty( effectName ) ) return null;
+		if ( Sandbox.Mounting.Directory.Get( mountIdent ?? "titanfall2" ) is not Titanfall2Mount mount ) return null;
+		if ( !mount.TryPrepareWeaponParticle( effectName, out var definition ) ) return null;
+
+		var go = new GameObject( anchor, false, effectName );
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.LocalTransform = global::Transform.Zero;
+		points = go.AddComponent<Titanfall2ParticleControlPoints>();
+		if ( controlPoint1 is { } cp1 ) points.SetControlPoint( 1, cp1 );
+		if ( !Titanfall2ParticleFactory.TryCreate( go, mount, definition, out _, out _ ) )
+		{
+			go.Destroy();
+			points = null;
+			return null;
+		}
+		foreach ( var renderer in go.GetComponentsInChildren<ParticleSpriteRenderer>( true ) )
+		{
+			renderer.RenderOptions.Game = false;
+			renderer.RenderOptions.Overlay = true;
+			renderer.CameraFadeNear = 0f;
+			renderer.CameraFadeFar = 0f;
+			renderer.DepthFeather = 0f;
+		}
+		foreach ( var renderer in go.GetComponentsInChildren<ParticleModelRenderer>( true ) )
+		{
+			renderer.RenderOptions.Game = false;
+			renderer.RenderOptions.Overlay = true;
+		}
+		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRefractionRenderer>( true ) )
+		{
+			renderer.RenderOptions.Game = false;
+			renderer.RenderOptions.Overlay = true;
+		}
+		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRopeRenderer>( true ) )
+		{
+			renderer.RenderGame = false;
+			renderer.RenderOverlay = true;
+		}
+		go.Enabled = true;
+		return go;
 	}
 
 	void ClearWeaponVisual()
 	{
 		ClearWeaponReloadPresentation();
+		if ( _legionGunShieldFp.IsValid() ) _legionGunShieldFp.Destroy();
+		_legionGunShieldFp = null;
+		_legionGunShieldFpPoints = null;
+		if ( _legionPowerShotGlowFp.IsValid() ) _legionPowerShotGlowFp.Destroy();
+		_legionPowerShotGlowFp = null;
 		_weaponAnimation?.Dispose();
 		_weaponAnimation = null;
 		foreach ( var particle in _weaponStateParticles ) if ( particle.IsValid() ) particle.Destroy();
@@ -456,6 +662,8 @@ public sealed partial class Titanfall2TitanCockpitView
 		_armsRenderer = null;
 		_weaponVisual = null;
 		_weaponRenderer = null;
+		_weaponMuzzleAnchor = null;
+		_weaponMuzzleAnchorName = null;
 		_requestedWeaponPath = null;
 		_requestedArmsPath = null;
 		_weaponClips.Clear();

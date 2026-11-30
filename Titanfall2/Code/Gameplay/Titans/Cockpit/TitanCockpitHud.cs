@@ -270,31 +270,37 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		{
 			if ( kit.Kit == Titanfall2TitanKit.Chassis.Ion )
 			{
+				var ionOffenseExtra = kit.ActiveCharge == Titanfall2TitanChargeKind.IonLaserShot
+					? $"蓄力 {kit.ChargeElapsed:0.0}s · 松手发射"
+					: $"能量 {kit.SharedEnergy}/{kit.SharedEnergyMaximum}";
 				SetAbility( OffenseSlot, Seat.OffenseAction, AbilityName( kit.OffenseName ), kit.OffenseRemaining, 1,
-					$"能量 {kit.SharedEnergy}/{kit.SharedEnergyMaximum}", kit.CanIonLaser );
+					ionOffenseExtra, kit.CanIonLaser || kit.ActiveCharge == Titanfall2TitanChargeKind.IonLaserShot );
 				SetAbility( DefenseSlot, Seat.EffectiveDefenseAction ?? Seat.EffectiveDefenseAltAction, AbilityName( kit.DefenseName ), 0, 1,
 					kit.IonVortexActive ? $"反射 · {kit.CapturedAmmo} 发" : "按住吸收", kit.SharedEnergy >= 100 );
 				SetAbility( UtilitySlot, Seat.UtilityAction, AbilityName( kit.UtilityName ), kit.UtilityRemaining, kit.UtilityCooldownSeconds,
 					kit.SharedEnergy < 350 ? "能量不足" : null, kit.CanUseUtility );
-				Fill( _abilities[OffenseSlot].Fill, (float)kit.SharedEnergy / kit.SharedEnergyMaximum );
+				Fill( _abilities[OffenseSlot].Fill, kit.ActiveCharge == Titanfall2TitanChargeKind.IonLaserShot
+					? kit.ChargeFraction : (float)kit.SharedEnergy / kit.SharedEnergyMaximum );
 				Fill( _abilities[DefenseSlot].Fill, (float)kit.SharedEnergy / kit.SharedEnergyMaximum );
 			}
 			else
 			{
 				var offenseExtra = kit.Kit == Titanfall2TitanKit.Chassis.Tone ? $"标记 {kit.TrackerMarks}/3"
-					: kit.Kit == Titanfall2TitanKit.Chassis.Legion ? (kit.LegionLongRangeMode ? "远距·穿甲" : "近距·霰弹")
+					: kit.Kit == Titanfall2TitanKit.Chassis.Legion ? (kit.IsLegionPowerShotCharging ? (kit.LegionSpinReady ? $"蓄力 {kit.ChargeFraction * 100f:0}%" : "枪管预热中") : (kit.LegionLongRangeMode ? "远距·穿甲" : "近距·霰弹"))
 					: kit.RoninArcWavePresenting ? (kit.AiPhase == Titanfall2TitanAiPhase.Prepare ? "抬剑" : "收招")
 					: null;
+				var profile = Titanfall2TitanChassisCatalog.Get( kit.Kit );
 				SetAbility( OffenseSlot, Seat.OffenseAction, AbilityName( kit.OffenseName ), kit.OffenseRemaining,
-					kit.OffenseCooldown, offenseExtra,
+					profile.OffenseCooldownSeconds, offenseExtra,
 					kit.Kit != Titanfall2TitanKit.Chassis.Tone || kit.HasTrackerLock );
+				if ( kit.IsLegionPowerShotCharging ) Fill( _abilities[OffenseSlot].Fill, kit.ChargeFraction );
 				if ( kit.RoninArcWavePresenting ) _abilities[OffenseSlot].Panel.SetClass( "ready", false );
 
 				if ( kit.Kit == Titanfall2TitanKit.Chassis.Scorch )
 				{
 					var pct = (int)MathF.Round( kit.ThermalShieldMeter * 100f );
 					SetAbility( DefenseSlot, Seat.EffectiveDefenseAction ?? Seat.EffectiveDefenseAltAction, AbilityName( kit.DefenseName ), 0, 1,
-						kit.GuardRemaining > 0 ? $"灼烧 · {pct}%" : $"按住 · {pct}%", kit.ThermalShieldMeter > 0.05f );
+						kit.GuardRemaining > 0 ? $"灼烧 · {pct}%" : $"按住 · {pct}%", kit.ThermalShieldMeter >= 0.20f );
 					Fill( _abilities[DefenseSlot].Fill, kit.ThermalShieldMeter );
 				}
 				else if ( kit.Kit == Titanfall2TitanKit.Chassis.Ronin )
@@ -305,22 +311,29 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 				}
 				else
 				{
+					var defenseExtra = kit.ActiveCharge == Titanfall2TitanChargeKind.MonarchEnergySiphon
+						? $"蓄力 {kit.ChargeElapsed:0.0}s · 松手发射"
+						: kit.GuardRemaining > 0 ? $"生效 {kit.GuardRemaining:0.0}s" : null;
 					SetAbility( DefenseSlot, Seat.EffectiveDefenseAction ?? Seat.EffectiveDefenseAltAction, AbilityName( kit.DefenseName ), kit.DefenseRemaining,
-						kit.Kit == Titanfall2TitanKit.Chassis.Northstar ? Titanfall2TetherRules.RecoverySeconds
-							: kit.Kit == Titanfall2TitanKit.Chassis.Tone ? 14f : kit.DefenseCooldown,
-						kit.GuardRemaining > 0 ? $"生效 {kit.GuardRemaining:0.0}s" : null );
+						profile.DefenseCooldownSeconds, defenseExtra );
+					if ( kit.ActiveCharge == Titanfall2TitanChargeKind.MonarchEnergySiphon )
+						Fill( _abilities[DefenseSlot].Fill, kit.ChargeFraction );
 				}
 
 				var utilityExtra = kit.RearmCharging ? "重整蓄力中"
 					: kit.IsHovering ? $"悬停 {kit.HoverRemaining:0.0}s"
 					: kit.IsPhasing ? $"相位 {kit.PhaseRemaining:0.0}s"
+					: kit.Kit == Titanfall2TitanKit.Chassis.Scorch ? $"充能 {kit.CanisterCharges}/{Titanfall2TitanKit.MaxScorchCanisterCharges}"
 					: kit.Kit == Titanfall2TitanKit.Chassis.Legion ? (kit.LegionLongRangeMode ? "远距" : "近距")
 					: null;
 				SetAbility( UtilitySlot, Seat.UtilityAction, AbilityName( kit.UtilityName ), kit.UtilityRemaining,
 					kit.UtilityCooldownSeconds, utilityExtra, kit.CanUseUtility );
 			}
 
-			SetAbility( SmokeSlot, Seat.SmokeAction, AbilityName( kit.SmokeName ), kit.SmokeRemaining, kit.SmokeCooldown );
+			var smokeReady = kit.SmokeCharges > 0 && kit.SmokeRemaining <= 0f;
+			var smokeExtra = kit.SmokeCharges > 0 ? $"库存 {kit.SmokeCharges}/{Titanfall2TitanKit.MaxSmokeCharges}" : "核心 20% 充能";
+			SetAbility( SmokeSlot, Seat.SmokeAction, AbilityName( kit.SmokeName ), kit.SmokeRemaining, 1.5f, smokeExtra, smokeReady );
+			Fill( _abilities[SmokeSlot].Fill, (float)kit.SmokeCharges / Titanfall2TitanKit.MaxSmokeCharges );
 
 			var maxDashes = Math.Max( 1, kit.MaxDashCharges );
 			var dashReady = kit.DashCharges > 0;

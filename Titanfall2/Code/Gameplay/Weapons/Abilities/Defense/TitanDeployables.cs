@@ -6,8 +6,8 @@
 [Hide]
 public sealed class Titanfall2ParticleWall : Component
 {
-	public const float DefaultHealth = 3000f;
-	public const float DefaultDuration = 8.0f;
+	public const float DefaultHealth = 2000f;
+	public const float DefaultDuration = 6.0f;
 	public const float HalfWidth = 128f;
 	public const float Height = 210f;
 
@@ -247,7 +247,7 @@ public sealed class Titanfall2ParticleWall : Component
 		}
 		Titanfall2TitanSkillEffects.At( Scene, MountIdent, "P_xo_armor_break_CP", point,
 			Rotation.LookAt( WorldRotation.Forward ), 1.2f, Titanfall2DefensePresentation.ChargeColor( 0f ) );
-		Titanfall2GameplayVisuals.PlayFireSound( Scene, MountIdent, "titan_energyshield_down", point );
+		Titanfall2GameplayVisuals.PlayFireSound( Scene, MountIdent, "ShieldWall_Destroyed", point );
 	}
 }
 
@@ -261,8 +261,9 @@ public sealed class Titanfall2GasCanister : Component
 {
 	public const float GasRadius = 240f;
 	public const float IgniteTriggerRadius = 270f;
-	public const float UnignitedLifetime = 14f;
-	public const float BurnDuration = 6.5f;
+	public const float UnignitedLifetime = 12f;
+	public const float ArmDelaySeconds = 1.0f;
+	public const float BurnDuration = 5.2f;
 
 	[Property] public Titanfall2Npc OwnerTitan { get; set; }
 	[Property] public GameObject Attacker { get; set; }
@@ -271,8 +272,10 @@ public sealed class Titanfall2GasCanister : Component
 
 	[Sync( SyncFlags.FromHost )] public bool Deployed { get; private set; }
 	[Sync( SyncFlags.FromHost )] public bool Ignited { get; private set; }
+	public bool IsArmed => Deployed && Time.NowDouble >= _armedAt;
 
 	TimeUntil _expiry;
+	double _armedAt;
 	int _bounces;
 	GameObject _gasVisual;
 	ModelRenderer _canisterRenderer;
@@ -280,8 +283,27 @@ public sealed class Titanfall2GasCanister : Component
 	internal static Titanfall2GasCanister Launch( Titanfall2Npc owner, Ray aim, GameObject attacker )
 	{
 		if ( !Networking.IsHost || owner is not { IsValid: true, Dead: false } || !owner.Scene.IsValid() ) return null;
-		var dir = (aim.Forward.Normal + Vector3.Up * 0.20f).Normal;
-		var origin = owner.WorldPosition + Vector3.Up * (owner.BodyHeight * 0.78f) + dir * 24f;
+		var dir = (aim.Forward.Normal + Vector3.Up * 0.14f).Normal;
+		Vector3 origin;
+		if ( !Application.IsHeadless && !Application.IsDedicatedServer
+			&& owner.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } pilot } )
+		{
+			var eyePose = pilot.EyeTransform;
+			var eyePos = aim.Position.IsFinite ? aim.Position : eyePose.Position;
+			var candidate = Titanfall2TitanMuzzleRules.ComputeFallbackFirstPersonMuzzle( eyePose, new Vector3( 48f, -18f, -12f ) );
+			var clearance = Titanfall2CollisionQueries.Run(
+				owner.Scene.Trace.Ray( eyePos, candidate ).Radius( 6f )
+					.IgnoreGameObjectHierarchy( owner.GameObject ).WithoutTags( "trigger", "projectile" ),
+				Titanfall2TraceMask.Grenade );
+			origin = Titanfall2TitanMuzzleRules.ResolveClearedMuzzleOrigin(
+				eyePos, candidate, Titanfall2TitanMuzzleRules.MaxFirstPersonMuzzleDistance,
+				clearance.Hit, clearance.StartedSolid, clearance.EndPosition, clearance.Normal );
+		}
+		else
+		{
+			origin = owner.WorldPosition + Vector3.Up * (owner.BodyHeight * 0.78f) + dir * 24f;
+		}
+		var ownerVelocity = owner.Seat is { IsValid: true } ? owner.Seat.DriveVelocity : Vector3.Zero;
 
 		using var scope = owner.Scene.Push();
 		var go = new GameObject( false, "TF2 Scorch Gas Canister" )
@@ -295,13 +317,13 @@ public sealed class Titanfall2GasCanister : Component
 		canister.OwnerTitan = owner;
 		canister.Attacker = attacker.IsValid() ? attacker : owner.GameObject;
 		canister.MountIdent = owner.MountIdent ?? "titanfall2";
-		canister.Velocity = dir * 1150f;
+		canister.Velocity = dir * 1500f + ownerVelocity;
 		if ( Networking.IsActive ) go.NetworkSpawn( true, null );
 		else go.Enabled = true;
 		return canister;
 	}
 
-	/// <summary>Ignites all deployed flammable Scorch Gas Canisters within radius, supporting chain ignition.</summary>
+	/// <summary>Ignites all deployed, armed Scorch Gas Canisters within radius, supporting chain ignition.</summary>
 	internal static int IgniteInRadius( Scene scene, Vector3 origin, float radius, GameObject igniter = null )
 	{
 		if ( !Networking.IsHost || !scene.IsValid() || !origin.IsFinite || radius <= 0f ) return 0;
@@ -315,7 +337,7 @@ public sealed class Titanfall2GasCanister : Component
 			var center = queue.Dequeue();
 			foreach ( var canister in scene.GetAllComponents<Titanfall2GasCanister>().ToArray() )
 			{
-				if ( !canister.IsValid() || canister.Ignited ) continue;
+				if ( !canister.IsValid() || canister.Ignited || !canister.IsArmed ) continue;
 				if ( canister.WorldPosition.Distance( center ) > checkRadius ) continue;
 				if ( canister.IgniteHost( igniter ) )
 				{
@@ -365,6 +387,16 @@ public sealed class Titanfall2GasCanister : Component
 			trace = trace.IgnoreGameObjectHierarchy( OwnerTitan.GameObject );
 		var hit = Titanfall2CollisionQueries.Run( trace, Titanfall2TraceMask.Grenade );
 
+		// Retail _vortex.nut:510-518: fall_vortex deflects thrown canisters at -0.25x velocity off Vortex/shields.
+		if ( !hit.StartedSolid && (Titanfall2TitanDefense.TryFind( Scene, start, hit.EndPosition, 8f, Attacker, out _, out var shieldPoint, out var shieldNormal )
+			|| Titanfall2TitanDefense.TryFindWall( Scene, start, hit.EndPosition, 8f, Attacker, out _, out shieldPoint, out shieldNormal, out _ )) )
+		{
+			WorldPosition = shieldPoint + shieldNormal * 8f;
+			Velocity = -Velocity * 0.25f;
+			_bounces++;
+			return;
+		}
+
 		if ( hit.Hit || hit.StartedSolid )
 		{
 			var normal = hit.Normal.LengthSquared > 0.25f ? hit.Normal : Vector3.Up;
@@ -373,6 +405,7 @@ public sealed class Titanfall2GasCanister : Component
 			{
 				Velocity = Vector3.Zero;
 				Deployed = true;
+				_armedAt = Time.NowDouble + ArmDelaySeconds;
 				_expiry = UnignitedLifetime;
 				PlayLandingRpc( WorldPosition );
 				return;
@@ -384,6 +417,7 @@ public sealed class Titanfall2GasCanister : Component
 			{
 				Velocity = Vector3.Zero;
 				Deployed = true;
+				_armedAt = Time.NowDouble + ArmDelaySeconds;
 				_expiry = UnignitedLifetime;
 				PlayLandingRpc( WorldPosition );
 			}
@@ -402,18 +436,20 @@ public sealed class Titanfall2GasCanister : Component
 
 		var attacker = Attacker.IsValid() ? Attacker : igniter.IsValid() ? igniter : OwnerTitan?.GameObject;
 		var ignore = OwnerTitan.IsValid() ? OwnerTitan.GameObject : null;
+		// Retail mp_titanability_slow_trap.nut: 240u radius, 5.2s duration, 100 Pilot / 500 Titan DPS, self-damages Scorch.
 		var settings = new Titanfall2ProjectileSettings
 		{
 			Speed = 1f,
-			SplashRadius = 260f,
+			SplashRadius = GasRadius,
+			SplashDamage = 62.5f,
 			HazardSeconds = BurnDuration,
 			HazardEffect = "P_grenade_thermite",
-			DamageOwner = false,
+			DamageOwner = true,
 			MountIdent = MountIdent ?? "titanfall2",
 			Tint = new Color( 1f, 0.34f, 0.06f ),
 			Behavior = Titanfall2ProjectileBehavior.ThermiteBurn
 		};
-		Titanfall2AreaHazard.Spawn( Scene, WorldPosition + Vector3.Up * 8f, settings, 140f, 520f, attacker, ignore ?? GameObject, ignore );
+		Titanfall2AreaHazard.Spawn( Scene, WorldPosition + Vector3.Up * 8f, settings, 100f, 500f, attacker, ignore ?? GameObject, ignore );
 		PlayIgniteEffectRpc( WorldPosition );
 		GameObject.Destroy();
 		return true;

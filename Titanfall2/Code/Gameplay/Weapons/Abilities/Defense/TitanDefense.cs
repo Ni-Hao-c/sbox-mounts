@@ -1,6 +1,7 @@
 /// <summary>Host-owned shot data. None of these damage values are accepted from a client claim.</summary>
 internal readonly record struct Titanfall2DefenseShot( float Damage, float TitanDamage, float Force,
-	Titanfall2DamageProfile Profile = default, bool NpcFired = false, float Range = 16384, bool Refire = true )
+	Titanfall2DamageProfile Profile = default, bool NpcFired = false, float Range = 16384, bool Refire = true,
+	float VortexDrain = 0f, bool IsShotgunPellet = false )
 {
 	internal float At( float distance, bool heavy ) => Profile.Evaluate( distance, heavy, NpcFired, Damage, TitanDamage );
 }
@@ -16,11 +17,17 @@ internal static class Titanfall2TitanDefense
 {
 	internal const float VortexRadius = 150;
 	internal const float GunShieldRadius = 105;
-	internal const float ThermalShieldRadius = 125;
+	internal const float ThermalShieldRadius = 120;
 	internal const float GunShieldHealth = 2500;
 	internal const float GunShieldDuration = 6;
 	internal const float VortexAiDuration = 2.5f;
-	internal const int VortexCapacity = 4500;
+	// Retail _vortex.nut: VORTEX_BULLET_ABSORB_COUNT_MAX = 32 / VORTEX_PROJECTILE_ABSORB_COUNT_MAX = 32.
+	internal const int VortexCapacity = 32;
+	internal const float VortexRefirePilotDamage = 35f;
+	internal const float VortexRefireTitanDamage = 140f;
+	internal const float VortexRefireSpreadDegrees = 7f;
+	internal const float VortexShotgunDamageRatio = 0.25f;
+	internal const float VortexTimedExplosiveFuseLimit = 2.75f;
 
 	internal static bool TryInterceptHitscan( Scene scene, ref SceneTraceResult hit, GameObject attacker,
 		GameObject weapon, Titanfall2DefenseShot shot )
@@ -57,9 +64,14 @@ internal static class Titanfall2TitanDefense
 	}
 
 	internal static bool TryInterceptProjectile( Scene scene, Vector3 start, Vector3 end, float radius,
-		GameObject attacker, GameObject weapon, Titanfall2CapturedProjectile captured, Vector3 launchOrigin, out Vector3 contactPoint )
+		GameObject attacker, GameObject weapon, Titanfall2CapturedProjectile captured, Vector3 launchOrigin, out Vector3 contactPoint ) =>
+		TryInterceptProjectile( scene, start, end, radius, attacker, weapon, captured, launchOrigin, out contactPoint, out _ );
+
+	internal static bool TryInterceptProjectile( Scene scene, Vector3 start, Vector3 end, float radius,
+		GameObject attacker, GameObject weapon, Titanfall2CapturedProjectile captured, Vector3 launchOrigin, out Vector3 contactPoint, out bool capturedByVortex )
 	{
 		contactPoint = default;
+		capturedByVortex = false;
 		if ( !Networking.IsHost || !scene.IsValid() || !ValidSource( scene, attacker, weapon ) ) return false;
 		var hasShield = TryFind( scene, start, end, radius, attacker, out var shield, out var shieldPoint, out _, out var shieldFrac );
 		var hasWall = TryFindWall( scene, start, end, radius, attacker, out var wall, out var wallPoint, out _, out var wallFrac );
@@ -75,6 +87,7 @@ internal static class Titanfall2TitanDefense
 			return true;
 		}
 
+		capturedByVortex = shield.Kit == Titanfall2TitanKit.Chassis.Ion;
 		shield.AbsorbProjectile( captured, launchOrigin.Distance( shieldPoint ), attacker, weapon, shieldPoint );
 		contactPoint = shieldPoint;
 		return true;
@@ -94,9 +107,9 @@ internal static class Titanfall2TitanDefense
 		{
 			if ( !kit.DefenseVolumeActive || !kit.ShouldBlock( attacker ) ) continue;
 			var pose = kit.DefenseTransform;
-			// Ion's authored bullet_fov is 120 degrees; Scorch Thermal Shield blocks frontal cone; Legion blocks frontal hemisphere.
-			var dot = kit.Kit == Titanfall2TitanKit.Chassis.Ion ? 0.5f
-				: kit.Kit == Titanfall2TitanKit.Chassis.Scorch ? 0.25f : 0f;
+			// Retail Vortex Shield, Thermal Shield (HEAT_SHIELD_FOV=120), and Gun Shield (PLAYER_SHIELD_WALL_FOV=120)
+			// all use a 120-degree frontal acceptance cone (cos 60 deg = 0.5).
+			const float dot = 0.5f;
 			if ( !Intersect( start, end, pose.Position, pose.Rotation.Forward, kit.DefenseRadius + MathF.Max( 0, radius ), dot,
 				out var fraction, out var contact ) || fraction > best ) continue;
 			best = fraction;

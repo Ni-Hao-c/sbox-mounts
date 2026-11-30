@@ -130,6 +130,7 @@ public sealed class Titanfall2PilotInputInterceptor : GameObjectSystem<Titanfall
 		if ( Application.IsHeadless ) return;
 
 		var offensePressed = IsActionPressed( seat.OffenseAction );
+		var offenseDown = IsActionDown( seat.OffenseAction );
 		var adsDown = Input.Down( "attack2" );
 		var crouchDown = IsActionDown( seat.CrouchAction );
 		var sprintDown = IsActionDown( seat.SprintAction );
@@ -159,7 +160,7 @@ public sealed class Titanfall2PilotInputInterceptor : GameObjectSystem<Titanfall
 		ClearAction( "drop" );
 
 		seat.ConsumeCockpitInput( new Titanfall2TitanCockpitInput(
-			offensePressed, defensePressed, defenseDown, utilityPressed, smokePressed, meleePressed, corePressed, adsDown,
+			offensePressed, offenseDown, defensePressed, defenseDown, utilityPressed, smokePressed, meleePressed, corePressed, adsDown,
 			ejectPressed, dashPressed, crouchDown, sprintDown ) );
 	}
 

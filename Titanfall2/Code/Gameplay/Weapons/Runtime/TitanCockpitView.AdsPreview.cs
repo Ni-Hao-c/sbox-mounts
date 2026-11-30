@@ -57,7 +57,7 @@ public sealed partial class Titanfall2TitanCockpitView
 		if ( !_scorchArcLine.IsValid() ) return;
 
 		var eyeRay = pilot.EyeTransform.ForwardRay;
-		var origin = actor.PrimaryMuzzlePosition;
+		var origin = actor.ResolvePrimaryFireOrigin( eyeRay, piloted: true, actor.Projectile.Radius );
 		var range = MathF.Max( 256f, actor.AttackRange );
 		var aimHit = Titanfall2CollisionQueries.Run(
 			Scene.Trace.Ray( eyeRay, range ).IgnoreGameObjectHierarchy( actor.GameObject ).UseHitboxes().WithoutTags( "trigger", "projectile" ),

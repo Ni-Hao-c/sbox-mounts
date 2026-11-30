@@ -33,11 +33,25 @@ public sealed class Titanfall2TetherTrap : Component, Component.IDamageable
 		var previous = actor.Scene.GetAllComponents<Titanfall2TetherTrap>().Where( trap => trap.Owner == owner )
 			.OrderBy( trap => trap._createdAt ).ToArray();
 		for ( var i = 0; i <= previous.Length - Titanfall2TetherRules.MaximumDeployed; i++ ) previous[i].Release();
+		var origin = aim.Position;
+		if ( !Application.IsHeadless && !Application.IsDedicatedServer
+			&& actor.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } pilot } )
+		{
+			var eyePose = pilot.EyeTransform;
+			var candidate = Titanfall2TitanMuzzleRules.ComputeFallbackFirstPersonMuzzle( eyePose, new Vector3( 44f, 18f, -14f ) );
+			var clearance = Titanfall2CollisionQueries.Run(
+				actor.Scene.Trace.Ray( origin, candidate ).Radius( 6f )
+					.IgnoreGameObjectHierarchy( actor.GameObject ).WithoutTags( "trigger", "projectile" ),
+				Titanfall2TraceMask.Grenade );
+			origin = Titanfall2TitanMuzzleRules.ResolveClearedMuzzleOrigin(
+				origin, candidate, Titanfall2TitanMuzzleRules.MaxFirstPersonMuzzleDistance,
+				clearance.Hit, clearance.StartedSolid, clearance.EndPosition, clearance.Normal );
+		}
 		var go = new GameObject( actor.Scene, false, "Northstar Tether Trap" );
 		go.Flags |= GameObjectFlags.NotSaved;
 		go.Tags.Add( "tether-trap" );
-		go.WorldPosition = aim.Position;
-		go.WorldRotation = Rotation.LookAt( aim.Forward );
+		go.WorldPosition = origin;
+		go.WorldRotation = Rotation.FromYaw( Rotation.LookAt( aim.Forward ).Yaw() );
 		var trap = go.AddComponent<Titanfall2TetherTrap>();
 		trap.Source = actor; trap.Owner = owner; trap.MountIdent = actor.MountIdent ?? "titanfall2";
 		trap._faction = actor.Faction;
@@ -112,10 +126,26 @@ public sealed class Titanfall2TetherTrap : Component, Component.IDamageable
 			.WithoutTags( "trigger", "projectile", "tether-trap" );
 		if ( Source.IsValid() ) query = query.IgnoreGameObjectHierarchy( Source.GameObject );
 		var hit = Titanfall2CollisionQueries.Run( query, Titanfall2TraceMask.Grenade );
+		var captured = new Titanfall2CapturedProjectile(
+			new Titanfall2ProjectileSettings
+			{
+				Speed = Titanfall2TetherRules.LaunchSpeed,
+				GravityScale = Titanfall2TetherRules.Gravity / 800f,
+				Radius = 3f,
+				Lifetime = 10f,
+				VortexAbsorbOnly = true,
+				MountIdent = MountIdent ?? "titanfall2"
+			}, 0f, 0f, default, Source?.Seat is not { IsOccupied: true }, 10f );
+		if ( !hit.StartedSolid && Titanfall2TitanDefense.TryInterceptProjectile( Scene, WorldPosition, hit.EndPosition, 3f,
+			Owner.IsValid() ? Owner : Source?.GameObject, GameObject, captured, WorldPosition, out _ ) )
+		{
+			Release();
+			return;
+		}
 		Velocity += gravity * Time.Delta;
 		if ( !hit.Hit && !hit.StartedSolid ) { WorldPosition = end; return; }
 		if ( hit.StartedSolid ) { Release(); return; }
-		WorldPosition = hit.EndPosition + hit.Normal * 0.5f;
+		WorldPosition = hit.EndPosition + hit.Normal * 5f;
 		var actor = hit.GameObject?.GetComponentInParent<Titanfall2Npc>();
 		var player = hit.GameObject?.GetComponentInParent<PlayerController>();
 		if ( hit.Normal.z < 0.7f || actor.IsValid() || player.IsValid()
@@ -125,7 +155,8 @@ public sealed class Titanfall2TetherTrap : Component, Component.IDamageable
 			return;
 		}
 		Velocity = Vector3.Zero;
-		WorldRotation = Rotation.LookAt( hit.Normal );
+		// caber_shot_thrown_xl.mdl bindpose is a flat disc with normal along +Z (BLINKER on +Z top face).
+		WorldRotation = Titanfall2TetherRules.AlignUpToSurface( hit.Normal, WorldRotation );
 		State = Titanfall2TetherTrapState.Arming; PlantedAt = Time.NowDouble;
 		_surface = hit.GameObject;
 		if ( _surface.IsValid() ) { _surfaceLocal = _surface.WorldTransform.ToLocal( WorldTransform ); _wasParented = true; }

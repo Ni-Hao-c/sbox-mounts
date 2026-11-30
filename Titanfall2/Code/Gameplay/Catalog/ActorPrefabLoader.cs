@@ -103,6 +103,7 @@ internal sealed class Titanfall2ActorPrefabLoader( Titanfall2ActorCatalogEntry d
 			npc.FireSound = Host.GetGameplayFireSound( data.FireSounds );
 			npc.WeaponPresentation = data.Presentation;
 			npc.WeaponAudio = Host.GetWeaponAudio( data );
+			npc.PrimaryAutomatic = data.Automatic;
 			npc.ShotInterval = 1 / data.ShotsPerSecond;
 			npc.ShotDamage = data.Damage;
 			npc.TitanShotDamage = data.TitanDamage;

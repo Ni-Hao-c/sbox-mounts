@@ -22,6 +22,10 @@ public record struct Titanfall2ProjectileSettings
 	public float SplashDamage { get; set; }
 	public float SplashTitanDamage { get; set; }
 	public float SplashRadius { get; set; }
+	public float SplashInnerRadius { get; set; }
+	public float VortexDrain { get; set; }
+	public float CritScale { get; set; }
+	public bool DoomFatality { get; set; }
 	public bool DamageOwner { get; set; }
 	public string ModelPath { get; set; }
 	public string TrailEffect { get; set; }
@@ -220,10 +224,15 @@ public sealed partial class Titanfall2Projectile : Component
 		var capturedPayload = new Titanfall2CapturedProjectile( Settings, _damage, _heavyDamage, _damageProfile, _npcFired, _expiry );
 		if ( !hit.StartedSolid
 			&& Titanfall2TitanDefense.TryInterceptProjectile( Scene, start, hit.EndPosition, Math.Clamp( Settings.Radius, 0, 12 ),
-				_attacker, _weapon, capturedPayload, _launchOrigin, out var shieldPoint ) )
+				_attacker, _weapon, capturedPayload, _launchOrigin, out var shieldPoint, out var capturedByVortex ) )
 		{
 			_finished = true;
 			WorldPosition = shieldPoint;
+			if ( Settings.Behavior == Titanfall2ProjectileBehavior.ClusterBurst && !capturedByVortex )
+			{
+				var clusterNormal = Velocity.LengthSquared > 1f ? -Velocity.Normal : Vector3.Up;
+				Titanfall2TitanCluster.Spawn( Scene, shieldPoint + clusterNormal * 2f, Settings, _attacker, _weapon, _ignore, clusterNormal );
+			}
 			ReleaseTrail();
 			GameObject.Destroy();
 			return;
@@ -258,7 +267,18 @@ public sealed partial class Titanfall2Projectile : Component
 			|| name?.Contains( "/weapons/bullets/projectile_rocket_launcher_sram.mdl", StringComparison.OrdinalIgnoreCase ) == true
 			|| name?.Contains( "/weapons/bullets/projectile_rocket.mdl", StringComparison.OrdinalIgnoreCase ) == true
 			|| name?.Contains( "/weapons/bullets/projectile_rocket_large.mdl", StringComparison.OrdinalIgnoreCase ) == true
+			|| name?.Contains( "/weapons/bullets/projectile_rocket_largest.mdl", StringComparison.OrdinalIgnoreCase ) == true
 			? Rotation.FromToRotation( Vector3.Up, Vector3.Forward ) : Rotation.Identity;
+	}
+
+	/// <summary>Retail explosion falloff: 1.0 inside innerRadius, linear to 0 at outerRadius.</summary>
+	internal static float ComputeSplashFalloff( float distance, float innerRadius, float outerRadius )
+	{
+		if ( !float.IsFinite( distance ) || !float.IsFinite( outerRadius ) || outerRadius <= 0f ) return 0f;
+		if ( distance >= outerRadius ) return 0f;
+		var clampedInner = float.IsFinite( innerRadius ) ? Math.Clamp( innerRadius, 0f, outerRadius ) : 0f;
+		if ( distance <= clampedInner || outerRadius - clampedInner <= 0.001f ) return 1f;
+		return Math.Clamp( 1f - (distance - clampedInner) / (outerRadius - clampedInner), 0f, 1f );
 	}
 
 	internal static Vector3 BounceVelocity( Vector3 velocity, Vector3 normal )
@@ -354,7 +374,7 @@ public sealed partial class Titanfall2Projectile : Component
 			}
 			return;
 		}
-		if ( Settings.Behavior is Titanfall2ProjectileBehavior.ThermiteBurn or Titanfall2ProjectileBehavior.GravityPull or Titanfall2ProjectileBehavior.ElectricSmoke )
+		if ( Settings.Behavior is Titanfall2ProjectileBehavior.GravityPull or Titanfall2ProjectileBehavior.ElectricSmoke )
 		{
 			_finished = true;
 			ReleaseTrail();
@@ -375,21 +395,30 @@ public sealed partial class Titanfall2Projectile : Component
 		// Grenades apply their area damage, rather than a second bullet impact hit.
 		if ( hitObject.IsValid() && Settings.Behavior is not (Titanfall2ProjectileBehavior.FragGrenade or Titanfall2ProjectileBehavior.ArcGrenade) )
 		{
+			var hitNpc = hitObject.GetComponentInParent<Titanfall2Npc>();
 			var damage = _damageProfile.Evaluate( _launchOrigin.Distance( point ),
-				hitObject.GetComponentInParent<Titanfall2Npc>() is { IsTitan: true }, _npcFired, _damage, _heavyDamage );
+				hitNpc is { IsTitan: true }, _npcFired, _damage, _heavyDamage );
 			var tags = new TagSet();
 			tags.Add( "projectile" );
+			if ( Settings.DoomFatality ) tags.Add( Titanfall2TitanLifeRules.DoomFatalityTag );
 			TagTitanWeaponDamage( tags );
-			if ( collision is { } hit ) Titanfall2HostDamage.ShootBullet( hit, damage, 0, _attacker, _weapon, tags );
+			if ( collision is { } hit )
+			{
+				damage *= Titanfall2HostDamage.ResolveCritMultiplier( hit, Settings.CritScale );
+				Titanfall2HostDamage.ShootBullet( hit, damage, 0, _attacker, _weapon, tags );
+			}
 		}
 		else direct = null;
 		var blastOrigin = point + (normal.LengthSquared > 0.5f ? normal : -Velocity.Normal);
 		if ( Settings.Behavior == Titanfall2ProjectileBehavior.ClusterBurst )
 			Titanfall2TitanCluster.Spawn( Scene, blastOrigin, Settings, _attacker, _weapon, _ignore, normal );
-		else if ( Settings.SplashRadius > 0 && Settings.SplashDamage > 0 )
+		else if ( Settings.SplashRadius > 0 && (Settings.SplashDamage > 0 || Settings.SplashTitanDamage > 0) )
 			Blast( blastOrigin, direct );
 		if ( Settings.Behavior == Titanfall2ProjectileBehavior.ThermiteBurn )
+		{
 			Titanfall2GasCanister.IgniteInRadius( Scene, blastOrigin, MathF.Max( Settings.SplashRadius, Titanfall2GasCanister.IgniteTriggerRadius ), _attacker );
+			Titanfall2AreaHazard.Spawn( Scene, point + normal * 2f, Settings, _damage, _heavyDamage, _attacker, _weapon, _ignore, normal, hitObject );
+		}
 		PlayImpact( new BaseCombatWeapon.ShotEffect( point, true, normal, hitObject, surface ), Settings.Tint, Settings.SplashRadius );
 		GameObject.Destroy();
 	}
@@ -438,13 +467,15 @@ public sealed partial class Titanfall2Projectile : Component
 			if ( trace.Hit && trace.GameObject != sample.Object && trace.GameObject?.GetComponentInParent<IDamageable>() != damageable ) continue;
 			var heavy = receiver.GameObject.GetComponentInParent<Titanfall2Npc>() is { IsTitan: true };
 			var amount = heavy && Settings.SplashTitanDamage > 0 ? Settings.SplashTitanDamage : Settings.SplashDamage;
-			var damage = new DamageInfo( amount * (1 - sample.Distance / radius), _attacker, _weapon )
+			var falloff = ComputeSplashFalloff( sample.Distance, Settings.SplashInnerRadius, radius );
+			var damage = new DamageInfo( amount * falloff, _attacker, _weapon )
 			{
 				Origin = origin,
 				Position = sample.Point
 			};
 			damage.Tags.Add( "explosion" );
 			damage.Tags.Add( "projectile" );
+			if ( Settings.DoomFatality ) damage.Tags.Add( Titanfall2TitanLifeRules.DoomFatalityTag );
 			TagTitanWeaponDamage( damage.Tags );
 			Titanfall2HostDamage.Deal( damageable, damage );
 			if ( Settings.Behavior == Titanfall2ProjectileBehavior.ArcGrenade )
@@ -512,14 +543,22 @@ public sealed class Titanfall2AreaHazard : Component
 	TimeUntil _nextTick;
 	bool _smokeVisualTailStarted;
 	TimeUntil _smokeVisualCleanup;
+	internal int BurnGroupId;
+	static readonly Dictionary<int, (double TickTime, HashSet<Component> Victims)> SharedBurnTicks = new();
 
 	internal static void Spawn( Scene scene, Vector3 origin, Titanfall2ProjectileSettings settings,
 		float damage, float heavyDamage, GameObject attacker, GameObject weapon, GameObject ignore,
-		Vector3? surfaceNormal = null, GameObject attachedTo = null )
+		Vector3? surfaceNormal = null, GameObject attachedTo = null, int burnGroupId = 0 )
 	{
 		if ( !Networking.IsHost || !scene.IsValid() ) return;
 		using var scope = scene.Push();
-		var go = new GameObject( false, settings.Behavior == Titanfall2ProjectileBehavior.GravityPull ? "TF2 Gravity Star" : "TF2 Thermite" );
+		var goName = settings.Behavior switch
+		{
+			Titanfall2ProjectileBehavior.GravityPull => "TF2 Gravity Star",
+			Titanfall2ProjectileBehavior.ElectricSmoke => "TF2 Electric Smoke",
+			_ => "TF2 Thermite"
+		};
+		var go = new GameObject( false, goName );
 		go.Flags |= GameObjectFlags.NotSaved;
 		go.WorldPosition = origin;
 		if ( settings.Behavior == Titanfall2ProjectileBehavior.ThermiteBurn && surfaceNormal is { } normal && normal.LengthSquared > 0.5f )
@@ -531,6 +570,7 @@ public sealed class Titanfall2AreaHazard : Component
 		hazard._attacker = attacker;
 		hazard._weapon = weapon;
 		hazard._ignore = ignore;
+		hazard.BurnGroupId = burnGroupId;
 		hazard._expires = settings.HazardSeconds > 0 ? settings.HazardSeconds : settings.Behavior == Titanfall2ProjectileBehavior.GravityPull ? 2.9f
 			: settings.Behavior == Titanfall2ProjectileBehavior.ElectricSmoke ? 6.5f : 3.5f;
 		hazard._nextTick = settings.Behavior == Titanfall2ProjectileBehavior.ElectricSmoke ? 1f : 0.05f;
@@ -640,7 +680,17 @@ public sealed class Titanfall2AreaHazard : Component
 		if ( _nextTick > 0 ) return;
 		_nextTick = 0.25f;
 		var smoke = Settings.Behavior == Titanfall2ProjectileBehavior.ElectricSmoke;
-		PulseDamage( radius, smoke ? 10f : MathF.Max( 12f, Settings.SplashDamage * 0.6f ),
+		if ( Settings.Behavior == Titanfall2ProjectileBehavior.ThermiteBurn )
+			Titanfall2GasCanister.IgniteInRadius( Scene, WorldPosition, MathF.Max( radius, Titanfall2GasCanister.IgniteTriggerRadius ), _attacker );
+		// Retail Electric Smoke: 45 Pilot / 450 Titan DPS (11.25 / 112.5 per 0.25s tick).
+		// Thermite / Canister hazards pass their per-second or per-tick pilot/titan budgets cleanly.
+		var pilotTick = smoke
+			? (_damage > 0f && _damage <= 40f ? _damage : 11.25f)
+			: (Settings.SplashDamage > 0f ? MathF.Max( 12f, Settings.SplashDamage * 0.4f ) : MathF.Max( 12f, _damage * 0.25f ));
+		var titanTick = smoke
+			? (_heavyDamage > 0f ? _heavyDamage * 0.25f : 112.5f)
+			: (_heavyDamage > 0f ? _heavyDamage * 0.25f : pilotTick);
+		PulseDamage( radius, pilotTick, titanTick,
 			smoke ? "shock" : Settings.Behavior == Titanfall2ProjectileBehavior.ClusterBurst ? "explosion" : "burn" );
 	}
 
@@ -649,12 +699,27 @@ public sealed class Titanfall2AreaHazard : Component
 		new BaseCombatWeapon.ShotEffect( WorldPosition, true, Vector3.Up, null, null ), Settings.MountIdent,
 		Settings.ImpactTable ?? "exp_gravity_grenade", Settings.SplashRadius );
 
-	void PulseDamage( float radius, float amount, string tag )
+	void PulseDamage( float radius, float amount, string tag ) => PulseDamage( radius, amount, MathF.Max( amount, _heavyDamage * 0.35f ), tag );
+
+	void PulseDamage( float radius, float pilotAmount, float titanAmount, string tag )
 	{
+		HashSet<Component> groupVictims = null;
+		if ( BurnGroupId != 0 )
+		{
+			var now = Time.NowDouble;
+			if ( SharedBurnTicks.Count > 128 ) SharedBurnTicks.Clear();
+			if ( !SharedBurnTicks.TryGetValue( BurnGroupId, out var entry ) || now - entry.TickTime >= 0.22 )
+			{
+				entry = (now, new HashSet<Component>());
+				SharedBurnTicks[BurnGroupId] = entry;
+			}
+			groupVictims = entry.Victims;
+		}
 		var hitReceivers = new HashSet<Component>();
 		foreach ( var obj in Scene.FindInPhysics( new Sphere( WorldPosition, radius ) ) )
 		{
 			if ( obj.GetComponentInParent<IDamageable>() is not Component receiver || !hitReceivers.Add( receiver ) ) continue;
+			if ( groupVictims is not null && !groupVictims.Add( receiver ) ) continue;
 			if ( !Settings.DamageOwner && _ignore.IsValid() && (_ignore == receiver.GameObject || _ignore.IsDescendant( receiver.GameObject )) ) continue;
 			if ( receiver is not IDamageable damageable ) continue;
 			var sight = Scene.Trace.Ray( WorldPosition, receiver.GameObject.GetBounds().Center ).WithoutTags( "trigger", "projectile" );
@@ -663,7 +728,13 @@ public sealed class Titanfall2AreaHazard : Component
 			var cover = Titanfall2CollisionQueries.Run( sight, Titanfall2TraceMask.Grenade );
 			if ( cover.StartedSolid || (cover.Hit && cover.GameObject != receiver.GameObject && cover.GameObject?.GetComponentInParent<IDamageable>() != damageable) ) continue;
 			var isTitan = receiver.GameObject.GetComponentInParent<Titanfall2Npc>() is { IsTitan: true };
-			var info = new DamageInfo( isTitan ? MathF.Max( amount, _heavyDamage * 0.35f ) : amount, _attacker, _weapon )
+			var baseAmount = isTitan ? MathF.Max( pilotAmount, titanAmount ) : pilotAmount;
+			var falloff = Settings.SplashInnerRadius > 0f && Settings.SplashInnerRadius < radius
+				? Titanfall2Projectile.ComputeSplashFalloff( WorldPosition.Distance( receiver.WorldPosition ), Settings.SplashInnerRadius, radius )
+				: 1f;
+			var finalAmount = baseAmount * falloff;
+			if ( finalAmount <= 0.01f ) continue;
+			var info = new DamageInfo( finalAmount, _attacker, _weapon )
 			{
 				Origin = WorldPosition,
 				Position = receiver.WorldPosition

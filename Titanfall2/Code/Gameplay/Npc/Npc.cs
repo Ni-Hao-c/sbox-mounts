@@ -37,6 +37,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	[Property] public Titanfall2TitanSeat Seat { get; set; }
 	[Property] public float TitanShotDamage { get; set; } = 10;
 	[Property, Sync( SyncFlags.FromHost )] public Titanfall2DamageProfile DamageProfile { get; set; }
+	[Property] public bool PrimaryAutomatic { get; set; } = true;
 	[Property] public int ShotPellets { get; set; } = 1;
 	[Property] public float ShotSpread { get; set; } = 4;
 	[Property, Sync( SyncFlags.FromHost )] public float AdsFov { get; set; } = 55f;
@@ -260,6 +261,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 			_target = null;
 			Moving = Seat.IsDriving;
 			PlayLocomotion();
+			UpdateGunPose();
 			return;
 		}
 		_wasPiloted = false;
@@ -473,6 +475,47 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	internal Vector3 PrimaryMuzzlePosition => _gun.IsValid() ? _gun.GetComponent<BaseWeaponModel>()?.GetMuzzleTransform().Position ?? Eye : Eye;
 
+	/// <summary>
+	/// Resolves the authoritative firing origin for a primary shot: AI Titans use the 3P gun muzzle,
+	/// while locally piloted 1P Titans use the live 1P viewmodel barrel tip swept from the cockpit eye.
+	/// </summary>
+	internal Vector3 ResolvePrimaryFireOrigin( Ray aim, bool piloted, float clearanceRadius = 0f )
+	{
+		if ( !piloted ) return PrimaryMuzzlePosition;
+		if ( Application.IsHeadless || Application.IsDedicatedServer ) return PrimaryMuzzlePosition;
+		if ( Seat is not { IsValid: true, LocalPilot: { ThirdPerson: false } pilot } ) return PrimaryMuzzlePosition;
+
+		var eyePose = pilot.EyeTransform;
+		var eyePos = aim.Position.IsFinite ? aim.Position : eyePose.Position;
+		Vector3 candidate;
+		if ( Seat.CockpitView is { IsValid: true } cockpit
+			&& cockpit.TryGetFirstPersonPrimaryMuzzle( this, eyePose, out var fpMuzzle, out _ ) )
+		{
+			candidate = fpMuzzle;
+		}
+		else
+		{
+			candidate = Titanfall2TitanMuzzleRules.ComputeFallbackFirstPersonMuzzle( eyePose, Titanfall2TitanMuzzleRules.FallbackPrimaryOffset );
+		}
+
+		if ( !candidate.IsFinite || candidate.Distance( eyePos ) > Titanfall2TitanMuzzleRules.MaxFirstPersonMuzzleDistance )
+			return eyePos;
+
+		var trace = Scene.Trace.Ray( eyePos, candidate )
+			.IgnoreGameObjectHierarchy( GameObject )
+			.WithoutTags( "trigger", "projectile" );
+		if ( clearanceRadius > 0.01f ) trace = trace.Radius( Math.Clamp( clearanceRadius, 0f, 12f ) );
+		var clearance = Titanfall2CollisionQueries.Run( trace, Projectile.Enabled ? Titanfall2TraceMask.Grenade : Titanfall2TraceMask.Shot );
+		return Titanfall2TitanMuzzleRules.ResolveClearedMuzzleOrigin(
+			eyePos,
+			candidate,
+			Titanfall2TitanMuzzleRules.MaxFirstPersonMuzzleDistance,
+			clearance.Hit,
+			clearance.StartedSolid,
+			clearance.EndPosition,
+			clearance.Normal );
+	}
+
 	internal bool HasClearAiShot( GameObject target, Vector3 point )
 	{
 		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( PrimaryMuzzlePosition, point ).UseHitboxes()
@@ -499,33 +542,51 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( Reloading || MeleeOwnsAction || ThrowingGrenade || _nextShot > 0 || Rounds <= 0 && core is not { UnlimitedAmmo: true } ) return false;
 		if ( !MeleeOnly && Rounds < Firing.Minimum && core is not { UnlimitedAmmo: true } ) { StartReload(); return false; }
 		var damageMultiplier = core?.PrimaryDamageMultiplier ?? 1;
-		aim = core?.AssistAim( aim ) ?? aim;
+		var smartLocked = false;
+		if ( core.IsValid() ) aim = core.AssistAim( aim, out smartLocked );
 		if ( MeleeOnly ) return TryStartMelee( aim, attacker );
 		var ionShot = default( Titanfall2IonPrimaryShot );
 		if ( kit.IsValid() && !kit.TryPrepareIonPrimary( piloted, out ionShot ) ) return false;
 		var primaryShot = default( Titanfall2TitanPrimaryShot );
 		if ( kit.IsValid() && !kit.TryPreparePrimaryShot( piloted, out primaryShot ) ) return false;
 		if ( ionShot.Enabled ) damageMultiplier *= ionShot.DamageScale;
-		var origin = PrimaryMuzzlePosition;
+		var origin = ResolvePrimaryFireOrigin( aim, piloted, Projectile.Enabled ? Projectile.Radius : 0f );
 		// Aim at the point visible from the cockpit, but start the shot at the muzzle.
 		// This prevents a close wall in front of the gun being bypassed by the camera.
-		if ( piloted )
+		var effectiveRange = piloted && !Projectile.Enabled ? MathF.Max( AttackRange, 16384f ) : AttackRange;
+		if ( piloted && !smartLocked )
 		{
-			var target = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( aim, AttackRange )
+			var target = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( aim, effectiveRange )
 				.IgnoreGameObjectHierarchy( GameObject ).UseHitboxes().WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot ).EndPosition;
-			if ( (target - origin).LengthSquared > 1f ) aim = new Ray( origin, (target - origin).Normal );
+			var converged = Titanfall2TitanMuzzleRules.ResolveConvergedDirection( aim.Forward, origin, target );
+			aim = new Ray( origin, converged );
+		}
+		else if ( smartLocked )
+		{
+			aim = new Ray( origin, aim.Forward );
 		}
 		var primaryZoom = piloted && kit.IsValid() ? Math.Clamp( kit.PrimaryZoomFraction, 0f, 1f ) : 0f;
-		var spread = FiringSpread( piloted, primaryZoom );
-		var effectiveRange = AttackRange;
+		var spread = smartLocked ? 0f : FiringSpread( piloted, primaryZoom );
 		var ammoCost = Firing.Cost;
+		var shotDamageProfile = DamageProfile;
+		var vortexDrain = 0f;
+		if ( core is { ArcRoundsActive: true } || (core is { UnlimitedAmmo: true } && kit is { Kit: Titanfall2TitanKit.Chassis.Legion }) )
+			vortexDrain = 0.033f;
 		if ( kit is { Kit: Titanfall2TitanKit.Chassis.Legion } )
 		{
 			if ( kit.LegionLongRangeMode )
 			{
 				spread *= float.Lerp( 0.28f, 0.12f, primaryZoom );
-				effectiveRange = MathF.Max( AttackRange * 1.45f, 3200f );
+				effectiveRange = MathF.Max( effectiveRange, 16384f );
 				ammoCost = Math.Max( 2, Firing.Cost * 2 );
+				if ( shotDamageProfile.Enabled )
+				{
+					shotDamageProfile = shotDamageProfile with
+					{
+						Player = shotDamageProfile.Player with { NearDistance = 3000f, FarDistance = 3250f, VeryFarDistance = MathF.Max( 3250f, shotDamageProfile.Player.VeryFarDistance ) },
+						PlayerTitan = shotDamageProfile.PlayerTitan with { NearDistance = 3000f, FarDistance = 3250f, VeryFarDistance = MathF.Max( 3250f, shotDamageProfile.PlayerTitan.VeryFarDistance ) }
+					};
+				}
 			}
 		}
 		var patternDirection = Firing.HasPattern || ionShot.Enabled ? aim.Forward.WithAimCone( spread, spread ) : aim.Forward;
@@ -534,33 +595,37 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		var leadwallPattern = kit is { Kit: Titanfall2TitanKit.Chassis.Ronin } && !ionShot.Enabled && !Firing.HasPattern;
 		var shotDamage = (ShotDamage + primaryShot.PilotBonusDamage) * damageMultiplier;
 		var heavyDamage = (TitanShotDamage + primaryShot.TitanBonusDamage) * damageMultiplier;
-		for ( var i = 0; i < (ionShot.Enabled ? ionShot.Count : Firing.Count( ShotPellets )); i++ )
+		var pelletCount = ionShot.Enabled ? ionShot.Count : Firing.Count( ShotPellets );
+		for ( var i = 0; i < pelletCount; i++ )
 		{
 			var direction = ionShot.Enabled ? ionShot.Bearing( patternDirection, i )
 				: Firing.HasPattern ? Firing.Bearing( patternDirection, i, zoom )
-				: leadwallPattern ? Titanfall2TitanPrimaryAdsRules.LeadwallPelletDirection( aim.Forward, i, zoom, Game.Random.Float( 1.2f, 1.7f ) )
-				: aim.Forward.WithAimCone( spread, spread );
+				: leadwallPattern ? Titanfall2TitanPrimaryAdsRules.LeadwallPelletDirection( aim.Forward, i, zoom, Game.Random.Float( 1.2f, 1.7f ), Game.Random.Float( 1.2f, 1.7f ) )
+				: spread > 0.0001f ? aim.Forward.WithAimCone( spread, spread ) : aim.Forward;
 			var ray = new Ray( aim.Position, direction );
 			if ( Projectile.Enabled )
 			{
 				var flight = ionShot.Enabled ? ionShot.Flight( Projectile ) : Firing.Flight( Projectile, zoom, i );
 				if ( !string.IsNullOrEmpty( primaryShot.TrailOverride ) )
 					flight = flight with { TrailEffect = primaryShot.TrailOverride };
-				Titanfall2Projectile.Launch( Scene, ray, flight, shotDamage, heavyDamage, attacker, GameObject, GameObject, DamageProfile, !piloted );
+				Titanfall2Projectile.Launch( Scene, ray, flight, shotDamage, heavyDamage, attacker, GameObject, GameObject, shotDamageProfile, !piloted );
 				continue;
 			}
 			var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( ray, effectiveRange ).IgnoreGameObjectHierarchy( GameObject )
 				.UseHitboxes().UseHitPosition().WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
 			var intercepted = Titanfall2TitanDefense.TryInterceptHitscan( Scene, ref hit, attacker, GameObject,
-				new Titanfall2DefenseShot( ShotDamage * damageMultiplier, TitanShotDamage * damageMultiplier, 0, DamageProfile, !piloted, effectiveRange ) );
+				new Titanfall2DefenseShot( ShotDamage * damageMultiplier, TitanShotDamage * damageMultiplier, 0, shotDamageProfile, !piloted, effectiveRange,
+					VortexDrain: vortexDrain, IsShotgunPellet: pelletCount > 1 ) );
 			if ( !intercepted )
 			{
 				var hitNpc = hit.GameObject?.GetComponentInParent<Titanfall2Npc>();
 				var heavyTarget = hitNpc is { IsTitan: true };
-				var damage = DamageProfile.Evaluate( ray.Position.Distance( hit.HitPosition ), heavyTarget, !piloted, ShotDamage, TitanShotDamage )
-					* (!DamageProfile.Enabled && !piloted && !heavyTarget ? 0.45f : 1) * damageMultiplier;
+				var damage = shotDamageProfile.Evaluate( ray.Position.Distance( hit.HitPosition ), heavyTarget, !piloted, ShotDamage, TitanShotDamage )
+					* (!shotDamageProfile.Enabled && !piloted && !heavyTarget ? 0.45f : 1) * damageMultiplier;
+				damage *= Titanfall2HostDamage.ResolveCritMultiplier( hit, IsTitan ? 1.5f : 1f );
 				var tags = new TagSet();
 				tags.Add( "bullet" );
+				if ( core is { ArcRoundsActive: true } ) tags.Add( "shock" );
 				var wasAlive = hitNpc is { Dead: false };
 				Titanfall2HostDamage.ShootBullet( hit, damage, 0, attacker, GameObject, tags );
 				if ( piloted && hit.Hit && (hitNpc is not null && IsHostileToFaction( hitNpc.Faction ) || hit.GameObject?.GetComponentInParent<Titanfall2Harvester>() is not null) )
@@ -569,7 +634,10 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 			PlayBulletTrace( origin, new BaseCombatWeapon.ShotEffect( hit.EndPosition, hit.Hit, hit.Normal, hit.GameObject, hit.Surface ) );
 		}
 		NotifyShotFired();
-		PlayShotSound( origin, npc: !piloted );
+		if ( kit is { Kit: Titanfall2TitanKit.Chassis.Northstar } )
+			PlayNorthstarRailgunSoundRpc( origin, primaryShot.NorthstarChargeLevel, !piloted );
+		else
+			PlayShotSound( origin, npc: !piloted );
 		core?.NotifyPrimaryFired();
 		if ( core is not { UnlimitedAmmo: true } ) Rounds = Math.Max( 0, Rounds - ammoCost );
 		var interval = core?.PrimaryInterval( ShotInterval ) ?? ShotInterval;
@@ -621,6 +689,20 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( _gun.IsValid() && _gun.GetComponent<BaseWeaponModel>()?.MuzzleGameObject is { } muzzle )
 			Titanfall2RetailWeaponEffects.Spawn( muzzle, MountIdent, WeaponPresentation.TracerWorld, false, 0.5f, shot.HitPosition );
 		Titanfall2CombatEffects.Impact( Scene, shot, MountIdent, WeaponPresentation.ImpactTable );
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	void PlayNorthstarRailgunSoundRpc( Vector3 position, int chargeLevel, bool npc )
+	{
+		CueActorAttack( false );
+		var firstPerson = !npc && Seat.IsValid() && Seat.LocalPilot is { ThirdPerson: false };
+		var sound = Titanfall2TitanPrimaryAdsRules.NorthstarFireSound( chargeLevel, firstPerson );
+		if ( firstPerson )
+			Titanfall2GameplayVisuals.PlayViewSound( Scene, MountIdent, sound, position );
+		else
+			Titanfall2GameplayVisuals.PlayFireSound( Scene, MountIdent, sound, position );
+		if ( !firstPerson && _gun.IsValid() && _gun.GetComponent<BaseWeaponModel>()?.MuzzleGameObject is { } muzzle && muzzle.IsValid() )
+			Titanfall2RetailWeaponEffects.MuzzleFlash( _gun.GetComponent<BaseWeaponModel>(), MountIdent, WeaponPresentation, false );
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]

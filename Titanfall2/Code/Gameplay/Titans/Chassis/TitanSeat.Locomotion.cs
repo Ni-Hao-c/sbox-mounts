@@ -41,6 +41,15 @@ public sealed partial class Titanfall2TitanSeat
 	public override Transform CalculateEyeTransform( PlayerController controller )
 	{
 		var eye = base.CalculateEyeTransform( controller );
+		var chassisRotation = Titanfall2TitanDriveRules.ResolveCameraChassisRotation(
+			WorldRotation,
+			Scene?.IsFixedUpdate == true,
+			_hasTurnTarget,
+			_turnStartRotation,
+			_turnTargetRotation,
+			Time.NowDouble,
+			_turnInterpEndTime );
+		eye.Rotation = chassisRotation * controller.EyeAngles.ToRotation();
 		// Same eye origin for the existing cockpit, camera and targeting ray; no second camera offset needed.
 		var crouchDrop = Titanfall2TitanStanceRules.RetailCrouchEyeDrop * ActorDriveHeightScale();
 		var sprintDrop = Titanfall2TitanStanceRules.RetailSprintEyeDrop * SprintAmount;
@@ -116,6 +125,13 @@ public sealed partial class Titanfall2TitanSeat
 		return true;
 	}
 
+	internal void ApplyKnockbackImpulse( Vector3 impulse )
+	{
+		if ( !Networking.IsHost || IsProxy || !impulse.IsFinite ) return;
+		_drivePlanarVelocity += impulse.WithZ( 0f );
+		if ( impulse.z > 0f ) _verticalVelocity = MathF.Max( _verticalVelocity, impulse.z );
+	}
+
 	void StopDriveLocomotion( bool releaseStance )
 	{
 		IsDriving = false;
@@ -124,6 +140,7 @@ public sealed partial class Titanfall2TitanSeat
 		SprintAmount = 0;
 		_driveGrounded = false;
 		_drivePlanarVelocity = Vector3.Zero;
+		_hasTurnTarget = false;
 		_driveCrouchHeld = _driveSprintHeld = _driveAdsHeld = _driveInputCaptured = _driveInputYielded = false;
 		if ( !releaseStance ) return;
 		// On emergency detaches, never grow the surviving chassis through a low roof.

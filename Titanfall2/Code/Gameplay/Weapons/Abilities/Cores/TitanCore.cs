@@ -18,7 +18,9 @@ public sealed class Titanfall2TitanCore : Component
 	public bool IsActive => ActiveRemaining > 0;
 	public bool IsCharging => ChargeupRemaining > 0;
 	public bool CanActivate => Active && Supported && Actor is { Active: true, IsTitan: true, Dead: false, CanFight: true }
-		&& Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsEmbarking: true } && Charge >= 1 && !IsActive && !IsCharging;
+		&& Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsEmbarking: true }
+		&& !(Kit == Chassis.Legion && Actor.Reloading)
+		&& Charge >= 1 && !IsActive && !IsCharging;
 	public string Name => Titanfall2TitanChassisCatalog.Get( Kit ).CoreName;
 	public float Duration => CoreDuration( Kit );
 	public bool BlocksPrimary => (IsActive || IsCharging) && Titanfall2TitanChassisCatalog.Get( Kit ).CoreBlocksPrimary;
@@ -28,7 +30,8 @@ public sealed class Titanfall2TitanCore : Component
 	public bool ArcRoundsActive => Kit == Chassis.Monarch && UpgradeLevel > 0 && HasXo16;
 	public int MagazineCapacity => Math.Clamp( (Actor?.MagazineSize ?? 1) + (ArcRoundsActive ? 10 : 0), 1, 260 );
 	public float ReloadMultiplier => ArcRoundsActive && UpgradeLevel >= 2 ? 0.75f : 1;
-	public float PrimaryDamageMultiplier => ArcRoundsActive && UpgradeLevel >= 3 ? 1.25f : 1;
+	public float PrimaryDamageMultiplier => ArcRoundsActive && UpgradeLevel >= 3 ? 1.25f
+		: UnlimitedAmmo && Kit == Chassis.Legion ? 1.2f : 1f;
 	bool HasXo16 => Actor?.GunModelPath?.Contains( "/titan_xo16", StringComparison.OrdinalIgnoreCase ) == true;
 	bool HostReady => Networking.IsHost && !IsProxy && Active && Actor is { Active: true, IsTitan: true, Dead: false, CanFight: true } && Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsEmbarking: true } && Supported;
 	bool HasPilot => Actor.Seat is { IsOccupied: true } or { IsEmbarking: true };
@@ -63,6 +66,7 @@ public sealed class Titanfall2TitanCore : Component
 	Titanfall2TitanAbilityData _flightCoreData;
 	float _flightElapsed;
 	int _flightRockets;
+	bool _smokeGrantedThisCycle;
 
 	internal static bool Supports( Chassis kit ) => Titanfall2TitanChassisCatalog.Get( kit ).CoreSupported;
 	internal static float BuildSeconds( Chassis kit ) => Titanfall2TitanChassisCatalog.Get( kit ).CoreBuildSeconds;
@@ -128,6 +132,7 @@ public sealed class Titanfall2TitanCore : Component
 			Actor.Seat?.BeginFlightCoreHover();
 		}
 		Charge = 0;
+		_smokeGrantedThisCycle = false;
 		SetAim( aim );
 		_attacker = attacker.IsValid() ? attacker : Actor.GameObject;
 		_runningKit = Kit;
@@ -154,6 +159,7 @@ public sealed class Titanfall2TitanCore : Component
 			ApplyPrimaryPresentation();
 		}
 		else if ( Kit == Chassis.Legion ) Actor.PrepareSmartCore( MagazineCapacity );
+		else if ( Kit == Chassis.Ronin ) Actor.GetComponent<Titanfall2TitanKit>()?.RefreshAllDashes();
 		else if ( Kit == Chassis.Tone ) { _salvoElapsed = 0; _salvoBursts = 0; }
 		else if ( Kit == Chassis.Northstar ) { _flightElapsed = 0; _flightRockets = 0; }
 		else if ( Kit == Chassis.Scorch ) Titanfall2FlameCoreWave.Launch( Actor, _aim.Forward, _attacker );
@@ -197,8 +203,8 @@ public sealed class Titanfall2TitanCore : Component
 			if ( Kit == Chassis.Northstar )
 			{
 				_flightElapsed += Time.Delta;
-				// The kit owns AI flight movement, including safe landing and navigation restoration.
-				while ( _flightRockets < 60 && _flightElapsed >= _flightRockets * 0.1f )
+				// Retail Flight Core: 12 rockets/sec during active flight (max 60).
+				while ( _flightRockets < 60 && _flightElapsed >= _flightRockets / 12f )
 				{
 					LaunchFlightCoreRocket();
 					_flightRockets++;
@@ -209,21 +215,43 @@ public sealed class Titanfall2TitanCore : Component
 				if ( _swingPending && _swingContact <= 0 ) FinishSwordSwing();
 			}
 			ActiveRemaining = MathF.Max( 0, ActiveRemaining - Time.Delta );
-			if ( !IsActive ) CancelActive();
+			if ( !IsActive ) CancelActive( naturalEnd: true );
 			return;
 		}
 		Charge = AddCharge( Charge, Time.Delta / BuildSeconds( Kit ) );
+		if ( !_smokeGrantedThisCycle && Charge >= 0.20f )
+		{
+			_smokeGrantedThisCycle = true;
+			Actor.GetComponent<Titanfall2TitanKit>()?.GrantSmokeCharge();
+		}
 		// AI activation is arbitrated by TitanKit; this component only advances accepted cores.
 	}
 
-	void CancelActive()
+	void CancelActive( bool naturalEnd = false )
 	{
+		var endedKit = _runningKit;
+		var wasActive = IsActive || naturalEnd;
 		ActiveRemaining = 0;
 		ChargeupRemaining = 0;
 		_committed = false;
 		_swingPending = false;
 		_smartTarget = null;
 		_attacker = null;
+		if ( naturalEnd && wasActive && endedKit is Chassis.Ronin or Chassis.Legion )
+			PlayCoreDeactivatedRpc( endedKit );
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	void PlayCoreDeactivatedRpc( Chassis kit )
+	{
+		if ( !Actor.IsValid() ) return;
+		var (owner, world) = kit switch
+		{
+			Chassis.Ronin => ("Titan_Ronin_Sword_Core_Deactivated_1P", "Titan_Ronin_Sword_Core_Deactivated_3P"),
+			Chassis.Legion => ("Titan_Legion_Smart_Core_Deactivated_1P", "Titan_Legion_Smart_Core_Deactivated_3P"),
+			_ => ((string)null, (string)null)
+		};
+		PlayCoreSound( owner, world, Eye );
 	}
 
 	internal void CancelForTitanLife()
@@ -238,9 +266,46 @@ public sealed class Titanfall2TitanCore : Component
 	Vector3 SalvoAimPoint()
 	{
 		var direction = _aim.Forward.IsFinite && _aim.Forward.LengthSquared > 0.25f ? _aim.Forward.Normal : Actor.WorldRotation.Forward;
-		var sight = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( Eye, Eye + direction * 6000 )
+		var traceOrigin = Actor.Seat?.GetOccupant() is { IsValid: true } && _aim.Position.IsFinite ? _aim.Position : Eye;
+		var sight = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( traceOrigin, traceOrigin + direction * 6000 )
 			.UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Grenade );
 		return sight.Hit && !sight.StartedSolid ? sight.HitPosition : sight.EndPosition;
+	}
+
+	Vector3 ResolveCorePodOrigin( Vector3 forward, Vector3 side, float sign, float verticalOffset, float lateralOffset )
+	{
+		if ( !Application.IsHeadless && !Application.IsDedicatedServer
+			&& Actor.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } pilot } )
+		{
+			var eyePose = pilot.EyeTransform;
+			var eyePos = _aim.Position.IsFinite ? _aim.Position : eyePose.Position;
+			Vector3 candidate;
+			if ( Actor.Seat.CockpitView is { IsValid: true } cockpit
+				&& cockpit.TryGetFirstPersonOffhandMuzzle( eyePose, out var podPos, out _, alternate: sign < 0f ) )
+			{
+				candidate = podPos;
+			}
+			else
+			{
+				var local = sign < 0f ? Titanfall2TitanMuzzleRules.FallbackLeftPodOffset : Titanfall2TitanMuzzleRules.FallbackRightPodOffset;
+				candidate = Titanfall2TitanMuzzleRules.ComputeFallbackFirstPersonMuzzle( eyePose, local );
+			}
+
+			var clearance = Titanfall2CollisionQueries.Run(
+				Scene.Trace.Ray( eyePos, candidate ).Radius( 4f )
+					.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ),
+				Titanfall2TraceMask.Grenade );
+			return Titanfall2TitanMuzzleRules.ResolveClearedMuzzleOrigin(
+				eyePos,
+				candidate,
+				Titanfall2TitanMuzzleRules.MaxFirstPersonMuzzleDistance,
+				clearance.Hit,
+				clearance.StartedSolid,
+				clearance.EndPosition,
+				clearance.Normal );
+		}
+
+		return Eye + side * (sign * lateralOffset) + Vector3.Up * verticalOffset;
 	}
 
 	void UpdateSalvoGuidance()
@@ -259,11 +324,19 @@ public sealed class Titanfall2TitanCore : Component
 		var direction = (point - Eye).Normal;
 		var side = Vector3.Cross( direction, Vector3.Up ).Normal;
 		var sign = (_salvoBursts & 1) == 0 ? 1 : -1;
-		var settings = _salvoData.MountedProjectile( Actor.MountIdent ) with { Lifetime = 10 };
+		var baseSettings = _salvoData.MountedProjectile( Actor.MountIdent ) with
+		{
+			Lifetime = 10,
+			FlightSound = _salvoData.Projectile.FlightSound ?? "Weapon_Sidwinder_Projectile"
+		};
 		for ( var i = 0; i < 3; i++ )
 		{
-			var origin = Eye + side * (sign * 8);
-			var forward = (direction + side * (sign * 0.25f) + Vector3.Up * ((i - 1) * 0.25f)).Normal;
+			var origin = ResolveCorePodOrigin( direction, side, sign, verticalOffset: 0f, lateralOffset: 8f );
+			var vertScale = Random.Shared.NextSingle() * 1.2f + 0.3f;
+			var vertBias = i == 0 ? 0f : i == 1 ? 0.5f : -0.5f;
+			var forward = (direction + side * (sign * 0.25f) + Vector3.Up * (vertBias * vertScale * 0.45f)).Normal;
+			var speedScale = 0.8f + Random.Shared.NextSingle() * 0.3f;
+			var settings = baseSettings with { Speed = baseSettings.Speed * speedScale };
 			var projectile = Titanfall2Projectile.Launch( Scene, new Ray( origin, forward ), settings,
 				_salvoData.Damage, _salvoData.TitanDamage, _attacker, Actor.GameObject, Actor.GameObject );
 			if ( !projectile.IsValid() ) continue;
@@ -282,13 +355,24 @@ public sealed class Titanfall2TitanCore : Component
 		var side = Vector3.Cross( dir, Vector3.Up );
 		side = side.LengthSquared > 0.01f ? side.Normal : Actor.WorldRotation.Right;
 		var sign = (_flightRockets & 1) == 0 ? 1f : -1f;
-		var origin = Eye + side * (sign * 26f) + Vector3.Up * 12f;
-		var spread = dir.WithAimCone( 1.9f, 1.9f );
-		var settings = _flightCoreData.MountedProjectile( Actor.MountIdent ) with { Lifetime = 8f };
-		var projectile = Titanfall2Projectile.Launch( Scene, new Ray( origin, spread ), settings,
+		var origin = ResolveCorePodOrigin( dir, side, sign, verticalOffset: 12f, lateralOffset: 26f );
+		var aimForward = _aim.Forward.IsFinite && _aim.Forward.LengthSquared > 0.25f ? _aim.Forward.Normal : dir;
+		var converged = Titanfall2TitanMuzzleRules.ResolveConvergedDirection( aimForward, origin, targetPoint );
+		var lateral = 0.25f + Random.Shared.NextSingle() * 0.20f;
+		var vertical = -0.25f + Random.Shared.NextSingle() * 0.80f;
+		var launchDir = (converged + side * (sign * lateral * 0.35f) + Vector3.Up * (vertical * 0.22f)).Normal;
+		var settings = _flightCoreData.MountedProjectile( Actor.MountIdent ) with
+		{
+			Lifetime = 10f,
+			SplashInnerRadius = MathF.Max( _flightCoreData.Projectile.SplashInnerRadius, _flightCoreData.Projectile.SplashRadius > 0f ? _flightCoreData.Projectile.SplashRadius : 150f ),
+			DoomFatality = true,
+			Behavior = Titanfall2ProjectileBehavior.HomingTitan
+		};
+		var projectile = Titanfall2Projectile.Launch( Scene, new Ray( origin, launchDir ), settings,
 			_flightCoreData.Damage, _flightCoreData.TitanDamage, _attacker, Actor.GameObject, Actor.GameObject );
 		if ( !projectile.IsValid() ) return;
 		projectile.IsCoreProjectile = true;
+		projectile.DesignateHomingPoint( targetPoint );
 		PlayFlightRocketLaunch( origin );
 		PlayCorePodPulseRpc( Titanfall2TitanOffhandKind.NorthstarFlightCore, sign < 0 );
 	}
@@ -305,25 +389,27 @@ public sealed class Titanfall2TitanCore : Component
 	static Titanfall2TitanAbilityData DefaultFlightCoreOrdnance( string mountIdent ) => new(
 		new Titanfall2ProjectileSettings
 		{
-			Speed = 1850f,
-			GravityScale = 0.05f,
+			Speed = 2000f,
+			GravityScale = 0f,
 			Radius = 4f,
-			Lifetime = 8f,
-			SplashDamage = 65f,
-			SplashTitanDamage = 260f,
-			SplashRadius = 180f,
+			Lifetime = 10f,
+			SplashDamage = 55f,
+			SplashTitanDamage = 300f,
+			SplashRadius = 150f,
+			SplashInnerRadius = 150f,
+			DoomFatality = true,
 			TrailEffect = Titanfall2TitanSkillEffects.FlightTrail,
 			TrailAttachment = "exhaust",
 			ImpactTable = "exp_rocket_titan_rocket_launcher",
 			MountIdent = mountIdent ?? "titanfall2",
 			Tint = new Color( 1f, 0.55f, 0.14f ),
-			Behavior = Titanfall2ProjectileBehavior.Standard
+			Behavior = Titanfall2ProjectileBehavior.HomingTitan
 		},
 		Damage: 300f,
 		TitanDamage: 300f,
 		Range: 6000f,
 		Shots: 1,
-		Interval: 0.1f,
+		Interval: 1f / 12f,
 		Sound: "weapon_titan_flightcore_rocket_fire_3p",
 		Tracer: null );
 
@@ -347,15 +433,39 @@ public sealed class Titanfall2TitanCore : Component
 	void FinishSwordSwing()
 	{
 		_swingPending = false;
-		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( Eye, Eye + _swingDirection * 325 ).Radius( 20 )
-			.UseHitboxes().UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.ShotHull );
-		if ( !hit.Hit || hit.StartedSolid ) return;
-		if ( IsHostileObject( hit.GameObject ) )
+		// Retail melee_titan_sword (super_charged): 325u reach, wide cleave hitting all visible hostile actors in the arc.
+		var hits = Scene.Trace.Ray( Eye, Eye + _swingDirection * 325f ).Radius( 48f )
+			.UseHitboxes().UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ).RunAll();
+		var hitVictims = new HashSet<GameObject>();
+		var impactShown = false;
+		foreach ( var hit in hits.OrderBy( h => h.HitPosition.Distance( Eye ) ) )
 		{
+			if ( !hit.Hit || hit.StartedSolid || !hit.GameObject.IsValid() ) continue;
+			var npc = hit.GameObject.GetComponentInParent<Titanfall2Npc>();
+			var player = hit.GameObject.GetComponentInParent<PlayerController>();
+			var root = npc?.GameObject ?? player?.GameObject ?? hit.GameObject;
+			if ( root == Actor.GameObject || !hitVictims.Add( root ) ) continue;
+			var damageable = root.GetComponentInParent<Component.IDamageable>();
+			if ( damageable is null )
+			{
+				if ( !impactShown )
+				{
+					PlayImpact( new BaseCombatWeapon.ShotEffect( hit.HitPosition, true, hit.Normal, hit.GameObject, hit.Surface ), "titan_sword" );
+					impactShown = true;
+				}
+				break;
+			}
+			if ( !IsHostileObject( root ) ) continue;
 			var tags = new TagSet(); tags.Add( "melee" ); tags.Add( "titan-core" );
 			Titanfall2HostDamage.ShootBullet( hit, 2200, 100, _swingAttacker, Actor.GameObject, tags );
+			if ( npc is { IsTitan: true } )
+				npc.ApplyTitanKnockback( _swingDirection * 100f + Vector3.Up * 60f );
+			if ( !impactShown )
+			{
+				PlayImpact( new BaseCombatWeapon.ShotEffect( hit.HitPosition, true, hit.Normal, hit.GameObject, hit.Surface ), "titan_sword" );
+				impactShown = true;
+			}
 		}
-		PlayImpact( new BaseCombatWeapon.ShotEffect( hit.EndPosition, true, hit.Normal, hit.GameObject, hit.Surface ), "titan_sword" );
 	}
 
 	void PulseLaser()
@@ -364,13 +474,30 @@ public sealed class Titanfall2TitanCore : Component
 		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( Eye, Eye + direction * 6000 ).Radius( 18 )
 			.UseHitboxes().UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
 		var intercepted = Titanfall2TitanDefense.TryInterceptHitscan( Scene, ref hit, _attacker, Actor.GameObject,
-			new Titanfall2DefenseShot( 325, 325, 0, Range: 6000, Refire: false ) );
+			new Titanfall2DefenseShot( 325, 325, 0, Range: 6000, Refire: false, VortexDrain: 0.01f ) );
 		BeamEnd = hit.EndPosition;
 		if ( !hit.Hit || hit.StartedSolid ) return;
+		Component directVictim = null;
 		if ( !intercepted && IsHostileObject( hit.GameObject ) )
 		{
-			var tags = new TagSet(); tags.Add( "bullet" ); tags.Add( "titan-core" );
+			directVictim = hit.GameObject?.GetComponentInParent<Component.IDamageable>() as Component;
+			var tags = new TagSet(); tags.Add( "bullet" ); tags.Add( "titan-core" ); tags.Add( Titanfall2TitanLifeRules.DoomFatalityTag );
 			Titanfall2HostDamage.ShootBullet( hit, 325, 0, _attacker, Actor.GameObject, tags );
+		}
+		// Retail mp_titancore_laser_cannon.txt:107-108,151: 100u splash explosion (325 dmg), once per entity per pulse.
+		if ( !intercepted )
+		{
+			var splashOrigin = hit.HitPosition + (hit.Normal.LengthSquared > 0.25f ? hit.Normal * 4f : -direction * 4f);
+			var splashed = new HashSet<Component>();
+			if ( directVictim is not null ) splashed.Add( directVictim );
+			foreach ( var obj in Scene.FindInPhysics( new Sphere( splashOrigin, 100f ) ) )
+			{
+				if ( obj.GetComponentInParent<Component.IDamageable>() is not Component receiver || !splashed.Add( receiver ) ) continue;
+				if ( !IsHostileObject( receiver.GameObject ) ) continue;
+				var info = new DamageInfo( 325f, _attacker, Actor.GameObject ) { Origin = splashOrigin, Position = receiver.WorldPosition };
+				info.Tags.Add( "explosion" ); info.Tags.Add( "titan-core" ); info.Tags.Add( Titanfall2TitanLifeRules.DoomFatalityTag );
+				Titanfall2HostDamage.Deal( (Component.IDamageable)receiver, info );
+			}
 		}
 		PlayImpact( new BaseCombatWeapon.ShotEffect( hit.EndPosition, true, hit.Normal, hit.GameObject, hit.Surface ), "laser_core" );
 	}
@@ -383,33 +510,44 @@ public sealed class Titanfall2TitanCore : Component
 	}
 
 	/// <summary>Assist only within the original aim cone, with a fresh cover check for every shot.</summary>
-	public Ray AssistAim( Ray aim )
+	public Ray AssistAim( Ray aim ) => AssistAim( aim, out _ );
+
+	public Ray AssistAim( Ray aim, out bool locked )
 	{
+		locked = false;
 		if ( !HostReady || !UnlimitedAmmo || !ValidAim( aim ) ) return aim;
+		// Retail mp_titanweapon_predator_cannon.txt:413-414: smart_ammo_search_angle 60 deg (cos 60 = 0.5), distance 3000u.
+		const float smartCoreMinDot = 0.5f;
 		if ( _smartScan <= 0 )
 		{
-			_smartScan = 0.1f;
+			_smartScan = 0.08f;
 			_smartTarget = null;
-			var best = 0.94f;
+			var best = smartCoreMinDot;
 			foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>() ) Select( npc.GameObject );
 			if ( Actor.AttackPlayers && !Actor.Friendly ) foreach ( var player in Scene.GetAllComponents<PlayerController>() ) Select( player.GameObject );
 			void Select( GameObject obj )
 			{
-				if ( !CanAssist( obj, aim, out var dot ) || dot <= best ) return;
+				if ( !CanAssist( obj, aim, smartCoreMinDot, out var dot ) || dot <= best ) return;
 				_smartTarget = obj; best = dot;
 			}
 		}
-		return CanAssist( _smartTarget, aim, out _ ) ? new Ray( aim.Position, (_smartTarget.GetBounds().Center - aim.Position).Normal ) : aim;
+		if ( CanAssist( _smartTarget, aim, smartCoreMinDot, out _ ) )
+		{
+			locked = true;
+			return new Ray( aim.Position, (_smartTarget.GetBounds().Center - aim.Position).Normal );
+		}
+		return aim;
 	}
 
-	bool CanAssist( GameObject obj, Ray aim, out float dot )
+	bool CanAssist( GameObject obj, Ray aim, float minDot, out float dot )
 	{
 		dot = -1;
 		if ( !IsHostileObject( obj ) ) return false;
 		var delta = obj.GetBounds().Center - aim.Position;
-		if ( delta.LengthSquared < 1 || delta.Length > Actor.AttackRange ) return false;
+		var maxRange = MathF.Max( Actor.AttackRange, 3000f );
+		if ( delta.LengthSquared < 1 || delta.Length > maxRange ) return false;
 		dot = Vector3.Dot( aim.Forward.Normal, delta.Normal );
-		return dot >= 0.94f && Actor.HasLineOfSight( obj );
+		return dot >= minDot && Actor.HasLineOfSight( obj );
 	}
 
 	public float PrimaryInterval( float nominal ) => ArcRoundsActive && UpgradeLevel >= 3 ? 1f / (8 + _accelerator * 10) : nominal;
@@ -601,8 +739,8 @@ public sealed class Titanfall2TitanCore : Component
 
 	Vector3 ResolveLaserCoreOrigin()
 	{
-		if ( Actor.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false }, CockpitView: { IsValid: true } cockpit }
-			&& cockpit.TryGetFirstPersonOffhandMuzzle( out var fpOrigin, out _ ) )
+		if ( Actor.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } pilot, CockpitView: { IsValid: true } cockpit }
+			&& cockpit.TryGetFirstPersonOffhandMuzzle( pilot.EyeTransform, out var fpOrigin, out _ ) )
 			return fpOrigin;
 		if ( Actor.Renderer.IsValid()
 			&& (Actor.Renderer.GetAttachment( "exp_torso_front" ) ?? Actor.Renderer.GetAttachment( "muzzle_flash" )) is { } chest
@@ -665,9 +803,9 @@ public sealed class Titanfall2FlameCoreWave : Component
 		if ( Actor is not { Dead: false } || _distance >= 1800 ) { GameObject.Destroy(); return; }
 		var travel = MathF.Min( 1200 * Time.Delta, 1800 - _distance );
 		var end = WorldPosition + WorldRotation.Forward * travel;
-		var wall = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( WorldPosition + Vector3.Up * 20, end + Vector3.Up * 20 ).Radius( 8 )
+		var wall = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( WorldPosition + Vector3.Up * 64, end + Vector3.Up * 64 ).Radius( 8 )
 			.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile", "npc", "player" ), Titanfall2TraceMask.Grenade );
-		var ground = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( end + Vector3.Up * 48, end - Vector3.Up * 110 )
+		var ground = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( end + Vector3.Up * 80, end - Vector3.Up * 260 )
 			.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile", "npc", "player" ), Titanfall2TraceMask.Grenade );
 		if ( wall.Hit || wall.StartedSolid || !ground.Hit || ground.StartedSolid || ground.Normal.z < 0.5f ) { GameObject.Destroy(); return; }
 		WorldPosition = ground.EndPosition + Vector3.Up * 12;
@@ -678,19 +816,23 @@ public sealed class Titanfall2FlameCoreWave : Component
 		}
 		_distance += travel;
 		Titanfall2GasCanister.IgniteInRadius( Scene, WorldPosition, 240f, _attacker );
-		foreach ( var obj in Scene.FindInPhysics( new Sphere( WorldPosition + Vector3.Up * 100, 128 ) ) )
+		// Retail mp_titancore_flame_wave.nut:10,221-226: 180u ground radius, 110u height cap (hovering Northstars/high Pilots clear it), DF_DOOM_FATALITY.
+		foreach ( var obj in Scene.FindInPhysics( new Sphere( WorldPosition, 180f ) ) )
 		{
 			if ( obj.GetComponentInParent<IDamageable>() is not Component receiver || _receivers.Contains( receiver ) || receiver.GameObject == Actor.GameObject ) continue;
 			var npc = receiver.GameObject.GetComponentInParent<Titanfall2Npc>();
 			if ( npc.IsValid() && (npc.Dead || !Actor.IsHostileToFaction( npc.Faction )) ) continue;
 			if ( receiver.GameObject.GetComponentInParent<PlayerController>() is not null && (!Actor.AttackPlayers || Actor.Friendly) ) continue;
 			var point = receiver.GameObject.GetBounds().Center;
-			var cover = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( WorldPosition + Vector3.Up * 60, point )
+			var originDeltaZ = receiver.WorldPosition.z - ground.EndPosition.z;
+			var centerDeltaZ = point.z - ground.EndPosition.z;
+			if ( originDeltaZ > 110f && centerDeltaZ > 110f ) continue;
+			var cover = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( WorldPosition + Vector3.Up * 48, point )
 				.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Grenade );
 			if ( cover.StartedSolid || cover.Hit && cover.GameObject?.GetComponentInParent<IDamageable>() != receiver ) continue;
 			_receivers.Add( receiver );
 			var damage = new DamageInfo( npc is { IsTitan: true } ? 4500 : 300, _attacker, Actor.GameObject ) { Origin = WorldPosition, Position = point };
-			damage.Tags.Add( "burn" ); damage.Tags.Add( "explosion" ); damage.Tags.Add( "titan-core" );
+			damage.Tags.Add( "burn" ); damage.Tags.Add( "explosion" ); damage.Tags.Add( "titan-core" ); damage.Tags.Add( Titanfall2TitanLifeRules.DoomFatalityTag );
 			Titanfall2HostDamage.Deal( (IDamageable)receiver, damage );
 		}
 	}

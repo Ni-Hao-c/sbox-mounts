@@ -2,22 +2,31 @@ using Sandbox.UI;
 
 public sealed partial class Titanfall2TitanCockpitHud
 {
+	bool _artLegionLongRange;
+
 	void UpdateRetailArtwork( Titanfall2Npc actor, Titanfall2TitanKit kit, Titanfall2TitanReticleShape weaponShape )
 	{
 		var chassis = kit?.Kit ?? Titanfall2TitanKit.Chassis.None;
+		var legionLongRange = chassis == Titanfall2TitanKit.Chassis.Legion && kit?.LegionLongRangeMode == true;
 		if ( _artKit != chassis )
 		{
 			_artKit = chassis;
+			_artLegionLongRange = legionLongRange;
 			var id = chassis == Titanfall2TitanKit.Chassis.Monarch ? "vanguard" : chassis.ToString().ToLowerInvariant();
 			SetRetailImage( _chassisArt, $"r2_ui/menus/loadout_icons/titans/{id}_icon" );
 			SetRetailImage( _abilityArt[DefenseSlot], DefenseArt( chassis ) );
 			SetRetailImage( _abilityArt[UtilitySlot], UtilityArt( chassis ) );
-			SetRetailImage( _abilityArt[OffenseSlot], OffenseArt( chassis ) );
+			SetRetailImage( _abilityArt[OffenseSlot], legionLongRange ? "rui/titan_loadout/ordnance/concussive_shot_long" : OffenseArt( chassis ) );
 			SetRetailImage( _abilityArt[SmokeSlot], "rui/titan_loadout/tactical/titan_tactical_electric_smoke" );
 			SetRetailImage( _coreArt, CoreArt( chassis ) );
 			SetRetailImage( _damageArt, "vgui/hud/damage/damage_overlay_orangebloom_col" );
 			const string cockpit = "models/titans_r2/titan_cockpit/titan_cockpit_rui_";
 			SetRetailImage( _dashArt, cockpit + "dash_bar" );
+		}
+		else if ( chassis == Titanfall2TitanKit.Chassis.Legion && _artLegionLongRange != legionLongRange )
+		{
+			_artLegionLongRange = legionLongRange;
+			SetRetailImage( _abilityArt[OffenseSlot], legionLongRange ? "rui/titan_loadout/ordnance/concussive_shot_long" : OffenseArt( chassis ) );
 		}
 		var healthSegments = actor.MaxHealth <= 7500 ? 3 : actor.MaxHealth <= 10000 ? 4 : 5;
 		if ( _artHealthSegments != healthSegments )

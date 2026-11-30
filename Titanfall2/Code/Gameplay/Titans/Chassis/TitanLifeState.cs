@@ -6,6 +6,8 @@ internal readonly record struct Titanfall2TitanHealthSettlement( float Health, f
 
 internal static class Titanfall2TitanLifeRules
 {
+	internal const string DoomFatalityTag = "doom-fatality";
+
 	internal static bool CanTransition( Titanfall2TitanLifeState from, Titanfall2TitanLifeState to ) => from switch
 	{
 		Titanfall2TitanLifeState.Normal => to is Titanfall2TitanLifeState.Doomed or Titanfall2TitanLifeState.Ejecting or Titanfall2TitanLifeState.Dead,
@@ -15,15 +17,23 @@ internal static class Titanfall2TitanLifeRules
 	};
 
 	internal static Titanfall2TitanHealthSettlement Settle( Titanfall2TitanLifeState state, float healthBefore, float healthAfter, float acceptedDamage,
-		float doomedReserve, bool allowDoom, bool forced )
+		float doomedReserve, bool allowDoom, bool forced, bool doomFatality = false )
 	{
 		// BaseNpc clamps its Health setter at zero. A settled overkill cannot be
 		// inverted by adding AcceptedDamage back to Health: the excess was lost.
 		var loss = !float.IsNaN( acceptedDamage ) && float.IsFinite( healthBefore )
 			? Math.Clamp( acceptedDamage, 0, MathF.Max( 0, healthBefore ) ) : 0;
-		var doom = state == Titanfall2TitanLifeState.Normal && healthAfter < 1 && !forced && allowDoom
+		var canEnterDoom = state == Titanfall2TitanLifeState.Normal && healthAfter < 1 && !forced && allowDoom
 			&& float.IsFinite( doomedReserve ) && doomedReserve >= 1;
-		return new( doom ? doomedReserve : healthAfter, loss, doom );
+		if ( !canEnterDoom ) return new( healthAfter, loss, false );
+		if ( !doomFatality ) return new( doomedReserve, loss, true );
+
+		// DF_DOOM_FATALITY (Laser Core, Flame Core, Flight Core): overkill spills into the Doomed pool.
+		var overkill = !float.IsNaN( acceptedDamage ) && float.IsFinite( healthBefore )
+			? MathF.Max( 0f, acceptedDamage - MathF.Max( 0f, healthBefore ) ) : 0f;
+		var remainingDoomed = doomedReserve - overkill;
+		if ( remainingDoomed < 1f ) return new( 0f, loss, false );
+		return new( remainingDoomed, loss, true );
 	}
 }
 
@@ -135,8 +145,9 @@ public sealed partial class Titanfall2Npc
 		if ( !Networking.IsHost || IsProxy || Dead || e.Cancelled ) return;
 		// Every accepted hit reaches our OnDamaging hook, including direct damage
 		// without a verified HostDamage receipt. Never invent credit if it did not.
+		var doomFatality = e.DamageInfo?.Tags?.Has( Titanfall2TitanLifeRules.DoomFatalityTag ) == true;
 		var settled = Titanfall2TitanLifeRules.Settle( LifeState, captured ? healthBefore : 0, Health, e.AcceptedDamage, MaxDoomedHealth,
-			IsTitan && AllowDoomedState && Role != FrontierRole.NukeTitan, _forceTitanDeath );
+			IsTitan && AllowDoomedState && Role != FrontierRole.NukeTitan, _forceTitanDeath, doomFatality );
 		AddActualDamageTaken( settled.ActualLoss );
 		if ( !IsTitan ) { _damageHealthSnapshots.RebasePending( Health ); return; }
 		if ( Titanfall2HostDamage.TryGetVerifiedDelivery( this, e.DamageInfo, out var attacker, out var weapon ) )

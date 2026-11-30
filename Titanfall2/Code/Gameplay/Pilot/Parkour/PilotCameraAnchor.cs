@@ -3,9 +3,10 @@
 /// before its cached world bones are rebuilt; pairing those two snapshots feeds a
 /// camera turn back into viewmodel placement. Neither world snapshot is needed here.
 /// </summary>
-internal sealed class Titanfall2PilotCameraAnchor( string attachmentName = "CAMERA_BASE" )
+internal sealed class Titanfall2PilotCameraAnchor( string attachmentName = "CAMERA_BASE", bool fallbackToCameraBase = true )
 {
 	readonly string _attachmentName = string.IsNullOrWhiteSpace( attachmentName ) ? "CAMERA_BASE" : attachmentName;
+	readonly bool _fallbackToCameraBase = fallbackToCameraBase;
 	Model _model;
 	int[] _parents = [];
 	Transform _attachment;
@@ -31,7 +32,7 @@ internal sealed class Titanfall2PilotCameraAnchor( string attachmentName = "CAME
 		_model = model;
 		_parents = [];
 		var attachment = model.Attachments.Get( _attachmentName )
-			?? (_attachmentName != "CAMERA_BASE" ? model.Attachments.Get( "CAMERA_BASE" ) : null);
+			?? (_fallbackToCameraBase && _attachmentName != "CAMERA_BASE" ? model.Attachments.Get( "CAMERA_BASE" ) : null);
 		if ( attachment?.Bone is not { } bone ) return;
 		var chain = new Stack<int>();
 		for ( var current = bone; current is not null; current = current.Parent )

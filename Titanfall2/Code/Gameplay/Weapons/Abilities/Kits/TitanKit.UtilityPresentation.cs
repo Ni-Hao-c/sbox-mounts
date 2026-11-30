@@ -5,6 +5,7 @@ internal static class Titanfall2UtilityPresentation
 	internal const string HoverLarge = "P_xo_jet_fly_large";
 	internal const string TripwireModel = "models/weapons/titan_trip_wire/titan_trip_wire.mdl";
 	internal const string TripwireBase = "P_wpn_lasertrip_base";
+	internal const string TripwireBeam = "P_wpn_lasertrip_beam";
 	internal const string TripwireBlast = "P_impact_exp_XLG_metal";
 	internal const string TripwireDestroyed = "Wpn_LaserTripMine_MineDestroyed";
 
@@ -21,8 +22,8 @@ internal static class Titanfall2UtilityPresentation
 		"hover_start" => ("titan_flight_liftoff_1p", "titan_flight_liftoff_3p"),
 		"hover_loop" => ("titan_flight_hover_1p", "titan_flight_hover_3p"),
 		"flight_core_loop" => ("Titan_Core_Flight_Hover_1P", "Titan_Core_Flight_Hover_3P"),
-		"phase_start" => ("Pilot_PhaseShift_Activate_1P", "Pilot_PhaseShift_Activate_3P"),
-		"phase_end" => ("Pilot_PhaseShift_End_1P", "Pilot_PhaseShift_End_3P"),
+		"phase_start" => ("titan_phasedash_activate_1p", "titan_phasedash_activate_3p"),
+		"phase_end" => ("titan_phasedash_end_1p", "titan_phasedash_end_3p"),
 		_ => default
 	};
 
@@ -62,7 +63,7 @@ internal static class Titanfall2UtilityPresentation
 					yield return new( Titanfall2WeaponPrewarmKind.Event, cue.Name );
 				break;
 			case Titanfall2TitanKit.Chassis.Ion:
-				yield return new( Titanfall2WeaponPrewarmKind.Model, $"mount://{ident}/{TripwireModel}.visual.vmdl" );
+				yield return new( Titanfall2WeaponPrewarmKind.Model, $"mount://{ident}/{TripwireModel}.vmdl" );
 				yield return new( Titanfall2WeaponPrewarmKind.Particle, TripwireBase );
 				yield return new( Titanfall2WeaponPrewarmKind.Particle, TripwireBlast );
 				yield return new( Titanfall2WeaponPrewarmKind.Event, TripwireDestroyed );

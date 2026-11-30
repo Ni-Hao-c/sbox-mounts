@@ -5,6 +5,7 @@
 internal sealed class Titanfall2TitanFirstPersonRig
 {
 	readonly Titanfall2PilotCameraAnchor _cameraAnchor = new( "CAMERA_BASE" );
+	readonly Dictionary<string, Titanfall2PilotCameraAnchor> _attachmentAnchors = new( StringComparer.OrdinalIgnoreCase );
 
 	internal GameObject Root { get; private set; }
 	internal SkinnedModelRenderer Renderer { get; private set; }
@@ -73,12 +74,28 @@ internal sealed class Titanfall2TitanFirstPersonRig
 		return ready;
 	}
 
+	internal bool TryReadCameraRelativeAttachment( string attachmentName, out Transform relative )
+	{
+		relative = default;
+		if ( !Renderer.IsValid() || string.IsNullOrWhiteSpace( attachmentName ) ) return false;
+		if ( !_cameraAnchor.TryRead( Renderer, out var localCamera ) || !localCamera.Position.IsFinite ) return false;
+		if ( !_attachmentAnchors.TryGetValue( attachmentName, out var attAnchor ) )
+		{
+			attAnchor = new Titanfall2PilotCameraAnchor( attachmentName, fallbackToCameraBase: false );
+			_attachmentAnchors[attachmentName] = attAnchor;
+		}
+		if ( !attAnchor.TryRead( Renderer, out var localAttachment ) || !localAttachment.Position.IsFinite ) return false;
+		relative = localCamera.ToLocal( localAttachment );
+		return relative.Position.IsFinite;
+	}
+
 	internal void Destroy()
 	{
 		if ( Root.IsValid() ) Root.Destroy();
 		Root = null;
 		Renderer = null;
 		Arms = null;
+		_attachmentAnchors.Clear();
 	}
 
 	static GameObject NewViewObject( Scene scene, GameObject parent, string name )

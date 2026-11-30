@@ -8,10 +8,12 @@ internal sealed record Titanfall2TitanChassisProfile
 {
 	public Chassis Kit { get; init; }
 	public int MaxDashCharges { get; init; } = 1;
-	public float DashRechargeSeconds { get; init; } = 5f;
+	public float DashRechargeSeconds { get; init; } = 6f;
 	public bool HoldDefense { get; init; }
 	public string OffenseName { get; init; } = "Rocket Salvo";
+	public float OffenseCooldownSeconds { get; init; } = 12f;
 	public string DefenseName { get; init; } = "Energy Siphon";
+	public float DefenseCooldownSeconds { get; init; } = 16f;
 	public string UtilityName { get; init; } = "Tactical";
 	public float UtilityCooldownSeconds { get; init; } = 12f;
 	public string MeleeName { get; init; } = "Titan Melee";
@@ -50,12 +52,14 @@ internal static class Titanfall2TitanChassisCatalog
 		{
 			Kit = Chassis.Monarch,
 			MaxDashCharges = 1,
-			DashRechargeSeconds = 5f,
+			DashRechargeSeconds = 6f,
 			OffenseName = "Rocket Salvo",
+			OffenseCooldownSeconds = 7f,
 			DefenseName = "Energy Siphon",
+			DefenseCooldownSeconds = 13f,
 			UtilityName = "Rearm",
-			UtilityCooldownSeconds = 17f,
-			MeleeSwingSound = "atlas_melee_swing_fast",
+			UtilityCooldownSeconds = 17.65f,
+			MeleeSwingSound = "tone_melee_1p",
 			CockpitModel = MediumCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_medium_vanguard.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/multilock_rockets",
@@ -75,13 +79,15 @@ internal static class Titanfall2TitanChassisCatalog
 		{
 			Kit = Chassis.Ion,
 			MaxDashCharges = 1,
-			DashRechargeSeconds = 5f,
+			DashRechargeSeconds = 6f,
 			HoldDefense = true,
 			OffenseName = "Laser Shot",
-			DefenseName = "Vortex Guard",
+			OffenseCooldownSeconds = 0.5f,
+			DefenseName = "Vortex Shield",
+			DefenseCooldownSeconds = 1f,
 			UtilityName = "Laser Tripwire",
 			UtilityCooldownSeconds = 10f,
-			MeleeSwingSound = "atlas_melee_swing_fast",
+			MeleeSwingSound = "tone_melee_1p",
 			CockpitModel = MediumCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_medium_wraith.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/laser_shot",
@@ -101,12 +107,14 @@ internal static class Titanfall2TitanChassisCatalog
 		{
 			Kit = Chassis.Legion,
 			MaxDashCharges = 1,
-			DashRechargeSeconds = 8f,
+			DashRechargeSeconds = 10f,
 			OffenseName = "Power Shot",
+			OffenseCooldownSeconds = 9f,
 			DefenseName = "Gun Shield",
+			DefenseCooldownSeconds = 8f,
 			UtilityName = "Close-Range",
-			UtilityCooldownSeconds = 1.0f,
-			MeleeSwingSound = "ogre_melee_swing_fast",
+			UtilityCooldownSeconds = 2f,
+			MeleeSwingSound = "scorch_melee",
 			CockpitModel = HeavyCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_heavy_deadbolt.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/concussive_shot_short",
@@ -124,12 +132,14 @@ internal static class Titanfall2TitanChassisCatalog
 		{
 			Kit = Chassis.Tone,
 			MaxDashCharges = 1,
-			DashRechargeSeconds = 5f,
+			DashRechargeSeconds = 6f,
 			OffenseName = "Tracker Rockets",
-			DefenseName = "Particle Guard",
+			OffenseCooldownSeconds = 1.1f,
+			DefenseName = "Particle Wall",
+			DefenseCooldownSeconds = 14f,
 			UtilityName = "Sonar Lock",
-			UtilityCooldownSeconds = 14f,
-			MeleeSwingSound = "atlas_melee_swing_fast",
+			UtilityCooldownSeconds = 15f,
+			MeleeSwingSound = "tone_melee_1p",
 			CockpitModel = MediumCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_medium_ajax.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/tracking_rockets",
@@ -150,13 +160,15 @@ internal static class Titanfall2TitanChassisCatalog
 		{
 			Kit = Chassis.Scorch,
 			MaxDashCharges = 1,
-			DashRechargeSeconds = 8f,
+			DashRechargeSeconds = 10f,
 			HoldDefense = true,
 			OffenseName = "Firewall",
+			OffenseCooldownSeconds = 11f,
 			DefenseName = "Thermal Shield",
+			DefenseCooldownSeconds = 1f,
 			UtilityName = "Incendiary Trap",
-			UtilityCooldownSeconds = 10f,
-			MeleeSwingSound = "ogre_melee_swing_fast",
+			UtilityCooldownSeconds = 15f,
+			MeleeSwingSound = "scorch_melee",
 			CockpitModel = HeavyCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_heavy_ogre.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/flame_wall",
@@ -167,7 +179,7 @@ internal static class Titanfall2TitanChassisCatalog
 			CoreSupported = true,
 			CoreBuildSeconds = 150f,
 			CoreDuration = 0.5f,
-			CoreChargeup = 0.75f,
+			CoreChargeup = 0.85f,
 			CoreBlocksPrimary = true
 		},
 		[Chassis.Northstar] = new()
@@ -176,10 +188,12 @@ internal static class Titanfall2TitanChassisCatalog
 			MaxDashCharges = 2,
 			DashRechargeSeconds = 5f,
 			OffenseName = "Cluster Missile",
+			OffenseCooldownSeconds = 10f,
 			DefenseName = "Tether Trap",
+			DefenseCooldownSeconds = 20.1f,
 			UtilityName = "VTOL Hover",
-			UtilityCooldownSeconds = 10f,
-			MeleeSwingSound = "stryder_melee_swing_fast",
+			UtilityCooldownSeconds = 12.75f,
+			MeleeSwingSound = "ronin_melee",
 			CockpitModel = LightCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_light_raptor.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/cluster_missile",
@@ -193,7 +207,7 @@ internal static class Titanfall2TitanChassisCatalog
 			CoreSupported = true,
 			CoreBuildSeconds = 150f,
 			CoreDuration = 6f,
-			CoreChargeup = 0.4f,
+			CoreChargeup = 0f,
 			CoreBlocksPrimary = true
 		},
 		[Chassis.Ronin] = new()
@@ -203,11 +217,13 @@ internal static class Titanfall2TitanChassisCatalog
 			DashRechargeSeconds = 5f,
 			HoldDefense = true,
 			OffenseName = "Arc Wave",
+			OffenseCooldownSeconds = 11f,
 			DefenseName = "Sword Block",
+			DefenseCooldownSeconds = 1f,
 			UtilityName = "Phase Dash",
-			UtilityCooldownSeconds = 12.5f,
+			UtilityCooldownSeconds = 13.5f,
 			MeleeName = "Broad Sword",
-			MeleeSwingSound = "stryder_melee_swing_fast",
+			MeleeSwingSound = "ronin_sword_melee_1p",
 			CockpitModel = LightCockpitModel,
 			ArmsModel = "models/weapons/arms/pov_titan_light_locust.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/arc_wave",
@@ -247,6 +263,10 @@ internal static class Titanfall2TitanChassisCatalog
 			DashRechargeSeconds = overlay.DashRechargeSeconds > 0f && overlay.DashRechargeSeconds != DefaultProfile.DashRechargeSeconds
 				? overlay.DashRechargeSeconds : baseline.DashRechargeSeconds,
 			HoldDefense = overlay.HoldDefense || baseline.HoldDefense,
+			OffenseCooldownSeconds = overlay.OffenseCooldownSeconds > 0f && overlay.OffenseCooldownSeconds != DefaultProfile.OffenseCooldownSeconds
+				? overlay.OffenseCooldownSeconds : baseline.OffenseCooldownSeconds,
+			DefenseCooldownSeconds = overlay.DefenseCooldownSeconds > 0f && overlay.DefenseCooldownSeconds != DefaultProfile.DefenseCooldownSeconds
+				? overlay.DefenseCooldownSeconds : baseline.DefenseCooldownSeconds,
 			UtilityName = overlay.UtilityName != DefaultProfile.UtilityName && !string.IsNullOrWhiteSpace( overlay.UtilityName )
 				? overlay.UtilityName : baseline.UtilityName,
 			UtilityCooldownSeconds = overlay.UtilityCooldownSeconds > 0f && overlay.UtilityCooldownSeconds != DefaultProfile.UtilityCooldownSeconds

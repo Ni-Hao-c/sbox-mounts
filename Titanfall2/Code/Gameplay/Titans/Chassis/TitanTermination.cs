@@ -6,7 +6,7 @@ using Chassis = Titanfall2TitanKit.Chassis;
 /// </summary>
 internal static class Titanfall2TitanTerminationRules
 {
-	internal const float TerminationRange = 260f;
+	internal const float TerminationRange = 350f;
 	internal const float MinForwardDot = 0.45f;
 	internal const float KillEventFraction = 0.82f;
 	internal const float MonarchBatteryShieldBonus = 2500f;

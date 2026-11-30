@@ -79,15 +79,28 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 		if ( projectile )
 		{
 			var impactRadius = Math.Clamp( Number( "explosionradius" ), 0, 512 );
+			var innerRadius = Math.Clamp( Number( "explosion_inner_radius" ), 0, impactRadius );
 			var projectileModel = ModelPath( Get( "projectilemodel" ) );
+			var boltGravityDisabled = Get( "bolt_gravity_enabled" ) == "0";
+			var gravityScale = hasPrimaryOverride && primaryOverride.GravityScale is { } overrideGravity
+				? overrideGravity
+				: boltGravityDisabled ? 0f
+				: Math.Clamp( Number( "projectile_gravity_scale", Number( "bolt_gravity_amount", ordnance ? 1.1f : 0 ) ), 0, 4 );
+			var lifetime = hasPrimaryOverride && primaryOverride.Lifetime is { } overrideLifetime
+				? overrideLifetime
+				: Math.Clamp( Number( "projectile_lifetime", MathF.Max( ordnance ? 3.5f : 1.25f, range / speed ) ), 0.1f, 8 );
+			var critScale = Get( "critical_hit" ) == "1" ? Math.Clamp( Number( "critical_hit_damage_scale", 1.5f ), 1f, 4f ) : 1f;
 			flight = new()
 			{
 				Speed = speed,
 				VortexAbsorbOnly = Get( "vortex_refire_behavior" ).Equals( "absorb", StringComparison.OrdinalIgnoreCase ),
-				GravityScale = hasPrimaryOverride && primaryOverride.GravityScale is { } overrideGravity ? overrideGravity : Math.Clamp( Number( "projectile_gravity_scale", Number( "bolt_gravity_amount", ordnance ? 1.1f : 0 ) ), 0, 4 ),
-				Lifetime = Math.Clamp( Number( "projectile_lifetime", MathF.Max( ordnance ? 3.5f : 1.25f, range / speed ) ), 0.1f, 8 ),
-				Radius = Math.Clamp( Number( "projectile_radius", impactRadius > 0 ? 3 : 1.5f ), 0.5f, 10 ),
+				VortexDrain = Math.Clamp( Number( "vortex_drain" ), 0, 1 ),
+				CritScale = critScale,
+				GravityScale = gravityScale,
+				Lifetime = lifetime,
+				Radius = Math.Clamp( Number( "projectile_radius", Number( "bolt_hitsize", impactRadius > 0 ? 3 : 1.5f ) ), 0.5f, 10 ),
 				SplashRadius = impactRadius,
+				SplashInnerRadius = innerRadius,
 				SplashDamage = Math.Clamp( Number( "explosion_damage", integrated && impactRadius > 0 ? damage * 0.5f : 0 ), 0, 1000 ),
 				SplashTitanDamage = Math.Clamp( Number( "explosion_damage_heavy_armor", Number( "explosion_damage" ) ), 0, 10000 ),
 				ImpactTable = Get( "impact_effect_table" ) is { Length: > 0 } table ? table : "default",
@@ -97,9 +110,9 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 				ScriptTrailEffect = hasPrimaryOverride ? primaryOverride.ScriptTrailEffect : null,
 				FuseSeconds = behavior == Titanfall2ProjectileBehavior.FragGrenade ? Math.Clamp( Number( "grenade_fuse_time", 3.25f ), 0.1f, 12 ) : 0,
 				HazardSeconds = behavior == Titanfall2ProjectileBehavior.GravityPull ? 2.9f
-					: Math.Clamp( Number( "grenade_ignition_time", behavior == Titanfall2ProjectileBehavior.ElectricSmoke ? 6.5f : 3.5f ), 0.1f, 12 ),
+					: Math.Clamp( Number( "grenade_ignition_time", behavior == Titanfall2ProjectileBehavior.ElectricSmoke ? 6.5f : behavior == Titanfall2ProjectileBehavior.ThermiteBurn && titan ? 2.3f : 3.5f ), 0.1f, 12 ),
 				HazardEffect = Titanfall2WeaponScriptOverrides.GetHazardEffect( behavior ),
-				DamageOwner = Get( "explosion_damages_owner" ) == "1" || ordnance,
+				DamageOwner = Get( "explosion_damages_owner" ) == "1" || ordnance || (behavior == Titanfall2ProjectileBehavior.ThermiteBurn && titan),
 				ModelPath = projectileModel == "models/dev/empty_model.mdl" ? null : projectileModel,
 				Tint = tint ?? Color.White,
 				Behavior = behavior

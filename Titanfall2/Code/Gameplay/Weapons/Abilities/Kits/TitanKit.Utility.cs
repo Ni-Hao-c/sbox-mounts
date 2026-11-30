@@ -39,20 +39,25 @@ internal static class Titanfall2TitanAdsRules
 public sealed partial class Titanfall2TitanKit
 {
 	const int IonTripwireEnergyCost = 350;
-	const float SonarRadius = 560f;
-	const float NorthstarHoverDuration = 3.2f;
-	const float RoninPhaseDuration = 1.15f;
+	const float SonarRadius = 1250f;
+	const float NorthstarHoverDuration = 3.0f;
+	const float RoninPhaseDuration = 1.0f;
 	const float ThermalDrainPerSecond = 0.25f;
-	const float ThermalRechargePerSecond = 0.14f;
-	const float ThermalRechargeDelay = 0.6f;
+	const float ThermalRechargePerSecond = 0.125f;
+	const float ThermalRechargeDelay = 1.0f;
+	const float ThermalActivationCost = 0.05f;
+	const float ThermalMinRaiseMeter = 0.20f;
+	public const int MaxScorchCanisterCharges = 2;
 
 	[Sync( SyncFlags.FromHost )] public float UtilityRemaining { get; private set; }
+	[Sync( SyncFlags.FromHost )] public int CanisterCharges { get; private set; } = MaxScorchCanisterCharges;
 	[Sync( SyncFlags.FromHost )] public float HoverRemaining { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float PhaseRemaining { get; private set; }
 	[Sync( SyncFlags.FromHost )] public bool LegionLongRangeMode { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float ThermalShieldMeter { get; private set; } = 1f;
 	[Sync( SyncFlags.FromHost )] public bool RoninBlocking { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float SiphonSlowRemaining { get; private set; }
+	[Sync( SyncFlags.FromHost )] public float ArcSlowRemaining { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float PrimaryAdsFraction { get; private set; }
 	public float PrimaryZoomFraction => Kit == Chassis.Ion ? IonZoomFraction : PrimaryAdsFraction;
 	public string LastUtilityFailure { get; private set; }
@@ -62,6 +67,7 @@ public sealed partial class Titanfall2TitanKit
 	bool _primaryAdsHeld;
 	GameObject _primaryAdsPilot;
 	float _thermalRechargeDelay;
+	float _canisterRechargeTimer;
 	bool _wasPhasingHost;
 	bool _wasPhasingVisual;
 	CameraComponent _roninPhaseCamera;
@@ -72,16 +78,42 @@ public sealed partial class Titanfall2TitanKit
 
 	public float UtilityCooldownSeconds => Titanfall2TitanChassisCatalog.Get( Kit ).UtilityCooldownSeconds;
 
-	public bool CanUseUtility => Ready && UtilityRemaining <= 0
+	public bool CanUseUtility => Ready
+		&& (Kit == Chassis.Scorch ? CanisterCharges > 0 && UtilityRemaining <= 0 : UtilityRemaining <= 0)
 		&& (Kit != Chassis.Ion || SharedEnergy >= IonTripwireEnergyCost)
 		&& (Kit != Chassis.Monarch || !RearmCharging && CanRefreshRearmResources);
 
 	public bool IsHovering => HoverRemaining > 0;
 	public bool IsPhasing => PhaseRemaining > 0;
-	public float CurrentMoveSpeedMultiplier =>
-		(SiphonSlowRemaining > 0f ? 0.55f : 1f)
-		* (RoninBlocking ? 0.65f : 1f)
-		* Titanfall2TitanAdsRules.ComputeMoveSpeedScale( Actor.IsValid() ? Actor.AdsMoveSpeedScale : 1f, PrimaryZoomFraction );
+	public float CurrentMoveSpeedMultiplier
+	{
+		get
+		{
+			var core = Actor.IsValid() ? Actor.GetComponent<Titanfall2TitanCore>() : null;
+			var statusScale = 1f;
+			if ( SiphonSlowRemaining > 0f ) statusScale *= 0.70f;
+			if ( ArcSlowRemaining > 0f ) statusScale *= 0.50f;
+			if ( core is { IsActive: true } && Kit == Chassis.Ion ) statusScale *= 0.75f;
+			else if ( core is { IsCharging: true } && Kit == Chassis.Ion ) statusScale *= 0.75f;
+			else if ( core is { IsCharging: true } && Kit == Chassis.Scorch ) statusScale *= 0.40f;
+			else if ( core is { IsCharging: true } && Kit == Chassis.Tone ) statusScale *= 0.30f;
+			return statusScale
+				* Titanfall2TitanAdsRules.ComputeMoveSpeedScale( Actor.IsValid() ? Actor.AdsMoveSpeedScale : 1f, PrimaryZoomFraction );
+		}
+	}
+
+	public float CurrentTurnRateMultiplier
+	{
+		get
+		{
+			var core = Actor.IsValid() ? Actor.GetComponent<Titanfall2TitanCore>() : null;
+			var scale = 1f;
+			if ( SiphonSlowRemaining > 0f ) scale *= 0.80f;
+			if ( ArcSlowRemaining > 0f ) scale *= 0.60f;
+			if ( core is { IsActive: true } && Kit == Chassis.Ion ) scale *= 0.25f;
+			return scale;
+		}
+	}
 
 	bool CanPrimaryAds => Ready && !IsPhasing && !RoninBlocking && !RoninArcWavePresenting
 		&& !(Kit == Chassis.Scorch && DefenseVolumeActive)
@@ -117,7 +149,9 @@ public sealed partial class Titanfall2TitanKit
 		var pilot = Actor.Seat?.GetOccupant()?.GameObject;
 		if ( _primaryAdsPilot is not null && (!_primaryAdsPilot.IsValid() || _primaryAdsPilot != pilot) )
 			ClearPrimaryAdsInput();
-		var aiming = _primaryAdsHeld && pilot.IsValid() && CanPrimaryAds;
+		// Retail mp_titanability_gun_shield.nut & mp_titanability_power_shot.nut: Gun Shield and Power Shot force ADS spin-up.
+		var forcedAds = Kit == Chassis.Legion && (DefenseVolumeActive || IsLegionPowerShotCharging);
+		var aiming = (forcedAds || _primaryAdsHeld) && pilot.IsValid() && CanPrimaryAds;
 		PrimaryAdsFraction = Titanfall2TitanAdsRules.StepZoom( PrimaryAdsFraction, aiming, Actor.SpreadProfile, Time.Delta );
 		TickChassisPrimaryAds();
 	}
@@ -126,6 +160,12 @@ public sealed partial class Titanfall2TitanKit
 	{
 		if ( !Networking.IsHost || !float.IsFinite( durationSeconds ) || durationSeconds <= 0f ) return;
 		SiphonSlowRemaining = MathF.Max( SiphonSlowRemaining, Math.Clamp( durationSeconds, 0.2f, 4f ) );
+	}
+
+	internal void ApplyArcSlow( float durationSeconds )
+	{
+		if ( !Networking.IsHost || !float.IsFinite( durationSeconds ) || durationSeconds <= 0f ) return;
+		ArcSlowRemaining = MathF.Max( ArcSlowRemaining, Math.Clamp( durationSeconds, 0.2f, 4f ) );
 	}
 
 	/// <summary>Host cockpit hold input for Scorch Thermal Shield and Ronin Sword Block.</summary>
@@ -145,11 +185,14 @@ public sealed partial class Titanfall2TitanKit
 			return;
 		}
 
-		// Scorch Thermal Shield: hold to project heat shield while meter lasts.
-		if ( held && ThermalShieldMeter > 0.05f && Actor.GetComponent<Titanfall2TitanCore>() is not { BlocksPrimary: true } )
+		// Retail mp_titanweapon_heat_shield.nut: requires >= 20% meter to raise, deducts 5% activation cost.
+		var canKeep = DefenseVolumeActive ? ThermalShieldMeter > 0f : ThermalShieldMeter >= ThermalMinRaiseMeter;
+		if ( held && canKeep && Actor.GetComponent<Titanfall2TitanCore>() is not { BlocksPrimary: true } )
 		{
 			if ( !DefenseVolumeActive )
 			{
+				ThermalShieldMeter = MathF.Max( 0f, ThermalShieldMeter - ThermalActivationCost );
+				_thermalRechargeDelay = ThermalRechargeDelay;
 				BeginDefenseVolume();
 			}
 			GuardRemaining = 0.25f;
@@ -184,6 +227,23 @@ public sealed partial class Titanfall2TitanKit
 		UtilityRemaining = MathF.Max( 0f, UtilityRemaining - dt );
 		HoverRemaining = MathF.Max( 0f, HoverRemaining - dt );
 		SiphonSlowRemaining = MathF.Max( 0f, SiphonSlowRemaining - dt );
+		ArcSlowRemaining = MathF.Max( 0f, ArcSlowRemaining - dt );
+
+		if ( Kit == Chassis.Scorch )
+		{
+			if ( CanisterCharges < MaxScorchCanisterCharges )
+			{
+				var recharge = MathF.Max( 1f, UtilityCooldownSeconds );
+				if ( _canisterRechargeTimer <= 0f ) _canisterRechargeTimer = recharge;
+				_canisterRechargeTimer = MathF.Max( 0f, _canisterRechargeTimer - dt );
+				if ( _canisterRechargeTimer <= 0f )
+				{
+					CanisterCharges = Math.Min( MaxScorchCanisterCharges, CanisterCharges + 1 );
+					_canisterRechargeTimer = CanisterCharges < MaxScorchCanisterCharges ? recharge : 0f;
+				}
+			}
+			else _canisterRechargeTimer = 0f;
+		}
 
 		if ( PhaseRemaining > 0f )
 		{
@@ -242,9 +302,11 @@ public sealed partial class Titanfall2TitanKit
 	void ClearUtilityState()
 	{
 		ClearRearm();
+		CancelCharge();
 		HoverRemaining = 0f;
 		PhaseRemaining = 0f;
 		SiphonSlowRemaining = 0f;
+		ArcSlowRemaining = 0f;
 		RoninBlocking = false;
 		_holdDefenseHeld = false;
 		_holdDefensePilot = null;
@@ -312,6 +374,7 @@ public sealed partial class Titanfall2TitanKit
 				return true;
 
 			case Chassis.Legion:
+				if ( Actor.Reloading || IsLegionPowerShotCharging ) { LastUtilityFailure = "换弹或强力射击蓄力期间无法切换模式"; return false; }
 				LegionLongRangeMode = !LegionLongRangeMode;
 				UtilityRemaining = UtilityCooldownSeconds;
 				CuePlayerBurstAction( "ai_legion_utility", 0.70f );
@@ -326,7 +389,9 @@ public sealed partial class Titanfall2TitanKit
 				return true;
 
 			case Chassis.Scorch:
-				UtilityRemaining = UtilityCooldownSeconds;
+				if ( CanisterCharges <= 0 ) { LastUtilityFailure = "毒气罐充能中"; return false; }
+				CanisterCharges = Math.Max( 0, CanisterCharges - 1 );
+				UtilityRemaining = 0.25f;
 				LaunchScorchCanister( aim, source );
 				PlayUtilitySoundRpc( "canister", Eye );
 				return true;
@@ -338,9 +403,13 @@ public sealed partial class Titanfall2TitanKit
 				return true;
 
 			case Chassis.Ronin:
-				Actor.CancelTitanReload();
+				// Retail offhand_instant: Phase Dash preserves Leadwall reload and cleanses EMP/siphon slows.
 				UtilityRemaining = UtilityCooldownSeconds;
 				PhaseRemaining = RoninPhaseDuration;
+				SiphonSlowRemaining = 0f;
+				ArcSlowRemaining = 0f;
+				Actor.GetComponent<Titanfall2EmpStatus>()?.CleanseHost();
+				Actor.Seat?.GetOccupant()?.GetComponent<Titanfall2EmpStatus>()?.CleanseHost();
 				Titanfall2PhaseDimension.EnsurePhysicsRules( Scene );
 				Titanfall2PhaseDimension.MarkRealspace( Actor.GameObject, inRealspace: false );
 				Titanfall2PhaseDimension.CleanseStuckProjectiles( Scene, Actor.GameObject );
@@ -360,43 +429,106 @@ public sealed partial class Titanfall2TitanKit
 
 	void DeployIonTripwire( Ray aim, GameObject attacker )
 	{
-		var targetHit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( aim.Position, aim.Position + aim.Forward.Normal * 720f )
-			.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Grenade );
-		var dropOrigin = targetHit.Hit ? targetHit.EndPosition + targetHit.Normal * 12f : targetHit.EndPosition;
-		var floor = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( dropOrigin + Vector3.Up * 32f, dropOrigin - Vector3.Up * 420f )
-			.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Grenade );
-		var pos = floor.Hit ? floor.EndPosition + Vector3.Up * 12f : dropOrigin;
+		// Retail mp_titanability_laser_trip.nut: throws 3 destructible pylons (left/center/right, max 9 per Ion)
+		// linked by OBB laser tripwires that detonate together (400u flat blast, 200 Pilot / 1500 Titan).
+		var existing = Scene.GetAllComponents<Titanfall2IonTripwire>()
+			.Where( m => m.IsValid() && m.OwnerTitan == Actor )
+			.OrderBy( m => m.CreatedAt )
+			.ToList();
+		while ( existing.Count > 6 )
+		{
+			existing[0].GameObject.Destroy();
+			existing.RemoveAt( 0 );
+		}
 
+		var forward = aim.Forward.Normal;
+		forward = new Vector3( forward.x, forward.y, MathF.Min( forward.z, -0.15f ) ).Normal;
+		var right = Vector3.Cross( forward, Vector3.Up );
+		right = right.LengthSquared > 0.01f ? right.Normal : Actor.WorldRotation.Right;
+
+		(Vector3 Dir, float Speed)[] throws =
+		[
+			((forward - right * 0.42f).Normal, 1100f),
+			(forward, 880f),
+			((forward + right * 0.42f).Normal, 1100f)
+		];
+
+		var group = new List<Titanfall2IonTripwire>( 3 );
+		var origin = ResolvePilotedUtilityOrigin( aim, new Vector3( 46f, 0f, -14f ) );
 		using var scope = Scene.Push();
-		var go = new GameObject( false, "TF2 Ion Laser Tripwire" ) { WorldPosition = pos };
-		go.Flags |= GameObjectFlags.NotSaved;
-		var mine = go.AddComponent<Titanfall2IonTripwire>();
-		mine.OwnerTitan = Actor;
-		mine.Attacker = attacker;
-		mine.Weapon = GameObject;
-		mine.MountIdent = Actor.MountIdent ?? "titanfall2";
-		if ( Networking.IsActive ) go.NetworkSpawn( true, null );
-		else go.Enabled = true;
+		foreach ( var (dir, speed) in throws )
+		{
+			var go = new GameObject( false, "TF2 Ion Laser Tripwire" )
+			{
+				WorldPosition = origin,
+				WorldRotation = Rotation.FromYaw( Rotation.LookAt( dir ).Yaw() )
+			};
+			go.Flags |= GameObjectFlags.NotSaved;
+			var mine = go.AddComponent<Titanfall2IonTripwire>();
+			mine.OwnerTitan = Actor;
+			mine.Attacker = attacker;
+			mine.Weapon = GameObject;
+			mine.MountIdent = Actor.MountIdent ?? "titanfall2";
+			mine.Velocity = dir * speed;
+			mine.Group = group;
+			group.Add( mine );
+			if ( Networking.IsActive ) go.NetworkSpawn( true, null );
+			else go.Enabled = true;
+		}
 	}
 
 	void TriggerToneSonarPulse( Ray aim )
 	{
-		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( aim.Position, aim.Position + aim.Forward.Normal * 1800f )
+		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( aim.Position, aim.Position + aim.Forward.Normal * 6000f )
 			.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
 		var center = hit.EndPosition;
+		if ( Titanfall2TitanDefense.TryFind( Scene, aim.Position, center, 4f, Actor.GameObject, out var shield, out var shieldPoint, out _ ) )
+		{
+			shield.AbsorbHitscan( new Titanfall2DefenseShot( 0f, 0f, 0f, Refire: false ), aim.Position.Distance( shieldPoint ), Actor.GameObject, GameObject, shieldPoint );
+			return;
+		}
 		var sonarRegistry = Scene.GetSystem<Titanfall2SonarRegistry>();
 
 		foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>().ToArray() )
 		{
 			if ( !npc.IsValid() || npc == Actor || npc.Dead || !Actor.IsHostileToFaction( npc.Faction ) ) continue;
 			if ( npc.WorldPosition.Distance( center ) > SonarRadius ) continue;
-			sonarRegistry?.Reveal( npc.GameObject, 6.0f );
+			sonarRegistry?.Reveal( npc.GameObject, 5.0f );
 			if ( !_trackers.ContainsKey( npc ) && _trackers.Count >= 64 ) continue;
 			_trackers[npc] = _trackers.GetValueOrDefault( npc ).Add( Time.Now );
 			ShowTrackedTarget( npc );
 		}
+		if ( Actor.AttackPlayers && !Actor.Friendly )
+		{
+			foreach ( var player in Scene.GetAllComponents<PlayerController>().ToArray() )
+			{
+				if ( !player.IsValid() || !player.Active || player.WorldPosition.Distance( center ) > SonarRadius ) continue;
+				sonarRegistry?.Reveal( player.GameObject, 5.0f );
+				RegisterPlayerTrackerMark( player );
+			}
+		}
 
 		SpawnSonarVisualRpc( center );
+	}
+
+	Vector3 ResolvePilotedUtilityOrigin( Ray aim, Vector3 localOffset )
+	{
+		if ( !Application.IsHeadless && !Application.IsDedicatedServer
+			&& Actor.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } pilot } )
+		{
+			var eyePose = pilot.EyeTransform;
+			var eyePos = aim.Position.IsFinite ? aim.Position : eyePose.Position;
+			var candidate = Titanfall2TitanMuzzleRules.ComputeFallbackFirstPersonMuzzle( eyePose, localOffset );
+			var clearance = Titanfall2CollisionQueries.Run(
+				Scene.Trace.Ray( eyePos, candidate ).Radius( 4f )
+					.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ),
+				Titanfall2TraceMask.Grenade );
+			return Titanfall2TitanMuzzleRules.ResolveClearedMuzzleOrigin(
+				eyePos, candidate, Titanfall2TitanMuzzleRules.MaxFirstPersonMuzzleDistance,
+				clearance.Hit, clearance.StartedSolid, clearance.EndPosition, clearance.Normal );
+		}
+		var forward = aim.Forward.LengthSquared > 0.01f ? aim.Forward.Normal : Actor.WorldRotation.Forward;
+		return Eye + forward * 32f;
 	}
 
 	void LaunchScorchCanister( Ray aim, GameObject attacker )
@@ -419,7 +551,7 @@ public sealed partial class Titanfall2TitanKit
 			|| !Titanfall2ParticleFactory.TryCreate( go, mount, definition, out _, out _ ) )
 			Titanfall2CombatEffects.Burst( go, new Color( 1f, 0.55f, 0.18f ), 24, 90, 26, 1.0f );
 		var cleanup = go.AddComponent<TemporaryEffect>();
-		cleanup.DestroyAfterSeconds = 1.3f;
+		cleanup.DestroyAfterSeconds = 2.0f;
 		cleanup.WaitForChildEffects = false;
 		go.Enabled = true;
 	}
@@ -438,59 +570,234 @@ public sealed partial class Titanfall2TitanKit
 
 }
 
-/// <summary>Proximity laser mine deployed by Ion's Slot 3 Utility ability (Laser Tripwire).</summary>
+/// <summary>Thrown destructible laser pylon deployed in linked 3-pylon groups by Ion's Laser Tripwire.</summary>
 [Hide]
-public sealed class Titanfall2IonTripwire : Component
+public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 {
-	const float ArmDelay = 0.4f;
-	const float TriggerRadius = 150f;
-	const float BlastRadius = 260f;
-	const float Lifetime = 10f;
+	const float ArmDelay = 1.0f;
+	const float TriggerHalfWidth = 36f;
+	const float BlastRadius = 400f;
+	const float Lifetime = 12f;
+	const float MaxHealth = 300f;
+	const float EmitterHeight = 45f;
+	const string ClipClosedIdle = "trip_wire_closed_idle";
+	const string ClipOpen = "trip_wire_closed_to_open";
+	const string ClipOpenIdle = "trip_wire_open_idle";
 
 	[Property] public Titanfall2Npc OwnerTitan { get; set; }
 	[Property] public GameObject Attacker { get; set; }
 	[Property] public GameObject Weapon { get; set; }
 	[Property] public string MountIdent { get; set; } = "titanfall2";
 
+	internal Vector3 Velocity;
+	internal List<Titanfall2IonTripwire> Group;
+	internal double CreatedAt { get; private set; }
+	[Sync( SyncFlags.FromHost )] public bool Planted { get; private set; }
+
+	float _health = MaxHealth;
 	TimeUntil _armed;
 	TimeUntil _expiry;
 	bool _detonated;
+	SkinnedModelRenderer _pylonRenderer;
+	bool _pylonIdleStarted;
+	bool _pylonOpened;
+	bool _pylonOpenIdle;
+	TimeUntil _pylonOpenEnds;
+	LineRenderer _beamLine;
+	GameObject _beamObject;
 
 	protected override void OnStart()
 	{
+		CreatedAt = Time.NowDouble;
 		_armed = ArmDelay;
 		_expiry = Lifetime;
+		var collider = GameObject.AddComponent<SphereCollider>();
+		collider.Radius = 18f;
 		if ( Application.IsHeadless || Application.IsDedicatedServer ) return;
 		var visual = new GameObject( GameObject, false, "TF2 Ion Tripwire Pylon" );
 		visual.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		visual.LocalTransform = global::Transform.Zero;
-		var model = Titanfall2GameplayVisuals.GetModel( $"mount://{MountIdent}/{Titanfall2UtilityPresentation.TripwireModel}.visual.vmdl" );
-		if ( model is not null && !model.IsError ) visual.AddComponent<ModelRenderer>().Model = model;
+		// titan_trip_wire.mdl bindpose is Maya Y-up; its authored sequences (trip_wire_*) rotate
+		// ja_c_propGun into Source Z-up and unfold the tripod legs upon planting.
+		var model = Titanfall2GameplayVisuals.GetModel( $"mount://{MountIdent}/{Titanfall2UtilityPresentation.TripwireModel}.vmdl" );
+		if ( model is not null && !model.IsError )
+		{
+			_pylonRenderer = visual.AddComponent<SkinnedModelRenderer>();
+			_pylonRenderer.Model = model;
+			_pylonRenderer.UseAnimGraph = false;
+			_pylonRenderer.Sequence.Blending = false;
+		}
 		var particle = visual.AddComponent<Titanfall2PlasmaFlight>();
 		particle.MountIdent = MountIdent;
 		particle.EffectName = Titanfall2UtilityPresentation.TripwireBase;
 		visual.Enabled = true;
+		SyncPylonAnimation();
 		var light = GameObject.AddComponent<PointLight>();
 		light.LightColor = new Color( 1f, 0.25f, 0.15f ) * 2.5f;
 		light.Radius = 120f;
 		light.Shadows = false;
 	}
 
+	void SyncPylonAnimation()
+	{
+		if ( !_pylonRenderer.IsValid() || !_pylonRenderer.SceneModel.IsValid() ) return;
+		if ( Planted )
+		{
+			if ( !_pylonOpened )
+			{
+				_pylonOpened = true;
+				_pylonIdleStarted = true;
+				_pylonRenderer.Sequence.Name = ClipOpen;
+				_pylonRenderer.Sequence.Looping = false;
+				_pylonRenderer.Sequence.Time = 0f;
+				_pylonRenderer.Sequence.PlaybackRate = 1f;
+				_pylonOpenEnds = MathF.Max( 0.25f, _pylonRenderer.Sequence.Duration );
+			}
+			else if ( !_pylonOpenIdle && _pylonOpenEnds <= 0f )
+			{
+				_pylonOpenIdle = true;
+				_pylonRenderer.Sequence.Name = ClipOpenIdle;
+				_pylonRenderer.Sequence.Looping = true;
+				_pylonRenderer.Sequence.Time = 0f;
+				_pylonRenderer.Sequence.PlaybackRate = 1f;
+			}
+			return;
+		}
+		if ( _pylonIdleStarted ) return;
+		_pylonIdleStarted = true;
+		_pylonRenderer.Sequence.Name = ClipClosedIdle;
+		_pylonRenderer.Sequence.Looping = true;
+		_pylonRenderer.Sequence.Time = 0f;
+		_pylonRenderer.Sequence.PlaybackRate = 1f;
+	}
+
+	public void OnDamage( in DamageInfo damage )
+	{
+		if ( !Networking.IsHost || IsProxy || _detonated || damage is null || !float.IsFinite( damage.Damage ) || damage.Damage <= 0f ) return;
+		if ( OwnerTitan.IsValid() && damage.Attacker == OwnerTitan.GameObject ) return;
+		_health -= damage.Damage;
+		if ( _health <= 0f ) DetonateGroup();
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( Application.IsHeadless || Application.IsDedicatedServer ) return;
+		SyncPylonAnimation();
+		if ( !Planted || Group is null ) return;
+		var index = Group.IndexOf( this );
+		if ( index < 0 || index + 1 >= Group.Count ) return;
+		var neighbor = Group[index + 1];
+		if ( !neighbor.IsValid() || !neighbor.Planted ) return;
+		if ( !_beamObject.IsValid() )
+		{
+			_beamObject = new GameObject( GameObject, false, "TF2 Ion Tripwire Beam" );
+			_beamObject.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			_beamLine = _beamObject.AddComponent<LineRenderer>();
+			_beamLine.UseVectorPoints = true;
+			_beamLine.Width = 5f;
+			_beamLine.Color = new Color( 1f, 0.22f, 0.12f, 0.95f );
+			_beamLine.Additive = true;
+			_beamLine.CastShadows = false;
+			_beamObject.Enabled = true;
+		}
+		_beamLine.VectorPoints = [WorldPosition + WorldRotation.Up * EmitterHeight, neighbor.WorldPosition + neighbor.WorldRotation.Up * EmitterHeight];
+	}
+
 	protected override void OnFixedUpdate()
 	{
 		if ( !Networking.IsHost || IsProxy || _detonated ) return;
+		if ( !Planted )
+		{
+			StepFlight();
+			return;
+		}
 		if ( _expiry <= 0 ) { Detonate(); return; }
 		if ( _armed > 0 || !OwnerTitan.IsValid() ) return;
+
+		// Check both pylon proximity and linked tripwire laser segment against hostile NPCs and Players.
+		Titanfall2IonTripwire neighbor = null;
+		if ( Group is not null )
+		{
+			var idx = Group.IndexOf( this );
+			if ( idx >= 0 && idx + 1 < Group.Count && Group[idx + 1] is { IsValid: true, Planted: true } next )
+				neighbor = next;
+		}
+		var segA = WorldPosition + WorldRotation.Up * EmitterHeight;
+		var segB = neighbor.IsValid() ? neighbor.WorldPosition + neighbor.WorldRotation.Up * EmitterHeight : segA;
 
 		foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>() )
 		{
 			if ( !npc.IsValid() || npc == OwnerTitan || npc.Dead || !OwnerTitan.IsHostileToFaction( npc.Faction ) ) continue;
-			if ( npc.WorldPosition.Distance( WorldPosition ) <= TriggerRadius )
+			var center = npc.WorldPosition + Vector3.Up * MathF.Min( npc.BodyHeight * 0.5f, 48f );
+			if ( DistanceToSegment( center, segA, segB ) <= TriggerHalfWidth + npc.BodyRadius )
 			{
-				Detonate();
+				DetonateGroup();
 				return;
 			}
 		}
+		if ( OwnerTitan.AttackPlayers && !OwnerTitan.Friendly )
+		{
+			foreach ( var player in Scene.GetAllComponents<PlayerController>() )
+			{
+				if ( !player.IsValid() || !player.Active ) continue;
+				var center = player.WorldPosition + Vector3.Up * 36f;
+				if ( DistanceToSegment( center, segA, segB ) <= TriggerHalfWidth + player.BodyRadius )
+				{
+					DetonateGroup();
+					return;
+				}
+			}
+		}
+	}
+
+	void StepFlight()
+	{
+		var dt = Time.Delta;
+		var gravity = Vector3.Down * 1600f;
+		var start = WorldPosition;
+		var end = start + Velocity * dt + gravity * (0.5f * dt * dt);
+		var trace = Scene.Trace.Ray( start, end ).Radius( 6f ).WithoutTags( "trigger", "projectile" );
+		if ( OwnerTitan.IsValid() ) trace = trace.IgnoreGameObjectHierarchy( OwnerTitan.GameObject );
+		var hit = Titanfall2CollisionQueries.Run( trace, Titanfall2TraceMask.Grenade );
+		if ( !hit.StartedSolid && Titanfall2TitanDefense.TryFind( Scene, start, hit.EndPosition, 6f, Attacker, out _, out var shieldPoint, out var shieldNormal ) )
+		{
+			WorldPosition = shieldPoint + shieldNormal * 8f;
+			Velocity = -Velocity * 0.25f;
+			return;
+		}
+		if ( hit.Hit || hit.StartedSolid )
+		{
+			var normal = hit.Normal.LengthSquared > 0.25f ? hit.Normal.Normal : Vector3.Up;
+			WorldPosition = hit.EndPosition;
+			WorldRotation = Titanfall2TetherRules.AlignUpToSurface( normal, WorldRotation );
+			Velocity = Vector3.Zero;
+			Planted = true;
+			_armed = ArmDelay;
+			_expiry = Lifetime;
+			return;
+		}
+		WorldPosition = end;
+		Velocity += gravity * dt;
+	}
+
+	static float DistanceToSegment( Vector3 point, Vector3 a, Vector3 b )
+	{
+		var ab = b - a;
+		var lenSq = ab.LengthSquared;
+		if ( lenSq <= 0.001f ) return point.Distance( a );
+		var t = Math.Clamp( Vector3.Dot( point - a, ab ) / lenSq, 0f, 1f );
+		return point.Distance( a + ab * t );
+	}
+
+	void DetonateGroup()
+	{
+		if ( Group is { Count: > 0 } )
+		{
+			foreach ( var member in Group.ToArray() )
+				if ( member.IsValid() ) member.Detonate();
+			return;
+		}
+		Detonate();
 	}
 
 	void Detonate()
@@ -500,17 +807,27 @@ public sealed class Titanfall2IonTripwire : Component
 
 		var attacker = Attacker.IsValid() ? Attacker : OwnerTitan?.GameObject;
 		var weapon = Weapon.IsValid() ? Weapon : GameObject;
+		// Retail mp_titanability_laser_trip.nut: flat 400u blast (no falloff), 200 Pilot / 1500 Titan, DF_ELECTRICAL.
 		foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>().ToArray() )
 		{
 			if ( !npc.IsValid() || npc == OwnerTitan || npc.Dead ) continue;
 			if ( OwnerTitan.IsValid() && !OwnerTitan.IsHostileToFaction( npc.Faction ) ) continue;
-			var dist = npc.WorldPosition.Distance( WorldPosition );
-			if ( dist > BlastRadius ) continue;
-			var falloff = 1f - 0.5f * (dist / BlastRadius);
-			var dmg = (npc.IsTitan ? 1500f : 220f) * falloff;
+			if ( npc.WorldPosition.Distance( WorldPosition ) > BlastRadius ) continue;
+			var dmg = npc.IsTitan ? 1500f : 200f;
 			var info = new DamageInfo( dmg, attacker, weapon ) { Origin = WorldPosition, Position = npc.WorldPosition + Vector3.Up * 36f };
-			info.Tags.Add( "blast" );
-			Titanfall2HostDamage.Deal( (IDamageable)npc, info );
+			info.Tags.Add( "explosion" ); info.Tags.Add( "shock" );
+			Titanfall2HostDamage.Deal( (Component.IDamageable)npc, info );
+		}
+		if ( OwnerTitan.IsValid() && OwnerTitan.AttackPlayers && !OwnerTitan.Friendly )
+		{
+			foreach ( var player in Scene.GetAllComponents<PlayerController>().ToArray() )
+			{
+				if ( !player.IsValid() || !player.Active || player.WorldPosition.Distance( WorldPosition ) > BlastRadius ) continue;
+				if ( player.GameObject.GetComponentInParent<Component.IDamageable>() is not { } damageable ) continue;
+				var info = new DamageInfo( 200f, attacker, weapon ) { Origin = WorldPosition, Position = player.WorldPosition + Vector3.Up * 36f };
+				info.Tags.Add( "explosion" ); info.Tags.Add( "shock" );
+				Titanfall2HostDamage.Deal( damageable, info );
+			}
 		}
 
 		PlayBlastRpc();

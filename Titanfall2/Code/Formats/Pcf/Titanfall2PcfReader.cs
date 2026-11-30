@@ -305,6 +305,10 @@ static class Titanfall2PcfReader
 			definition.RotationRateMinimum = initializer.GetFloat( "rotation_speed_random_min", 0f );
 			definition.RotationRateMaximum = initializer.GetFloat( "rotation_speed_random_max", definition.RotationRateMinimum );
 		}
+		else if ( function.Equals( "Normal Align to CP", StringComparison.OrdinalIgnoreCase ) )
+		{
+			definition.NormalAlignToControlPoint = true;
+		}
 		else if ( function.Equals( "Scalar Random", StringComparison.OrdinalIgnoreCase ) )
 		{
 			var minimum = initializer.GetFloat( "min", 0f );
@@ -611,6 +615,10 @@ static class Titanfall2PcfReader
 		{
 			definition.Renderer |= Titanfall2ParticleRenderer.Model;
 			definition.ModelName = NormalizeModelName( renderer.GetString( "sequence 0 model" ) );
+			definition.OrientModelZToNormal = renderer.GetBool( "orient model z to normal", false );
+			definition.ModelPitchDegrees = renderer.GetFloat( "Model-space pitch degrees", 0f );
+			definition.ModelYawDegrees = renderer.GetFloat( "Model-space yaw degrees", 0f );
+			definition.ModelRollDegrees = renderer.GetFloat( "Model-space roll degrees", 0f );
 		}
 		else if ( function.Contains( "light source", StringComparison.OrdinalIgnoreCase ) && !renderer.GetBool( "mute", false ) )
 		{
@@ -1056,6 +1064,11 @@ internal sealed class Titanfall2ParticleDefinition
 	internal List<ParticleDistanceRemapDefinition> DistanceRemaps { get; } = [];
 	internal List<ParticleColorRemapDefinition> ColorRemaps { get; } = [];
 	internal string ModelName { get; set; }
+	internal bool NormalAlignToControlPoint { get; set; }
+	internal bool OrientModelZToNormal { get; set; }
+	internal float ModelPitchDegrees { get; set; }
+	internal float ModelYawDegrees { get; set; }
+	internal float ModelRollDegrees { get; set; }
 	internal float LightRadiusScale { get; set; } = 1f;
 	internal float LightColorScale { get; set; } = 1f;
 	internal bool LightColorByAlpha { get; set; }

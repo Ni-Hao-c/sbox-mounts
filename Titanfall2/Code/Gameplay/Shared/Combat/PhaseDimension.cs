@@ -300,15 +300,37 @@ internal static class Titanfall2PhaseDimension
 
 		if ( overlappedTitan.IsValid() )
 		{
-			var recoilDmg = kit is { RoninBlocking: true } ? 500f : 1500f;
-			var sourceObj = ronin.IsHostileToFaction( overlappedTitan.Faction ) ? overlappedTitan.GameObject : null;
-			var recoil = new DamageInfo( recoilDmg, sourceObj, sourceObj )
+			var dist = ronin.WorldPosition.Distance( overlappedTitan.WorldPosition );
+			var pushDir = (ronin.WorldPosition - overlappedTitan.WorldPosition).WithZ( 0f );
+			pushDir = pushDir.LengthSquared > 0.01f ? pushDir.Normal : -ronin.WorldRotation.Forward;
+			if ( dist < 64f )
 			{
-				Origin = overlappedTitan.WorldPosition,
-				Position = ronin.WorldPosition + Vector3.Up * 96f
-			};
-			recoil.Tags.Add( "phase-recoil" );
-			Titanfall2HostDamage.Deal( (Component.IDamageable)ronin, recoil );
+				// Retail sh_phase_shift.gnut:247-266: exiting inside <64u of another Titan kills Ronin unless Sword Blocking.
+				if ( kit is { RoninBlocking: true } )
+				{
+					var sourceObj = ronin.IsHostileToFaction( overlappedTitan.Faction ) ? overlappedTitan.GameObject : null;
+					var recoil = new DamageInfo( 500f, sourceObj, sourceObj )
+					{
+						Origin = overlappedTitan.WorldPosition,
+						Position = ronin.WorldPosition + Vector3.Up * 96f
+					};
+					recoil.Tags.Add( "phase-recoil" );
+					Titanfall2HostDamage.Deal( (Component.IDamageable)ronin, recoil );
+					ronin.ApplyTitanKnockback( pushDir * 600f );
+				}
+				else
+				{
+					var sourceObj = ronin.IsHostileToFaction( overlappedTitan.Faction ) ? overlappedTitan.GameObject : ronin.GameObject;
+					ronin.ForceKillTitanInternal( sourceObj, sourceObj );
+					return telefrags;
+				}
+			}
+			else
+			{
+				// Retail sh_phase_shift.gnut:385-394: >=64u pushes both Titans apart with zero self-damage.
+				ronin.ApplyTitanKnockback( pushDir * 600f );
+				overlappedTitan.ApplyTitanKnockback( -pushDir * 600f );
+			}
 		}
 
 		if ( !overlappedTitan.IsValid() && !check.StartedSolid ) return telefrags;

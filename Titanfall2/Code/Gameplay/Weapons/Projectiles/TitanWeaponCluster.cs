@@ -66,7 +66,7 @@ public sealed class Titanfall2TitanCluster : Component
 		foreach ( var obj in Scene.FindInPhysics( new Sphere( origin, radius ) ) )
 		{
 			if ( obj.GetComponentInParent<IDamageable>() is not Component receiver ) continue;
-			if ( _ignore.IsValid() && (receiver.GameObject == _ignore || receiver.GameObject.IsDescendant( _ignore )) ) continue;
+			if ( !Settings.DamageOwner && _ignore.IsValid() && (receiver.GameObject == _ignore || receiver.GameObject.IsDescendant( _ignore )) ) continue;
 			foreach ( var collider in obj.GetComponents<Collider>() )
 			{
 				if ( collider.IsTrigger ) continue;
@@ -80,13 +80,14 @@ public sealed class Titanfall2TitanCluster : Component
 		{
 			if ( !receiver.IsValid() || receiver is not IDamageable damageable ) continue;
 			var sight = Scene.Trace.Ray( origin, sample.Point ).WithoutTags( "trigger", "projectile" );
-			if ( _ignore.IsValid() ) sight = sight.IgnoreGameObjectHierarchy( _ignore );
+			if ( !Settings.DamageOwner && _ignore.IsValid() ) sight = sight.IgnoreGameObjectHierarchy( _ignore );
 			var hit = Titanfall2CollisionQueries.Run( sight, Titanfall2TraceMask.Grenade );
 			if ( hit.StartedSolid || (hit.Hit && hit.GameObject != sample.Object
 				&& hit.GameObject?.GetComponentInParent<IDamageable>() != damageable) ) continue;
 			var heavy = receiver.GameObject.GetComponentInParent<Titanfall2Npc>() is { IsTitan: true };
+			var falloff = Titanfall2Projectile.ComputeSplashFalloff( sample.Distance, Settings.SplashInnerRadius, radius );
 			var damage = new DamageInfo( (heavy ? Settings.SplashTitanDamage : Settings.SplashDamage)
-				* (1 - sample.Distance / radius), _attacker, _weapon ) { Origin = origin, Position = sample.Point };
+				* falloff, _attacker, _weapon ) { Origin = origin, Position = sample.Point };
 			damage.Tags.Add( "explosion" ); damage.Tags.Add( "projectile" );
 			Titanfall2HostDamage.Deal( damageable, damage );
 		}

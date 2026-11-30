@@ -55,9 +55,11 @@ internal static class Titanfall2TitanOffhandCatalog
 			"models/weapons/titan_vortex_blocker/atpov_vortexblocker.mdl",
 			HolsterPrimary: false,
 			AttachChassisArms: true,
-			DrawClips: ["draw_seq", "vortex_start_seq"],
-			ActiveClips: ["idle_seq", "vortex_idle_seq", "charge_seq"],
-			FireClips: ["attack_seq", "vortex_throw_seq", "holster_seq"],
+			// idle_seq/charge_seq/attack_seq in atpov_vortexblocker.mdl are STUDIO_DELTA (0x15/0x16)
+			// and draw_seq lowers the hand; use the non-delta pullout/hold/release sequences.
+			DrawClips: ["toss_prep_pullout_seq", "reload_seq", "vortex_start_seq"],
+			ActiveClips: ["sprint_seq", "ads_in_seq", "vortex_idle_seq"],
+			FireClips: ["melee_seq", "holster_seq", "vortex_throw_seq"],
 			HolsterClips: ["holster_seq", "vortex_end_seq"],
 			PrimaryAttachment: "vortex_center",
 			SustainedEffectFp: "wpn_vortex_chargingCP_titan_FP",
@@ -70,9 +72,9 @@ internal static class Titanfall2TitanOffhandCatalog
 			"models/weapons/titan_vortex_blocker/atpov_vortexblocker_scorch.mdl",
 			HolsterPrimary: false,
 			AttachChassisArms: true,
-			DrawClips: ["draw_seq", "vortex_start_seq"],
-			ActiveClips: ["idle_seq", "vortex_idle_seq", "charge_seq"],
-			FireClips: ["attack_seq"],
+			DrawClips: ["toss_prep_pullout_seq", "reload_seq", "vortex_start_seq"],
+			ActiveClips: ["sprint_seq", "ads_in_seq", "vortex_idle_seq"],
+			FireClips: ["melee_seq", "holster_seq"],
 			HolsterClips: ["holster_seq", "vortex_end_seq"],
 			PrimaryAttachment: "muzzle_flash",
 			SustainedEffectFp: "P_wpn_HeatShield_FP",
@@ -164,10 +166,11 @@ internal static class Titanfall2TitanOffhandCatalog
 			HolsterPrimary: false,
 			AttachChassisArms: false,
 			DrawClips: ["draw_seq"],
-			ActiveClips: ["attack_seq", "idle_seq"],
+			ActiveClips: ["charge_seq", "idle_seq"],
 			FireClips: ["attack_seq"],
 			HolsterClips: ["holster_seq"],
 			PrimaryAttachment: "muzzle_flash",
+			SustainedEffectFp: "P_wpn_monarch_charge_v1",
 			BurstEffectFp: "P_wpn_monarch_mflash_v1" ),
 
 		[Titanfall2TitanOffhandKind.IonLaserShot] = new(
@@ -176,10 +179,11 @@ internal static class Titanfall2TitanOffhandCatalog
 			HolsterPrimary: false,
 			AttachChassisArms: false,
 			DrawClips: ["draw_seq"],
-			ActiveClips: ["attack_seq", "idle_seq"],
+			ActiveClips: ["charge_seq", "idle_seq"],
 			FireClips: ["attack_seq"],
 			HolsterClips: ["holster_seq"],
 			PrimaryAttachment: "muzzle_flash",
+			SustainedEffectFp: "P_handlaser_charge",
 			BurstEffectFp: "P_handlaser_charge" ),
 
 		[Titanfall2TitanOffhandKind.ToneTrackerRockets] = new(
@@ -234,9 +238,9 @@ internal static class Titanfall2TitanOffhandCatalog
 			"models/weapons/titan_vortex_blocker/atpov_vortexblocker.mdl",
 			HolsterPrimary: false,
 			AttachChassisArms: true,
-			DrawClips: ["draw_seq"],
-			ActiveClips: ["attack_seq", "idle_seq"],
-			FireClips: ["attack_seq"],
+			DrawClips: ["toss_prep_pullout_seq", "reload_seq"],
+			ActiveClips: ["toss_seq", "sprint_seq"],
+			FireClips: ["melee_seq", "toss_seq"],
 			HolsterClips: ["holster_seq"],
 			PrimaryAttachment: "muzzle_flash",
 			BurstEffectFp: "P_wpn_muzzleflash_smr_FP" ),
@@ -244,7 +248,7 @@ internal static class Titanfall2TitanOffhandCatalog
 		[Titanfall2TitanOffhandKind.TitanPunch] = new(
 			Titanfall2TitanOffhandKind.TitanPunch,
 			"models/weapons/empty_handed/atpov_emptyhand.mdl",
-			HolsterPrimary: true,
+			HolsterPrimary: false,
 			AttachChassisArms: true,
 			DrawClips: [],
 			ActiveClips: ["melee_seq", "melee_dash_seq"],
@@ -286,7 +290,7 @@ internal static class Titanfall2TitanOffhandCatalog
 	{
 		if ( coreChargingOrActive )
 		{
-			return kit switch
+			var coreKind = kit switch
 			{
 				Chassis.Ion => Titanfall2TitanOffhandKind.IonLaserCore,
 				Chassis.Scorch => Titanfall2TitanOffhandKind.ScorchFlameCore,
@@ -294,6 +298,7 @@ internal static class Titanfall2TitanOffhandCatalog
 				Chassis.Northstar => Titanfall2TitanOffhandKind.NorthstarFlightCore,
 				_ => Titanfall2TitanOffhandKind.None
 			};
+			if ( coreKind != Titanfall2TitanOffhandKind.None ) return coreKind;
 		}
 		if ( !guardActive ) return Titanfall2TitanOffhandKind.None;
 		return kit switch

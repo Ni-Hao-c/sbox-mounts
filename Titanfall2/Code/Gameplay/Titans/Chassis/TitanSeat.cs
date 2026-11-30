@@ -6,6 +6,7 @@ internal static class Titanfall2TitanDriveRules
 	internal const float Gravity = 1000f;
 	internal const float MaxFallSpeed = 1200f;
 	internal const float MaxTurnRateDegrees = 280f;
+	const float TurnInterpolationArcToleranceDegrees = 0.5f;
 
 	internal static float ChassisDashSpeed( Titanfall2TitanKit.Chassis kit ) => kit switch
 	{
@@ -22,6 +23,32 @@ internal static class Titanfall2TitanDriveRules
 		var step = MathF.Abs( desired ) > MathF.Abs( minStep ) ? desired : minStep;
 		var maxStep = MaxTurnRateDegrees * deltaTime;
 		return Math.Clamp( step, -maxStep, maxStep );
+	}
+
+	/// <summary>
+	/// Returns the uninterpolated chassis target rotation while FixedUpdate transform interpolation
+	/// catches up to a seat turn step, keeping camera aim aligned with pilot.EyeAngles.
+	/// </summary>
+	internal static Rotation ResolveCameraChassisRotation(
+		Rotation currentWorldRotation,
+		bool isFixedUpdate,
+		bool hasTurnTarget,
+		Rotation turnStartRotation,
+		Rotation turnTargetRotation,
+		double now,
+		double turnInterpEndTime )
+	{
+		if ( isFixedUpdate || !hasTurnTarget || !double.IsFinite( now ) || !double.IsFinite( turnInterpEndTime ) )
+			return currentWorldRotation;
+		if ( now >= turnInterpEndTime ) return currentWorldRotation;
+
+		var stepDegrees = turnStartRotation.Distance( turnTargetRotation );
+		if ( stepDegrees <= 0.0001f ) return currentWorldRotation;
+
+		var fromStart = turnStartRotation.Distance( currentWorldRotation );
+		var toTarget = currentWorldRotation.Distance( turnTargetRotation );
+		var onInterpolationArc = fromStart + toTarget <= stepDegrees + TurnInterpolationArcToleranceDegrees;
+		return onInterpolationArc ? turnTargetRotation : currentWorldRotation;
 	}
 
 	internal static Vector3 SlideDisplacement( Vector3 remaining, Vector3 hitNormal )
@@ -43,6 +70,7 @@ internal static class Titanfall2TitanDriveRules
 /// <summary>Frame input snapshot captured by Titanfall2PilotInputInterceptor in Stage.StartUpdate while piloting a Titan.</summary>
 internal readonly record struct Titanfall2TitanCockpitInput(
 	bool OffensePressed,
+	bool OffenseDown,
 	bool DefensePressed,
 	bool DefenseDown,
 	bool UtilityPressed,
@@ -114,6 +142,10 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	bool _hasInterceptedInput;
 	bool _cockpitInputYielded;
 	Titanfall2TitanCockpitInput _interceptedInput;
+	Rotation _turnStartRotation;
+	Rotation _turnTargetRotation;
+	double _turnInterpEndTime;
+	bool _hasTurnTarget;
 
 	/// <summary>Only players currently in Pilot Combat State (Jump Kit equipped) may embark a Titan.</summary>
 	public static bool HasPilotCombatState( PlayerController player ) =>
@@ -237,6 +269,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_hasInterceptedInput = false;
 		_interceptedInput = default;
 		var kit = Actor?.GetComponent<Titanfall2TitanKit>();
+		kit?.CancelCharge();
 		kit?.ClearIonInput();
 		kit?.ClearPrimaryAdsInput();
 		kit?.ClearHoldDefenseInput();
@@ -300,7 +333,10 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		if ( Actor.GetComponent<Titanfall2TitanKit>() is { } kit )
 		{
 			var isIon = kit.Kit == Titanfall2TitanKit.Chassis.Ion;
+			var isMonarch = kit.Kit == Titanfall2TitanKit.Chassis.Monarch;
+			var isLegion = kit.Kit == Titanfall2TitanKit.Chassis.Legion;
 			var offensePressed = hasInput ? frameInput.OffensePressed : (!string.IsNullOrWhiteSpace( OffenseAction ) && Input.Pressed( OffenseAction ));
+			var offenseDown = hasInput ? frameInput.OffenseDown : (!string.IsNullOrWhiteSpace( OffenseAction ) && Input.Down( OffenseAction ));
 			var defensePressed = hasInput ? frameInput.DefensePressed
 				: ((!string.IsNullOrWhiteSpace( EffectiveDefenseAction ) && Input.Pressed( EffectiveDefenseAction ))
 					|| (!string.IsNullOrWhiteSpace( EffectiveDefenseAltAction ) && Input.Pressed( EffectiveDefenseAltAction )));
@@ -315,14 +351,17 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			if ( isIon )
 			{
 				kit.SetIonInput( pilot, aim, adsDown, defenseDown );
-				if ( offensePressed && !kit.TryOffense( aim, pilot.GameObject ) )
-					SetMessage( kit.LastOffenseFailure ?? "激光肩炮未就绪", 2 );
+				kit.UpdateCockpitChargeInput( pilot, aim, offensePressed, offenseDown, defensePressed: false, defenseDown: false );
+				if ( offensePressed && kit.ActiveCharge == Titanfall2TitanChargeKind.None && kit.LastOffenseFailure is not null )
+					SetMessage( kit.LastOffenseFailure, 2 );
 			}
 			else
 			{
 				// Retail Legion Predator Cannon uses attack_button_presses_ads: holding LMB also spins up the barrel.
-				var primaryAdsInput = adsDown || (kit.Kit == Titanfall2TitanKit.Chassis.Legion && Input.Down( "attack1" ));
+				var primaryAdsInput = adsDown || (isLegion && Input.Down( "attack1" ));
 				kit.SetPrimaryAdsInput( pilot, primaryAdsInput );
+				if ( isMonarch || isLegion )
+					kit.UpdateCockpitChargeInput( pilot, aim, offensePressed, offenseDown, defensePressed, defenseDown );
 				if ( Titanfall2TitanChassisCatalog.Get( kit.Kit ).HoldDefense )
 				{
 					kit.SetHoldDefenseInput( pilot, aim, defenseDown );
@@ -331,9 +370,18 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 				}
 				else
 				{
-					if ( offensePressed && !kit.TryOffense( aim, pilot.GameObject ) )
+					if ( isLegion )
+					{
+						if ( offensePressed && !kit.IsLegionPowerShotCharging && kit.LastOffenseFailure is not null )
+							SetMessage( kit.LastOffenseFailure, 2 );
+					}
+					else if ( offensePressed && !kit.TryOffense( aim, pilot.GameObject ) )
+					{
 						SetMessage( kit.LastOffenseFailure ?? "战术技能冷却中", 2 );
-					if ( defensePressed && !kit.TryDefense( aim, pilot.GameObject ) )
+					}
+					if ( !isMonarch && defensePressed && !kit.TryDefense( aim, pilot.GameObject ) )
+						SetMessage( "防御技能冷却中", 2 );
+					else if ( isMonarch && defensePressed && kit.ActiveCharge == Titanfall2TitanChargeKind.None && kit.DefenseRemaining > 0f )
 						SetMessage( "防御技能冷却中", 2 );
 				}
 			}
@@ -362,7 +410,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			}
 
 			if ( smokePressed && !kit.TryElectricSmoke( pilot.GameObject ) )
-				SetMessage( "反铁驭电子烟幕冷却中", 2 );
+				SetMessage( kit.SmokeCharges <= 0 ? "反铁驭电子烟幕充能中（核心达 20% 获 1 发）" : "反铁驭电子烟幕冷却中", 2 );
 
 			if ( meleePressed )
 			{
@@ -377,12 +425,14 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			{
 				var move = Input.AnalogMove;
 				_dashDirection = (pilot.EyeTransform.Rotation * (move.LengthSquared > 0.01f ? move : Vector3.Forward)).WithZ( 0 ).Normal;
-				_dashTime = 0.24f;
+				_dashTime = kit.Kit is Titanfall2TitanKit.Chassis.Northstar or Titanfall2TitanKit.Chassis.Ronin ? 0.16f : 0.22f;
 				_phaseDashActive = false;
 			}
 		}
 		if ( Input.Pressed( "reload" ) ) Actor.StartReload();
-		if ( Input.Down( "attack1" ) ) Actor.Fire( aim, pilot.GameObject, piloted: true );
+		var coreAuto = core is { SwordCoreActive: true } or { FlightCoreActive: true };
+		var wantsFire = Actor.PrimaryAutomatic || coreAuto ? Input.Down( "attack1" ) : Input.Pressed( "attack1" );
+		if ( wantsFire ) Actor.Fire( aim, pilot.GameObject, piloted: true );
 	}
 
 	protected override void OnFixedUpdate()
@@ -397,14 +447,26 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		IsDriving = false;
 		DriveVelocity = Vector3.Zero;
 		PauseAiNavigation();
+		var kit = Actor.GetComponent<Titanfall2TitanKit>();
+		var turnScale = kit.IsValid() ? kit.CurrentTurnRateMultiplier : 1f;
 		var angles = pilot.EyeAngles;
-		var turn = Titanfall2TitanDriveRules.ComputeTurnStep( angles.yaw, Time.Delta );
+		var turn = Titanfall2TitanDriveRules.ComputeTurnStep( angles.yaw, Time.Delta * turnScale );
 		if ( MathF.Abs( turn ) > 0.001f )
 		{
-			WorldRotation *= Rotation.FromYaw( turn );
+			var beforeTurn = WorldRotation;
+			var afterTurn = beforeTurn * Rotation.FromYaw( turn );
+			WorldRotation = afterTurn;
+			_turnStartRotation = beforeTurn;
+			_turnTargetRotation = afterTurn;
+			_turnInterpEndTime = Time.NowDouble + Time.Delta;
+			_hasTurnTarget = true;
 			pilot.EyeAngles = angles.WithYaw( angles.yaw - turn );
 		}
-		TickDriveLocomotion( pilot, Actor.GetComponent<Titanfall2TitanKit>() );
+		else if ( _hasTurnTarget && Time.NowDouble >= _turnInterpEndTime )
+		{
+			_hasTurnTarget = false;
+		}
+		TickDriveLocomotion( pilot, kit );
 	}
 
 	internal bool TryDrive( Vector3 displacement )
@@ -461,8 +523,8 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 
 		if ( hovering )
 		{
-			var targetZ = _hoverOriginZ + (flightCore ? 220f : 160f);
-			var desiredStep = Math.Clamp( (targetZ - current.z) * 3.8f, -120f, 280f ) * dt;
+			var targetZ = _hoverOriginZ + (flightCore ? 420f : 320f);
+			var desiredStep = Math.Clamp( (targetZ - current.z) * 3.8f, -140f, 450f ) * dt;
 			var lift = TraceHull( hull, current, current + Vector3.Up * desiredStep, DrivingMask, phasing );
 			WorldPosition = lift.StartedSolid ? current : lift.EndPosition;
 			_verticalVelocity = 0;
@@ -586,6 +648,13 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		if ( !emergency )
 		{
 			if ( IsTransitioning || Actor is not { Active: true, TitanCanAct: true, IsInTermination: false } ) return false;
+			var kit = Actor.GetComponent<Titanfall2TitanKit>();
+			var core = Actor.GetComponent<Titanfall2TitanCore>();
+			if ( kit is { IsHovering: true } or { IsLegionPowerShotCharging: true } || core is { FlightCoreActive: true } || (core is { IsCharging: true } && kit is { Kit: Titanfall2TitanKit.Chassis.Scorch }) )
+			{
+				SetMessage( "滞空或蓄力期间无法离舱", 2 );
+				return false;
+			}
 			if ( !TryFindExit( pilot, out _ ) || !TryStandForInteraction() ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }
 			return BeginBoardingAnimation( pilot, disembarking: true );
 		}
@@ -611,6 +680,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		SeatSerial++;
 		_reentryDelay = 1.65f;
 		StopDriveLocomotion( releaseStance: true );
+		Actor?.GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
 		_dashTime = 0;
 		_phaseDashActive = false;
 		_verticalVelocity = 0;

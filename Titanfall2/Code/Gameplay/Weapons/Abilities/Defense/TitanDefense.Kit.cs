@@ -124,23 +124,31 @@ public sealed partial class Titanfall2TitanKit
 		{
 			if ( round.Projectile is { } projectile )
 			{
+				var clampedRemaining = projectile.Settings.FuseSeconds > 0
+					? Math.Clamp( projectile.Remaining, 0.1f, Titanfall2TitanDefense.VortexTimedExplosiveFuseLimit )
+					: Math.Clamp( projectile.Remaining, 0.1f, 12f );
 				var settings = projectile.Settings with
 				{
-					Lifetime = Math.Clamp( projectile.Remaining, 0.1f, 12 ),
-					FuseSeconds = projectile.Settings.FuseSeconds > 0 ? MathF.Max( 0.1f, projectile.Remaining ) : 0
+					Lifetime = clampedRemaining,
+					FuseSeconds = projectile.Settings.FuseSeconds > 0 ? clampedRemaining : 0
 				};
-				Titanfall2Projectile.Launch( Scene, new Ray( origin, direction ), settings, projectile.Damage,
+				var refireDir = direction.WithAimCone( Titanfall2TitanDefense.VortexRefireSpreadDegrees * 0.35f, Titanfall2TitanDefense.VortexRefireSpreadDegrees * 0.35f );
+				Titanfall2Projectile.Launch( Scene, new Ray( origin, refireDir ), settings, projectile.Damage,
 					projectile.TitanDamage, attacker, GameObject, Actor.GameObject, projectile.Profile, projectile.NpcFired );
 				continue;
 			}
 			var shot = round.Shot;
-			var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( origin, origin + direction * Math.Clamp( shot.Range, 128, 16384 ) )
+			// Retail _vortex.nut:1068-1073: refires caught bullets in a 7-degree cone with Vortex's 35 Pilot / 140 Titan damage (0.25x shotgun).
+			var spreadDir = direction.WithAimCone( Titanfall2TitanDefense.VortexRefireSpreadDegrees, Titanfall2TitanDefense.VortexRefireSpreadDegrees );
+			var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( origin, origin + spreadDir * Math.Clamp( shot.Range, 128, 16384 ) )
 				.IgnoreGameObjectHierarchy( Actor.GameObject ).UseHitboxes().UseHitPosition().WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
 			if ( !Titanfall2TitanDefense.TryInterceptHitscan( Scene, ref hit, attacker, GameObject, shot ) )
 			{
 				var tags = new TagSet(); tags.Add( "bullet" ); tags.Add( "vortex_refire" );
-				Titanfall2HostDamage.ShootBullet( hit, shot.At( origin.Distance( hit.HitPosition ), hit.GameObject?.GetComponentInParent<Titanfall2Npc>() is { IsTitan: true } ),
-					shot.Force, attacker, GameObject, tags );
+				var isHeavy = hit.GameObject?.GetComponentInParent<Titanfall2Npc>() is { IsTitan: true };
+				var ratio = shot.IsShotgunPellet ? Titanfall2TitanDefense.VortexShotgunDamageRatio : 1f;
+				var refireDamage = (isHeavy ? Titanfall2TitanDefense.VortexRefireTitanDamage : Titanfall2TitanDefense.VortexRefirePilotDamage) * ratio;
+				Titanfall2HostDamage.ShootBullet( hit, refireDamage, shot.Force, attacker, GameObject, tags );
 			}
 			PlayVortexRefire( origin, new BaseCombatWeapon.ShotEffect( hit.EndPosition, hit.Hit, hit.Normal, hit.GameObject, hit.Surface ) );
 		}
@@ -151,12 +159,19 @@ public sealed partial class Titanfall2TitanKit
 	{
 		if ( !Networking.IsHost || !DefenseVolumeActive ) return;
 		if ( Kit == Chassis.Legion ) { DamageGunShield( shot.At( distance, true ), point, projectileOrBlast: false ); return; }
-		if ( Kit == Chassis.Scorch ) { PresentDefenseImpact( point, DefenseFacing, Titanfall2DefensePresentation.Hit.Bullet ); return; }
-		if ( shot.Refire && _capturedRounds.Count < Titanfall2TitanDefense.VortexCapacity )
+		if ( Kit == Chassis.Scorch )
 		{
-			// Preserve the host damage at capture for both armor classes; do not trust
-			// original client hit claims or apply the incoming distance falloff twice.
-			var captured = shot with { Damage = shot.At( distance, false ), TitanDamage = shot.At( distance, true ), Profile = default, NpcFired = false };
+			ApplyShieldVortexDrain( shot.VortexDrain );
+			PresentDefenseImpact( point, DefenseFacing, Titanfall2DefensePresentation.Hit.Bullet );
+			return;
+		}
+		ApplyShieldVortexDrain( shot.VortexDrain );
+		if ( shot.Refire )
+		{
+			// Retail _vortex.nut caps caught rounds at 32, cycling oldest out once full.
+			if ( _capturedRounds.Count >= Titanfall2TitanDefense.VortexCapacity )
+				_capturedRounds.RemoveAt( 0 );
+			var captured = shot with { Damage = Titanfall2TitanDefense.VortexRefirePilotDamage, TitanDamage = Titanfall2TitanDefense.VortexRefireTitanDamage, Profile = default, NpcFired = false };
 			_capturedRounds.Add( new( captured, null, attacker, weapon ) );
 			CapturedAmmo = _capturedRounds.Count;
 		}
@@ -172,16 +187,42 @@ public sealed partial class Titanfall2TitanKit
 			DamageGunShield( direct + MathF.Max( 0, projectile.Settings.SplashTitanDamage > 0 ? projectile.Settings.SplashTitanDamage : projectile.Settings.SplashDamage ), point );
 			return;
 		}
-		if ( Kit == Chassis.Scorch ) { PresentDefenseImpact( point, DefenseFacing, Titanfall2DefensePresentation.Hit.ProjectileOrBlast ); return; }
+		if ( Kit == Chassis.Scorch )
+		{
+			ApplyShieldVortexDrain( projectile.Settings.VortexDrain );
+			PresentDefenseImpact( point, DefenseFacing, Titanfall2DefensePresentation.Hit.ProjectileOrBlast );
+			return;
+		}
+		ApplyShieldVortexDrain( projectile.Settings.VortexDrain );
 		// A remote satchel has no valid detonation controller after ownership changes;
 		// it is absorbed without a refire payload in this first-stage implementation.
-		if ( !projectile.Settings.VortexAbsorbOnly && projectile.Settings.Behavior != Titanfall2ProjectileBehavior.RemoteCharge
-			&& _capturedRounds.Count < Titanfall2TitanDefense.VortexCapacity )
+		if ( !projectile.Settings.VortexAbsorbOnly && projectile.Settings.Behavior != Titanfall2ProjectileBehavior.RemoteCharge )
 		{
+			if ( _capturedRounds.Count >= Titanfall2TitanDefense.VortexCapacity )
+				_capturedRounds.RemoveAt( 0 );
 			_capturedRounds.Add( new( default, projectile, attacker, weapon ) );
 			CapturedAmmo = _capturedRounds.Count;
 		}
 		PresentDefenseImpact( point, DefenseFacing, Titanfall2DefensePresentation.Hit.ProjectileOrBlast );
+	}
+
+	internal void ApplyShieldVortexDrain( float fraction )
+	{
+		if ( !Networking.IsHost || !float.IsFinite( fraction ) || fraction <= 0f ) return;
+		var clamped = Math.Clamp( fraction, 0f, 1f );
+		if ( Kit == Chassis.Ion )
+		{
+			var loss = (int)MathF.Ceiling( Titanfall2IonEnergy.Maximum * clamped );
+			_ionEnergy.Drain( loss );
+			SharedEnergy = _ionEnergy.Count;
+			if ( DefenseVolumeActive && SharedEnergy <= 0 ) ReleaseDefenseVolume( true, DefenseAim() );
+		}
+		else if ( Kit == Chassis.Scorch )
+		{
+			ThermalShieldMeter = MathF.Max( 0f, ThermalShieldMeter - clamped );
+			_thermalRechargeDelay = ThermalRechargeDelay;
+			if ( DefenseVolumeActive && ThermalShieldMeter <= 0f ) { ClearDefenseVolume(); GuardRemaining = 0f; }
+		}
 	}
 
 	internal void DamageGunShield( float damage, Vector3 point, bool projectileOrBlast = true )

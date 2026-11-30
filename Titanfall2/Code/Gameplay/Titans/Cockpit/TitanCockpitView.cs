@@ -188,7 +188,9 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 
 		var primaryZoom = kit.IsValid() ? Math.Clamp( kit.PrimaryZoomFraction, 0f, 1f ) : 0f;
 		var adsFov = Titanfall2TitanAdsRules.ResolveCockpitAdsFov( actor?.AdsFov ?? 55f, kit?.Kit ?? Chassis.None, kit?.LegionLongRangeMode == true );
-		var baseFov = float.Lerp( CockpitFieldOfView, adsFov, primaryZoom );
+		var baseFov = kit is { IsAimZoomCharging: true }
+			? Titanfall2TitanChargeRules.LaserZoomFov
+			: float.Lerp( CockpitFieldOfView, adsFov, primaryZoom );
 		var phaseFov = kit is { IsPhasing: true } ? 10f : 0f;
 		var flightFov = core is { FlightCoreActive: true } ? 6f : 0f;
 		var targetFov = baseFov + dashVisual * 6f + phaseFov + flightFov + sprint * (1f - primaryZoom) * 3f;
@@ -291,7 +293,7 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 		{
 			_weaponVisual.WorldTransform = viewModelCamera.ToWorld( localWeapon.ToLocal( global::Transform.Zero ) );
 			if ( !hidePrimary && Seat?.Actor is { IsValid: true } actor )
-				FlushPendingWeaponEffects( actor );
+				FlushPendingWeaponEffects( actor, viewModelCamera );
 		}
 
 		SetOverlayVisible( cockpitReady, weaponReady && !hidePrimary );
@@ -303,6 +305,8 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 		if ( _renderer.IsValid() ) _renderer.RenderOptions.Overlay = cockpit;
 		if ( _weaponRenderer.IsValid() ) _weaponRenderer.RenderOptions.Overlay = weapon;
 		if ( _armsRenderer.IsValid() ) _armsRenderer.RenderOptions.Overlay = weapon;
+		if ( _legionGunShieldFp.IsValid() ) _legionGunShieldFp.Enabled = weapon;
+		if ( _legionPowerShotGlowFp.IsValid() ) _legionPowerShotGlowFp.Enabled = weapon;
 	}
 
 	void HideExterior( CameraComponent camera )

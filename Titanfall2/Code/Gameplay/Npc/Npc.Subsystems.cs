@@ -223,9 +223,23 @@ public sealed partial class Titanfall2Npc
 	internal void PrepareSmartCore( int capacity )
 	{
 		if ( !Networking.IsHost || IsProxy ) return;
-		Rounds = Math.Max( Rounds, capacity );
-		Reloading = false;
+		// Retail mp_titancore_siege_mode.nut sets ammo_no_remove_from_clip without refilling rounds.
 		_nextShot = 0;
+	}
+
+	internal void ApplyTitanKnockback( Vector3 impulse )
+	{
+		if ( !Networking.IsHost || IsProxy || Dead || !IsTitan || !impulse.IsFinite || impulse.LengthSquared < 1f ) return;
+		var kit = GetComponent<Titanfall2TitanKit>();
+		var ogreResist = kit is { Kit: Titanfall2TitanKit.Chassis.Scorch or Titanfall2TitanKit.Chassis.Legion } ? 0.75f : 1f;
+		var scaled = impulse * ogreResist;
+		if ( Seat is { IsValid: true, IsOccupied: true } )
+		{
+			Seat.ApplyKnockbackImpulse( scaled );
+			return;
+		}
+		// Unpiloted AI Titan: perform a bounded swept horizontal shove through Seat collision rules.
+		Seat?.TryDrive( scaled.WithZ( 0f ) * 0.14f );
 	}
 
 	internal bool TryConsumeTitanAbilityRounds( int count )

@@ -66,7 +66,7 @@ public sealed partial class Titanfall2TitanKit
 		var core = Actor.GetComponent<Titanfall2TitanCore>();
 		if ( core is { IsCharging: true } ) return false;
 		if ( core is { IsActive: true, BlocksPrimary: true, SwordCoreActive: false } ) return false;
-		if ( core is { SwordCoreActive: true } && action is not (Titanfall2TitanAiAction.Melee or Titanfall2TitanAiAction.Defense or Titanfall2TitanAiAction.Utility or Titanfall2TitanAiAction.Smoke) ) return false;
+		if ( core is { SwordCoreActive: true } && action is not (Titanfall2TitanAiAction.Melee or Titanfall2TitanAiAction.Offense or Titanfall2TitanAiAction.Defense or Titanfall2TitanAiAction.Utility or Titanfall2TitanAiAction.Smoke) ) return false;
 		if ( IsPhasing && action != Titanfall2TitanAiAction.Defense ) return false;
 		if ( action is Titanfall2TitanAiAction.Offense or Titanfall2TitanAiAction.Utility or Titanfall2TitanAiAction.Melee )
 		{

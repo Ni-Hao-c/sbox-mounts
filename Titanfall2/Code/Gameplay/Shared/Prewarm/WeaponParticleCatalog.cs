@@ -26,7 +26,9 @@ public partial class Titanfall2Mount
 		if ( name.StartsWith( "P_wpn_meteor_wave", StringComparison.OrdinalIgnoreCase ) || name == "P_wpn_meteor_wall" ) return "particles/wpn_xo_meteor_wall.pcf";
 		if ( name.StartsWith( "P_meteor_trap_", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_xo_meteor_trap.pcf";
 		if ( name.StartsWith( "P_arcwave_exp", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_xo_arcwave.pcf";
-		if ( name.StartsWith( "P_muzzleflash_predator", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_muzzleflash_xo_predator.pcf";
+		if ( name.StartsWith( "P_muzzleflash_predator", StringComparison.OrdinalIgnoreCase )
+			|| name.StartsWith( "P_predator_barrel_blur", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_muzzleflash_xo_predator.pcf";
+		if ( name.StartsWith( "P_titan_gun_shield_", StringComparison.OrdinalIgnoreCase ) ) return "particles/anti_titan_shield_fx.pcf";
 		if ( name.StartsWith( "wpn_mflash_xo_rocket_shoulder", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_muzzleflash_xo_rocket_sh.pcf";
 		if ( name.Equals( "P_FlightCore_trail", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_flightcore_trail.pcf";
 		if ( name.StartsWith( "P_SalvoCore_trail", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_salvocore_trail.pcf";
@@ -47,7 +49,7 @@ public partial class Titanfall2Mount
 		if ( name.StartsWith( "P_impact_exp_xsmll_", StringComparison.OrdinalIgnoreCase ) ) return "particles/impact_fx_exp_xs.pcf";
 		if ( name.StartsWith( "P_grenade_thermite", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_grenade_thermite.pcf";
 		if ( name.StartsWith( "P_wpn_grenade_gravity", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_grenade_gravity.pcf";
-		if ( name.StartsWith( "P_wpn_smk_electric_", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_smokescreen_elec.pcf";
+		if ( name.StartsWith( "P_wpn_smk_electric", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_smokescreen_elec.pcf";
 		if ( name.StartsWith( "Rocket_Smoke_SMR", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_rocket_fx.pcf";
 		if ( name.Equals( "wpn_grenade_frag", StringComparison.OrdinalIgnoreCase ) ) return "particles/wpn_grenade.pcf";
 		if ( name.Equals( "P_sup_spectre_death", StringComparison.OrdinalIgnoreCase ) ) return "particles/super_spectre_death.pcf";

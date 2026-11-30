@@ -26,24 +26,52 @@ public sealed partial class Titanfall2TitanCockpitView
 	int _meleeSwingSequence;
 
 	internal bool IsShowingFirstPersonDefense =>
-		_offhandRig.IsOverlayVisible
-		&& _offhandKind is Titanfall2TitanOffhandKind.IonVortex or Titanfall2TitanOffhandKind.ScorchThermalShield;
+		IsShowingFirstPersonGunShield
+		|| (_offhandRig.IsOverlayVisible
+			&& _offhandKind is Titanfall2TitanOffhandKind.IonVortex or Titanfall2TitanOffhandKind.ScorchThermalShield);
 
 	internal bool OffhandHolstersPrimary =>
 		_offhandRig.IsOverlayVisible
 		&& _offhandProfile is { HolsterPrimary: true };
 
-	internal bool TryGetFirstPersonOffhandMuzzle( out Vector3 position, out Rotation rotation )
+	internal bool TryGetFirstPersonOffhandMuzzle( out Vector3 position, out Rotation rotation ) =>
+		TryGetFirstPersonOffhandMuzzle( out position, out rotation, alternate: false );
+
+	internal bool TryGetFirstPersonOffhandMuzzle( out Vector3 position, out Rotation rotation, bool alternate )
 	{
 		position = default;
 		rotation = Rotation.Identity;
 		if ( !_offhandRig.IsOverlayVisible || _offhandProfile is null )
 			return false;
-		var anchor = ResolveOffhandAttachment( _offhandProfile, alternate: false );
+		var anchor = ResolveOffhandAttachment( _offhandProfile, alternate );
 		if ( !anchor.IsValid() || !anchor.WorldPosition.IsFinite ) return false;
 		position = anchor.WorldPosition;
 		rotation = anchor.WorldRotation;
 		return true;
+	}
+
+	internal bool TryGetFirstPersonOffhandMuzzle( Transform eyePose, out Vector3 position, out Rotation rotation, bool alternate = false )
+	{
+		position = default;
+		rotation = Rotation.Identity;
+		if ( !_offhandRig.IsValid || _offhandProfile is null || !eyePose.Position.IsFinite )
+			return false;
+
+		string[] candidates = alternate
+			? [_offhandProfile.SecondaryAttachment, _offhandProfile.PrimaryAttachment, "muzzle_flash", "muzzle_flash_2"]
+			: [_offhandProfile.PrimaryAttachment, "muzzle_flash", "vortex_center", "muzzle_flash_2"];
+
+		foreach ( var name in candidates )
+		{
+			if ( string.IsNullOrEmpty( name ) ) continue;
+			if ( !_offhandRig.TryReadCameraRelativeAttachment( name, out var relative ) ) continue;
+			var world = eyePose.ToWorld( relative );
+			if ( !world.Position.IsFinite ) continue;
+			position = world.Position;
+			rotation = world.Rotation;
+			return true;
+		}
+		return TryGetFirstPersonOffhandMuzzle( out position, out rotation, alternate );
 	}
 
 	internal void TriggerOffhandBurst( Titanfall2TitanOffhandKind kind, float duration = 0.85f, bool fireBurstFx = true, bool alternateMuzzle = false )
@@ -110,6 +138,15 @@ public sealed partial class Titanfall2TitanCockpitView
 		var coreActiveOrCharging = core.IsValid() && (core.IsCharging || core.IsActive);
 		var guardActive = kit.GuardRemaining > 0f && (kit.Kit != Chassis.Legion || kit.GunShieldHealth > 0f);
 		var sustainedKind = Titanfall2TitanOffhandCatalog.ActiveSustainedKind( kit.Kit, guardActive, kit.RoninBlocking, coreActiveOrCharging );
+		if ( sustainedKind == Titanfall2TitanOffhandKind.None )
+		{
+			sustainedKind = kit.ActiveCharge switch
+			{
+				Titanfall2TitanChargeKind.IonLaserShot => Titanfall2TitanOffhandKind.IonLaserShot,
+				Titanfall2TitanChargeKind.MonarchEnergySiphon => Titanfall2TitanOffhandKind.MonarchEnergySiphon,
+				_ => Titanfall2TitanOffhandKind.None
+			};
+		}
 
 		if ( _burstKind != Titanfall2TitanOffhandKind.None && _burstUntil <= 0f )
 			_burstKind = Titanfall2TitanOffhandKind.None;
@@ -382,6 +419,11 @@ public sealed partial class Titanfall2TitanCockpitView
 			renderer.CameraFadeNear = 0f;
 			renderer.CameraFadeFar = 0f;
 			renderer.DepthFeather = 0f;
+		}
+		foreach ( var renderer in go.GetComponentsInChildren<ParticleModelRenderer>( true ) )
+		{
+			renderer.RenderOptions.Game = false;
+			renderer.RenderOptions.Overlay = true;
 		}
 		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRefractionRenderer>( true ) )
 		{

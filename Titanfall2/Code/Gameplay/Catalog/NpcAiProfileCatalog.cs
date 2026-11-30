@@ -82,7 +82,7 @@ internal static class Titanfall2NpcAiProfileCatalog
 			Chassis.Northstar => ("mp_titanweapon_sniper", "mp_titanweapon_dumbfire_rockets", "mp_titanability_tether_trap", "mp_titanability_hover"),
 			Chassis.Tone => ("mp_titanweapon_sticky_40mm", "mp_titanweapon_tracker_rockets", "mp_titanability_particle_wall", "mp_titanability_sonar_pulse"),
 			Chassis.Scorch => ("mp_titanweapon_meteor", "mp_titanweapon_flame_wall", "mp_titanweapon_heat_shield", "mp_titanability_slow_trap"),
-			Chassis.Monarch => ("mp_titanweapon_xo16_shorty", "mp_titanweapon_salvo_rockets", "mp_titanweapon_stun_laser", "mp_titanability_rearm"),
+			Chassis.Monarch => ("mp_titanweapon_xo16_vanguard", "mp_titanweapon_salvo_rockets", "mp_titanweapon_stun_laser", "mp_titanability_rearm"),
 			_ => ("", "", "", "")
 		};
 		var primary = read( scripts.Item1 ); var offense = read( scripts.Item2 ); var defense = read( scripts.Item3 ); var utility = read( scripts.Item4 );

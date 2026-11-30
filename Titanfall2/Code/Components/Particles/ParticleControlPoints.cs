@@ -333,6 +333,16 @@ public sealed class Titanfall2ParticleGeometry : ParticleController
 				// frame, including rotation curves and the authored yaw flip.
 				if ( _definition.OrientationType == 2 )
 					particle.Angles = (Rotation.FromPitch( 90f ) * particle.Angles.ToRotation()).Angles();
+				else if ( Titanfall2ParticleFactory.HasModelOrientationOffset( _definition ) )
+				{
+					var modelRotation = Titanfall2ParticleFactory.ResolveModelParticleRotation(
+						_definition.OrientModelZToNormal,
+						_definition.NormalAlignToControlPoint,
+						_definition.ModelPitchDegrees,
+						_definition.ModelYawDegrees,
+						_definition.ModelRollDegrees );
+					particle.Angles = (particle.Angles.ToRotation() * modelRotation).Angles();
+				}
 				continue;
 			}
 			// Retail C_OP_RenderSpritesTrail (client 0x1806CE590) fades the
