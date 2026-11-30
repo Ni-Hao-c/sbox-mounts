@@ -4,7 +4,7 @@ HEADER
 }
 FEATURES
 {
-	#include "common/features.hlsl"
+	#include "sbox/common_features.slangh"
 }
 MODES
 {
@@ -14,7 +14,7 @@ COMMON
 {
 	#define S_TRANSLUCENT 1
 	#define S_RENDER_BACKFACES 1
-	#include "common/shared.hlsl"
+	#include "sbox/shared.slangh"
 }
 struct VertexInput
 {
@@ -26,7 +26,7 @@ struct VertexInput
 };
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 	float4 Overlay : TEXCOORD14;
 	float Blend : TEXCOORD15;
 };
@@ -53,7 +53,7 @@ VS
 }
 PS
 {
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 	#include "titanfall2_height_fog.hlsl"
 	Texture2D ParticleTexture < Attribute( "T2ParticleTexture" ); SrgbRead( true ); >;
 	Texture2D RampTexture < Attribute( "T2ParticleRamp" ); SrgbRead( true ); >;
@@ -96,7 +96,12 @@ PS
 			ComputeDirectLighting( lights, input ); CalculateIndirectLighting( lights, input );
 			texel.rgb *= lights.vDiffuse.rgb + lights.vIndirectDiffuse.rgb;
 		}
-		float4 fogged = DoAtmospherics( world, i.vPositionSs.xy, texel, Additive > 0.5 );
+		float4 fogged = texel;
+		if ( g_bFogEnabled )
+		{
+			if ( Additive > 0.5 ) fogged.a *= Fog::Transmittance( world, i.vPositionSs.xy );
+			else fogged.rgb = Fog::Apply( world, i.vPositionSs.xy, fogged.rgb );
+		}
 		texel.rgb = lerp( texel.rgb, fogged.rgb, saturate( FogStrength ) );
 		texel.rgb = lerp( texel.rgb, ApplyImportedHeightFog( texel.rgb, world, Additive > 0.5 ), saturate( FogStrength ) );
 		return float4( texel.rgb * texel.a, Additive > 0.5 ? 0 : texel.a );

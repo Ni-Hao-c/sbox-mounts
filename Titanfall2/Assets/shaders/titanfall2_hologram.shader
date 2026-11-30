@@ -5,7 +5,7 @@ HEADER
 
 FEATURES
 {
-	#include "common/features.hlsl"
+	#include "sbox/common_features.slangh"
 }
 
 MODES
@@ -17,25 +17,25 @@ COMMON
 {
 	#define S_TRANSLUCENT 1
 	#define S_RENDER_BACKFACES 1
-	#include "common/shared.hlsl"
-	#include "procedural.hlsl"
+	#include "sbox/shared.slangh"
+	#include "sbox/procedural.slangh"
 	#define CUSTOM_MATERIAL_INPUTS
 }
 
 struct VertexInput
 {
-	#include "common/vertexinput.hlsl"
+	#include "sbox/common_vertex_input.slangh"
 	float4 vColor : COLOR0 < Semantic( Color ); >;
 };
 
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 };
 
 VS
 {
-	#include "common/vertex.hlsl"
+	#include "sbox/vertex.slangh"
 	PixelInput MainVs( VertexInput v )
 	{
 		PixelInput i = ProcessVertex( v );
@@ -46,7 +46,7 @@ VS
 
 PS
 {
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 	CreateInputTexture2D( Albedo, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 0.15, 0.75, 1.00, 1.00 ) );
 	CreateInputTexture2D( Opacity, Linear, 8, "None", "_opacity", ",0/,0/0", Default4( 1.00, 1.00, 1.00, 1.00 ) );
 	CreateInputTexture2D( Emissive, Srgb, 8, "None", "_emissive", ",0/,0/0", Default4( 0.00, 0.00, 0.00, 1.00 ) );

@@ -8,8 +8,8 @@ MODES
 }
 COMMON
 {
-	#include "system.fxc"
-	#include "common.fxc"
+	#include "sbox/system.slangh"
+	#include "sbox/view.slangh"
 }
 CS
 {

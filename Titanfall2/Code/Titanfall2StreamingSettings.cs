@@ -26,12 +26,10 @@ static class Titanfall2StreamingSettings
 	public static readonly int TexturePrefetchMb = GetInt( "SBOX_TITANFALL2_TEXTURE_PREFETCH_MB", 128, 8, 1024 );
 	public static readonly int MaterialPrefetchWindow = GetInt( "SBOX_TITANFALL2_MATERIAL_PREFETCH_WINDOW", 4, 1, 16 );
 
-	// Upload the two largest lightmap channels as 16-bit textures: SkyB as BGR565 and RealTimeB as
-	// BGRA4444. The shader keeps sampling float4, so only precision changes (retail RealTimeB is
-	// 93.7-96.7% binary, SkyB loses ~1% of sky visibility) while the lightmap block drops from 17 to
-	// 13 bytes per texel - the bandwidth the world shader reads every pixel. 0 restores RGBA8888.
-	// With lightmap mips enabled, RealTimeB stays RGBA8888: native BGRA4444 lower mips are unreliable.
-	public static readonly bool Lightmap16Bit = GetBool( "SBOX_TITANFALL2_LIGHTMAP_16BIT", true );
+	// Borealis.Gpu maps BGR565 and BGRA4444 to Format.Unknown and replaces them with transparent
+	// placeholders, zeroing world sun visibility and compiled local lights. Default to RGBA8888;
+	// SBOX_TITANFALL2_LIGHTMAP_16BIT=1 remains available for A/B once Borealis supports 16-bit formats.
+	public static readonly bool Lightmap16Bit = GetBool( "SBOX_TITANFALL2_LIGHTMAP_16BIT", false );
 
 	// Frame-rate preset: one switch for the knobs that trade distant detail for submitted work.
 	// 0 leaves every knob at its own default, 60 is those same defaults, 120 raises the values

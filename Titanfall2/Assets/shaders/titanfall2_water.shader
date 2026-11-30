@@ -5,7 +5,7 @@ HEADER
 
 FEATURES
 {
-	#include "common/features.hlsl"
+	#include "sbox/common_features.slangh"
 }
 
 MODES
@@ -23,26 +23,26 @@ COMMON
 	// zero-alpha bank does not rewrite it through a filtered framebuffer copy.
 	#define BLEND_MODE_ALREADY_SET 1
 
-	#include "common/shared.hlsl"
-	#include "procedural.hlsl"
+	#include "sbox/shared.slangh"
+	#include "sbox/procedural.slangh"
 
 	#define CUSTOM_MATERIAL_INPUTS
 }
 
 struct VertexInput
 {
-	#include "common/vertexinput.hlsl"
+	#include "sbox/common_vertex_input.slangh"
 	float4 vColor : COLOR0 < Semantic( Color ); >;
 };
 
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 };
 
 VS
 {
-	#include "common/vertex.hlsl"
+	#include "sbox/vertex.slangh"
 
 	PixelInput MainVs( VertexInput v )
 	{
@@ -55,7 +55,7 @@ VS
 PS
 {
 	#define DEPTH_STATE_ALREADY_SET 1
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 	#include "titanfall2_height_fog.hlsl"
 	BoolAttribute( bWantsFBCopyTexture, true );
 	Texture2D g_tFrameBufferCopyTexture < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;

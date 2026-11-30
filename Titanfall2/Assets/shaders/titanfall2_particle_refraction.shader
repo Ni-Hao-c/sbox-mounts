@@ -4,7 +4,7 @@ HEADER
 }
 FEATURES
 {
-	#include "common/features.hlsl"
+	#include "sbox/common_features.slangh"
 }
 MODES
 {
@@ -14,7 +14,7 @@ COMMON
 {
 	#define S_TRANSLUCENT 1
 	#define S_RENDER_BACKFACES 1
-	#include "common/shared.hlsl"
+	#include "sbox/shared.slangh"
 }
 struct VertexInput
 {
@@ -25,7 +25,7 @@ struct VertexInput
 };
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 	float4 Basis : TEXCOORD14;
 };
 VS
@@ -41,7 +41,7 @@ VS
 }
 PS
 {
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 	Texture2D NormalMap < Attribute( "T2RefractNormal" ); SrgbRead( false ); >;
 	Texture2D OpacityMap < Attribute( "T2RefractOpacity" ); SrgbRead( false ); >;
 	Texture2D SceneColor < Attribute( "FrameBufferCopyTexture" ); SrgbRead( false ); >;

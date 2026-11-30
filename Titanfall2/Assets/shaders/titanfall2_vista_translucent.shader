@@ -5,7 +5,7 @@ HEADER
 
 FEATURES
 {
-	#include "common/features.hlsl"
+	#include "sbox/common_features.slangh"
 }
 
 MODES
@@ -18,26 +18,26 @@ COMMON
 	#define S_TRANSLUCENT 1
 	#define S_RENDER_BACKFACES 1
 
-	#include "common/shared.hlsl"
-	#include "procedural.hlsl"
+	#include "sbox/shared.slangh"
+	#include "sbox/procedural.slangh"
 
 	#define CUSTOM_MATERIAL_INPUTS
 }
 
 struct VertexInput
 {
-	#include "common/vertexinput.hlsl"
+	#include "sbox/common_vertex_input.slangh"
 	float4 vColor : COLOR0 < Semantic( Color ); >;
 };
 
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 };
 
 VS
 {
-	#include "common/vertex.hlsl"
+	#include "sbox/vertex.slangh"
 	#include "titanfall2_sky_projection.hlsl"
 
 	PixelInput MainVs( VertexInput v )
@@ -50,7 +50,7 @@ VS
 
 PS
 {
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 	#include "titanfall2_height_fog.hlsl"
 	float4 g_vT2Uv1RotScale < Default4( 1.0, 0.0, 0.0, 1.0 ); >;
 	float4 g_vT2Uv1Translate < Default4( 0.0, 0.0, 0.0, 0.0 ); >;

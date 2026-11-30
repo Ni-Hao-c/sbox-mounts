@@ -9,7 +9,7 @@ MODES
 }
 COMMON
 {
-	#include "postprocess/shared.hlsl"
+	#include "sbox/post/shared.slangh"
 	#include "titanfall2_display.hlsl"
 }
 struct VertexInput
@@ -37,7 +37,7 @@ VS
 PS
 {
 	DynamicCombo( D_T2_COLOR_LUT, 0..1, Sys( ALL ) );
-	#include "postprocess/common.hlsl"
+	#include "sbox/post/common.slangh"
 	Texture2D g_tColorBuffer < Attribute( "ColorBuffer" ); SrgbRead( true ); >;
 	Texture2D g_tExposure < Attribute( "T2ExposureTexture" ); SrgbRead( false ); >;
 	Texture2D g_tBloom < Attribute( "T2BloomTexture" ); SrgbRead( false ); >;

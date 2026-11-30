@@ -1,46 +1,35 @@
 // T2_MATERIAL_DECLARATIONS: ordinary and GPU-table paths share the same shading functions.
+// HEADER: Description = "Titanfall 2 default PBR shader";
 
-HEADER
-{
-	Description = "Titanfall 2 default PBR shader";
-}
+#include "sbox/pass.slangh"
 
-FEATURES
-{
-	#include "common/features.hlsl"
-	Feature( F_T2_PROP_AGGREGATE, 0..1, "Static prop aggregate material and probe table" );
-	Feature( F_T2_FAST_NORMAL, 0..1, "Equivalent tangent-frame normalization" );
-}
+Mode( Forward );
+Mode( Depth, S_MODE_DEPTH );
 
-MODES
-{
-	Forward();
-	Depth();
-}
+#include "sbox/common_features.slangh"
+Feature( F_T2_PROP_AGGREGATE, 0..1, "Static prop aggregate material and probe table" );
+Feature( F_T2_FAST_NORMAL, 0..1, "Equivalent tangent-frame normalization" );
 
-COMMON
-{
-	StaticCombo( S_T2_PROP_AGGREGATE, F_T2_PROP_AGGREGATE, Sys( ALL ) );
-	#define D_T2_MATERIAL_TABLE S_T2_PROP_AGGREGATE
+StaticCombo( S_T2_PROP_AGGREGATE, F_T2_PROP_AGGREGATE, Sys( ALL ) );
+#define D_T2_MATERIAL_TABLE S_T2_PROP_AGGREGATE
 #if S_T2_PROP_AGGREGATE
-	#define T2_MATERIAL_BUFFER_ATTRIBUTE "T2PropMaterials"
+#define T2_MATERIAL_BUFFER_PROP 1
 #endif
-	#ifndef S_ALPHA_TEST
-	#define S_ALPHA_TEST 0
-	#endif
-	#ifndef S_TRANSLUCENT
-	#define S_TRANSLUCENT 0
-	#endif
-	
-	#include "common/shared.hlsl"
-	#include "procedural.hlsl"
+#ifndef S_ALPHA_TEST
+#define S_ALPHA_TEST 0
+#endif
+#ifndef S_TRANSLUCENT
+#define S_TRANSLUCENT 0
+#endif
 
-	#define CUSTOM_MATERIAL_INPUTS
-}
+#include "sbox/shared.slangh"
+#include "sbox/procedural.slangh"
+
+#define CUSTOM_MATERIAL_INPUTS
 
 struct VertexInput
 {
-	#include "common/vertexinput.hlsl"
+	#include "sbox/common_vertex_input.slangh"
 	float4 vColor : COLOR0 < Semantic( Color ); >;
 	uint nT2InstanceIndex : SV_InstanceID;
 #if S_T2_PROP_AGGREGATE
@@ -50,7 +39,7 @@ struct VertexInput
 
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 	float3 vPositionOs : TEXCOORD14;
 	float3 vNormalOs : TEXCOORD15;
 	float4 vTangentUOs_flTangentVSign : TANGENT	< Semantic( TangentU_SignV ); >;
@@ -59,11 +48,14 @@ struct PixelInput
 	nointerpolation uint nT2MaterialId : TEXCOORD13;
 };
 
-VS
-{
-	#include "common/vertex.hlsl"
+#if ( PROGRAM == VFX_PROGRAM_VS )
+	#include "sbox/vertex.slangh"
 
-	PixelInput MainVs( VertexInput v )
+	// Borealis leaves $Globals unbound on GPU-driven PassModules, so only depth-only runs GPU-driven;
+	// Forward stays classic so $Globals (UncompressedTangentFrame, T2PropSkyColor, local lights, fog) binds.
+	GpuDrivenVariant( S_MODE_DEPTH && S_T2_PROP_AGGREGATE && !D_CS_VERTEX_ANIMATION && !D_BAKED_LIGHTING_FROM_LIGHTMAP );
+
+	PixelInput DefaultVertex( VertexInput v )
 	{
 		PixelInput i = ProcessVertex( v );
 		i.vVertexColor *= float4( SrgbGammaToLinear( v.vColor.rgb ), v.vColor.a );
@@ -80,14 +72,35 @@ VS
 		VS_DecodeObjectSpaceNormalAndTangent( v, i.vNormalOs, i.vTangentUOs_flTangentVSign );
 		return FinalizeVertex( i );
 	}
-}
 
-PS
-{
+#if ( BOREALIS_GPU_DRIVEN )
+	#include "titanfall2_gpu_driven.hlsl"
+
+	struct GpuDrivenDepthOutput
+	{
+		float4 vPositionPs : SV_Position;
+	};
+
+	[shader( "vertex" )] GpuDrivenDepthOutput MainVs( uint nVertex : SV_VulkanVertexID, uint nInstance : SV_VulkanInstanceID )
+	{
+		uint2 vInstance = BorealisGpuDrivenInstance( nInstance );
+		uint4 vDraw = BorealisGpuDrivenDraw( vInstance.y );
+		GpuDrivenDepthOutput o;
+		o.vPositionPs = T2FetchDepthPositionPs( vDraw.x, nVertex, vInstance.x );
+		return o;
+	}
+#else
+	[shader( "vertex" )] PixelInput MainVs( VertexInput v ) { return DefaultVertex( v ); }
+#endif
+#endif // VS
+
+#if ( PROGRAM == VFX_PROGRAM_PS )
 	StaticCombo( S_T2_FAST_NORMAL, F_T2_FAST_NORMAL, Sys( ALL ) );
 	DynamicCombo( D_T2_SIMPLE_SURFACE, 0..1, Sys( ALL ) );
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 	#include "titanfall2_gpu_material_table.hlsl"
+
+	GpuDrivenVariant( S_MODE_DEPTH && S_T2_PROP_AGGREGATE );
 
 	CreateInputTexture2D( Albedo, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 1.00, 1.00, 1.00, 1.00 ) );
 	CreateInputTexture2D( Normal, Linear, 8, "None", "_norm", ",0/,0/0", Default4( 0.50, 0.50, 1.00, 1.00 ) );
@@ -217,7 +230,8 @@ float g_flUseVertexColor < Default( 0 ); >;
 	#define T2_HAS_PROBE_INDEX
 	#include "titanfall2_surface.hlsl"
 
-	float4 MainPs( PixelInput i ) : SV_Target0
+#if !( BOREALIS_GPU_DRIVEN && S_MODE_DEPTH )
+	[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 	{
 #if D_T2_MATERIAL_TABLE
 		g_nT2GpuMaterialId = i.nT2MaterialId;
@@ -273,4 +287,5 @@ float g_flUseVertexColor < Default( 0 ); >;
 		float4 shade = T2ShadeSurface( i, m, specular * g_vT2SpecularTint.rgb );
 		return shade;
 	}
-}
+#endif
+#endif // PS

@@ -5,7 +5,7 @@ HEADER
 
 FEATURES
 {
-	#include "vr_common_features.fxc"
+	#include "sbox/features.slangh"
 }
 
 MODES
@@ -15,7 +15,7 @@ MODES
 
 COMMON
 {
-	#include "common/shared.hlsl"
+	#include "sbox/shared.slangh"
 }
 
 struct VertexInput
@@ -29,7 +29,7 @@ struct VertexInput
 
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 };
 
 VS
@@ -50,7 +50,7 @@ VS
 
 PS
 {
-	#include "common/pixel.hlsl"
+	#include "sbox/pixel.slangh"
 
 	CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Material,10/10", Default4( 1, 1, 1, 1 ) );
 	Texture2D g_tColor < Channel( RGBA, Box( TextureColor ), Srgb ); SrgbRead( true ); OutputFormat( BC7 ); >;
@@ -80,8 +80,12 @@ PS
 		// independently of the destination's alpha blend.
 		color *= 1.0 + g_flParticleOverbright * g_flParticleAddSelf * i.vVertexColor.a;
 		bool additive = g_flParticleAdditive > 0.5;
-		float4 fogged = DoAtmospherics( worldPosition, i.vPositionSs.xy,
-			float4( color, opacity ), additive || g_flParticleAddSelf > 0 );
+		float4 fogged = float4( color, opacity );
+		if ( g_bFogEnabled )
+		{
+			if ( additive || g_flParticleAddSelf > 0 ) fogged.a *= Fog::Transmittance( worldPosition, i.vPositionSs.xy );
+			else fogged.rgb = Fog::Apply( worldPosition, i.vPositionSs.xy, fogged.rgb );
+		}
 		return float4( fogged.rgb * fogged.a, additive ? 0.0 : fogged.a );
 	}
 }

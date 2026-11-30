@@ -52,6 +52,8 @@ void T2ComputeDirectLighting( inout LightingTerms_t lighting, CombinerInput comb
 	float3 receiverNormal = ComputeShadowReceiverNormal( combiner.vPositionWs );
 	if ( !LightmappedLight::UsesLightmaps() && !ProbeLight::UsesProbes() )
 	{
+		// sbox/lighting.slangh evaluates sun CSM + contact shadows in PrepareSunShadow before ComputeDirectionalLight.
+		PrepareSunShadow( combiner, receiverNormal, false );
 		ComputeDirectionalLight( combiner, receiverNormal, lighting.vDiffuse.rgb, lighting.vSpecular.rgb, lighting.vTransmissive.rgb );
 		lighting.vDiffuse.rgb *= sunVisibility * T2DiffuseFresnel( combiner, -g_DirectionalLightDirection.xyz );
 		lighting.vSpecular.rgb *= sunVisibility;
@@ -106,7 +108,8 @@ float4 T2ShadeWithProbe( PixelInput i, Material m, T2LightProbeData probe, float
 	if ( DepthNormals::WantsDepthNormals() ) return DepthNormals::Output( m.Normal, m.Roughness, colour.a );
 	if ( g_bWireframeMode ) return g_vWireframeColor;
 	if ( ToolsVis::WantsToolsVis() ) return ShadingModelStandard::DoToolsVis( colour, m, lighting );
-	return DoAtmospherics( m.WorldPosition, m.ScreenPosition.xy, colour );
+	if ( g_bFogEnabled ) colour.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, colour.rgb );
+	return colour;
 }
 
 #endif

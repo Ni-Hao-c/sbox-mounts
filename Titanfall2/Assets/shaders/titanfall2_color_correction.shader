@@ -12,8 +12,8 @@ FEATURES
 }
 COMMON
 {
-	#include "postprocess/shared.hlsl"
-	#include "math_general.fxc"
+	#include "sbox/post/shared.slangh"
+	#include "sbox/math.slangh"
 }
 struct VertexInput
 {
@@ -39,7 +39,7 @@ VS
 }
 PS
 {
-	#include "postprocess/common.hlsl"
+	#include "sbox/post/common.slangh"
 	Texture2D g_tColorBuffer < Attribute( "ColorBuffer" ); SrgbRead( true ); >;
 	Texture3D g_tT2ColorLut < Attribute( "T2ColorLut" ); SrgbRead( false ); >;
 	float g_flT2ColorLutWeight < Attribute( "T2ColorLutWeight" ); Default( 0 ); >;

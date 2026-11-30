@@ -2,11 +2,9 @@ using Titanfall2;
 
 partial class MapLoader
 {
-	// G6a: upload the two largest lightmap channels as 16-bit formats. The shader keeps sampling
-	// float4 values, so only precision changes (on retail pages RealTimeB is 93.7-96.7% binary and
-	// loses ~0.2% on average, SkyB loses ~1% of its sky visibility), while the lightmap block drops
-	// from 17 B/px to 13 B/px. SBOX_TITANFALL2_LIGHTMAP_16BIT=0 restores the RGBA8888 upload for A/B
-	// and rollback. See PackBgr565/PackBgra4444 for the byte-order derivation.
+	// Optional 16-bit upload (BGR565 SkyB, BGRA4444 single-level RealTimeB; 17 -> 13 B/px).
+	// Off by default because Borealis.Gpu maps BGR565/BGRA4444 to Unknown (transparent); enable via
+	// SBOX_TITANFALL2_LIGHTMAP_16BIT=1 only on renderers that support 16-bit formats.
 	static bool Lightmap16Bit => Titanfall2StreamingSettings.Lightmap16Bit;
 
 	/// <summary>

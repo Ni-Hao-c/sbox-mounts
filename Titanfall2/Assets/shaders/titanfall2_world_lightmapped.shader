@@ -1,41 +1,31 @@
-HEADER
-{
-	Description = "Titanfall 2 baked-lightmapped opaque world shader";
-}
+// HEADER: Description = "Titanfall 2 baked-lightmapped opaque world shader";
 
-FEATURES
-{
-	#include "common/features.hlsl"
-	Feature( F_T2_WORLD_MATERIAL_TABLE, 0..1, "World material table" );
-}
+#include "sbox/pass.slangh"
 
-MODES
-{
-	Forward();
-	Depth();
-}
+Mode( Forward );
+Mode( Depth, S_MODE_DEPTH );
 
-COMMON
-{
-	StaticCombo( S_T2_WORLD_MATERIAL_TABLE, F_T2_WORLD_MATERIAL_TABLE, Sys( ALL ) );
-	#define D_T2_MATERIAL_TABLE S_T2_WORLD_MATERIAL_TABLE
-	#ifndef S_ALPHA_TEST
-	#define S_ALPHA_TEST 0
-	#endif
-	#ifndef S_TRANSLUCENT
-	#define S_TRANSLUCENT 0
-	#endif
+#include "sbox/common_features.slangh"
+Feature( F_T2_WORLD_MATERIAL_TABLE, 0..1, "World material table" );
 
-	#define S_UV2 1
-	#include "common/shared.hlsl"
-	#include "procedural.hlsl"
+StaticCombo( S_T2_WORLD_MATERIAL_TABLE, F_T2_WORLD_MATERIAL_TABLE, Sys( ALL ) );
+#define D_T2_MATERIAL_TABLE S_T2_WORLD_MATERIAL_TABLE
+#ifndef S_ALPHA_TEST
+#define S_ALPHA_TEST 0
+#endif
+#ifndef S_TRANSLUCENT
+#define S_TRANSLUCENT 0
+#endif
 
-	#define CUSTOM_MATERIAL_INPUTS
-}
+#define S_UV2 1
+#include "sbox/shared.slangh"
+#include "sbox/procedural.slangh"
+
+#define CUSTOM_MATERIAL_INPUTS
 
 struct VertexInput
 {
-	#include "common/vertexinput.hlsl"
+	#include "sbox/common_vertex_input.slangh"
 	float4 vColor : COLOR0 < Semantic( Color ); >;
 #if S_T2_WORLD_MATERIAL_TABLE
 	float nT2MaterialId : TEXCOORD9;
@@ -44,37 +34,61 @@ struct VertexInput
 
 struct PixelInput
 {
-	#include "common/pixelinput.hlsl"
+	#include "sbox/common_pixel_input.slangh"
 	float3 vPositionOs : TEXCOORD14;
 	float3 vNormalOs : TEXCOORD15;
 	float4 vTangentUOs_flTangentVSign : TANGENT < Semantic( TangentU_SignV ); >;
 	nointerpolation uint nT2MaterialId : TEXCOORD13;
 };
 
-VS
-{
-	#include "common/vertex.hlsl"
+#if ( PROGRAM == VFX_PROGRAM_VS )
+	#include "sbox/vertex.slangh"
 
-	PixelInput MainVs( VertexInput v )
+	// Depth/shadow/ID prepass does not sample per-page lightmaps, so all world pages merge into GPU-driven
+	// meshlets and 2-phase Hi-Z; Forward stays classic so each lightmap page binds its own page textures.
+	GpuDrivenVariant( S_MODE_DEPTH && !D_CS_VERTEX_ANIMATION && !D_BAKED_LIGHTING_FROM_LIGHTMAP );
+
+	PixelInput WorldVertex( VertexInput v )
 	{
 		PixelInput i = ProcessVertex( v );
 		i.vTextureCoords.zw = v.vTexCoord2;
 		i.vVertexColor *= float4( SrgbGammaToLinear( v.vColor.rgb ), v.vColor.a );
 		i.vPositionOs = v.vPositionOs.xyz;
 #if S_T2_WORLD_MATERIAL_TABLE
-		i.nT2MaterialId = v.nT2MaterialId;
+		i.nT2MaterialId = (uint)(v.nT2MaterialId + 0.5);
 #else
 		i.nT2MaterialId = 0;
 #endif
 		VS_DecodeObjectSpaceNormalAndTangent( v, i.vNormalOs, i.vTangentUOs_flTangentVSign );
 		return FinalizeVertex( i );
 	}
-}
 
-PS
-{
-	#include "common/pixel.hlsl"
+#if ( BOREALIS_GPU_DRIVEN )
+	#include "titanfall2_gpu_driven.hlsl"
+
+	struct GpuDrivenDepthOutput
+	{
+		float4 vPositionPs : SV_Position;
+	};
+
+	[shader( "vertex" )] GpuDrivenDepthOutput MainVs( uint nVertex : SV_VulkanVertexID, uint nInstance : SV_VulkanInstanceID )
+	{
+		uint2 vInstance = BorealisGpuDrivenInstance( nInstance );
+		uint4 vDraw = BorealisGpuDrivenDraw( vInstance.y );
+		GpuDrivenDepthOutput o;
+		o.vPositionPs = T2FetchDepthPositionPs( vDraw.x, nVertex, vInstance.x );
+		return o;
+	}
+#else
+	[shader( "vertex" )] PixelInput MainVs( VertexInput v ) { return WorldVertex( v ); }
+#endif
+#endif // VS
+
+#if ( PROGRAM == VFX_PROGRAM_PS )
+	#include "sbox/pixel.slangh"
 	#include "titanfall2_detail.hlsl"
+
+	GpuDrivenVariant( S_MODE_DEPTH );
 
 	CreateInputTexture2D( Albedo, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 1.00, 1.00, 1.00, 1.00 ) );
 	CreateInputTexture2D( Normal, Linear, 8, "None", "_normal", ",0/,0/0", Default4( 0.5, 0.5, 1, 1 ) );
@@ -127,7 +141,7 @@ PS
 	float g_flT2GlossScale < Default( 1 ); >;
 	float4 g_vT2SpecularTint < Default4( 1, 1, 1, 1 ); >;
 #endif
-	#define T2_MATERIAL_BUFFER_ATTRIBUTE "T2WorldMaterials"
+	#define T2_MATERIAL_BUFFER_WORLD 1
 	#include "titanfall2_gpu_material_table.hlsl"
 	#include "titanfall2_surface.hlsl"
 
@@ -137,7 +151,8 @@ PS
 		return transformed + g_vT2Uv1Translate.xy * lerp( 1.0, g_flTime, saturate( g_vT2Uv1Translate.z ) );
 	}
 
-	float4 MainPs( PixelInput i ) : SV_Target0
+#if !( BOREALIS_GPU_DRIVEN && S_MODE_DEPTH )
+	[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 	{
 #if D_T2_MATERIAL_TABLE
 		g_nT2GpuMaterialId = i.nT2MaterialId;
@@ -262,8 +277,10 @@ PS
 			+ baked * diffuseAo) * combiner.vDiffuseColor.rgb;
 		float3 reflection = lighting.vSpecular.rgb * lerp( 1.0, specularAo, combiner.flAmbientOcclusionDirectSpecular )
 			+ lighting.vIndirectSpecular.rgb * specularAo;
-		float4 shade = DoAtmospherics( m.WorldPosition, m.ScreenPosition.xy, float4( diffuse + reflection * T2ReadCavity( i, m ) + emissive, 1 ) );
+		float4 shade = float4( diffuse + reflection * T2ReadCavity( i, m ) + emissive, 1 );
+		if ( g_bFogEnabled ) shade.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, shade.rgb );
 		shade.rgb = ApplyImportedHeightFog( shade.rgb, m.WorldPosition );
 		return shade;
 	}
-}
+#endif
+#endif // PS

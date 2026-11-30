@@ -8,7 +8,7 @@ MODES
 }
 COMMON
 {
-	#include "postprocess/shared.hlsl"
+	#include "sbox/post/shared.slangh"
 	DynamicCombo( D_BLOOM_STAGE, 0..3, Sys( ALL ) );
 }
 CS

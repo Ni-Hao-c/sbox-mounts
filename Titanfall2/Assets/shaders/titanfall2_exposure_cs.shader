@@ -8,7 +8,7 @@ MODES
 }
 COMMON
 {
-	#include "postprocess/shared.hlsl"
+	#include "sbox/post/shared.slangh"
 	#include "titanfall2_display.hlsl"
 	DynamicCombo( D_STAGE, 0..2, Sys( ALL ) );
 }
