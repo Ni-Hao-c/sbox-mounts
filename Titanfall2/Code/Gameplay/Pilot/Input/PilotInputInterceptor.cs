@@ -29,10 +29,9 @@ public sealed class Titanfall2PilotInputInterceptor : GameObjectSystem<Titanfall
 		foreach ( var seat in _seats )
 		{
 			if ( !seat.IsValid() || !seat.Active || !seat.IsTransitioning || seat.LocalPilot is not { IsProxy: false } ) continue;
-			var capturing = Mouse.Active || Sandbox.UI.InputFocus.Current is Sandbox.UI.TextEntry;
-			var cancel = !capturing && (Input.Pressed( "use" ) || Input.Pressed( "jump" ));
+			// Retail sh_titan_embark.gnut: once embarking or disembarking starts, ContextAction_SetBusy locks input
+			// and neither interaction can be cancelled by pressing use or jump.
 			ClearInteractionActions( weapons: true );
-			seat.ConsumeTransitionInput( cancel );
 			return;
 		}
 		foreach ( var rodeo in _rodeos )

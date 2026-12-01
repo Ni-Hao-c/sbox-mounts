@@ -50,6 +50,16 @@ public sealed partial class Titanfall2Npc
 				if ( !WeaponPresentation.Silenced || !layer.SkipWhenSilenced ) Add( Titanfall2WeaponPrewarmKind.Particle, layer.World );
 			Add( Titanfall2WeaponPrewarmKind.Model, GunModelPath );
 			Add( Titanfall2WeaponPrewarmKind.Model, Projectile.ModelPath );
+			if ( IsTitan && chassis != Titanfall2TitanKit.Chassis.None )
+			{
+				var cockpitModel = Titanfall2TitanCockpitView.SourceModel( chassis );
+				if ( !string.IsNullOrWhiteSpace( cockpitModel ) )
+					Add( Titanfall2WeaponPrewarmKind.Model, $"mount://{mount.Ident}/{cockpitModel}.vmdl" );
+				var armsModel = Titanfall2TitanCockpitView.SourceArmsModel( chassis );
+				if ( !string.IsNullOrWhiteSpace( armsModel ) )
+					Add( Titanfall2WeaponPrewarmKind.Model, $"mount://{mount.Ident}/{armsModel}.visual.vmdl" );
+				Add( Titanfall2WeaponPrewarmKind.Model, Titanfall2TitanCockpitView.ResolveWeaponViewModelPath( mount.Ident, null, GunModelPath, swordCore: false ) );
+			}
 			Add( Titanfall2WeaponPrewarmKind.Impact, WeaponPresentation.ImpactTable );
 			Add( Titanfall2WeaponPrewarmKind.Impact, Projectile.ImpactTable );
 			_npcPrewarmMount = mount; _npcPrewarmSettings = settings;

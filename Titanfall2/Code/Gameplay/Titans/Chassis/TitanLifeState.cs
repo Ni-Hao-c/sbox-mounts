@@ -180,9 +180,7 @@ public sealed partial class Titanfall2Npc
 			ChangedAt = Time.NowDouble };
 		if ( state is Titanfall2TitanLifeState.Ejecting or Titanfall2TitanLifeState.Dead )
 		{
-			GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
-			GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
-			Reloading = false;
+			CancelTitanTransientSystems( releaseRodeo: true );
 			_target = null;
 			Leader = null;
 			Moving = false;

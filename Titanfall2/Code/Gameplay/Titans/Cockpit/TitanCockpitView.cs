@@ -59,7 +59,7 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 	PlayerController GetPilot()
 	{
 		if ( Application.IsDedicatedServer || Application.IsHeadless || !Seat.IsValid() || !Seat.Active
-			|| Seat.Actor is not { Active: true, IsTitan: true, Dead: false, IsInTermination: false } || Seat.IsEmbarking ) return null;
+			|| Seat.Actor is not { Active: true, IsTitan: true, Dead: false, IsInTermination: false } || Seat.IsTransitioning ) return null;
 		var pilot = Seat.GetOccupant();
 		return pilot is { Active: true, IsProxy: false } && pilot.Mode is Sandbox.Movement.SitMoveMode
 			&& pilot.GetComponent<BaseNpc>() is not { Health: <= 0 } ? pilot : null;
@@ -288,7 +288,8 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 			_visual.WorldTransform = BuildCockpitTransform( cockpitCamera, localCockpit );
 		}
 
-		var hidePrimary = arcWaveReady || (offhandReady && OffhandHolstersPrimary);
+		var kitHolstersPrimary = Seat?.Actor?.GetComponent<Titanfall2TitanKit>() is { ActionLocks.HolstersPrimaryViewModel: true };
+		var hidePrimary = arcWaveReady || (offhandReady && OffhandHolstersPrimary) || kitHolstersPrimary;
 		if ( weaponReady )
 		{
 			_weaponVisual.WorldTransform = viewModelCamera.ToWorld( localWeapon.ToLocal( global::Transform.Zero ) );

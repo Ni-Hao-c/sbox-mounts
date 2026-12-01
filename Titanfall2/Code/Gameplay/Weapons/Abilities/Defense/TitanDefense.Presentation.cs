@@ -68,10 +68,10 @@ public sealed partial class Titanfall2TitanKit
 	bool _defensePresentationWaitingForClear;
 	TimeUntil _nextDefenseImpactPresentation;
 
-	bool DefenseLocalPilot => Actor.Seat is { Active: true, IsEmbarking: false, LocalPilot: { Active: true } pilot }
+	bool DefenseLocalPilot => Actor.Seat is { Active: true, IsTransitioning: false, LocalPilot: { Active: true } pilot }
 		&& pilot.Mode is Sandbox.Movement.SitMoveMode;
 	bool CanShowDefensePresentation => Actor.IsValid() && Actor.Active && Actor.TitanCanAct && !Actor.IsInTermination
-		&& Actor.Seat is not { IsEmbarking: true };
+		&& Actor.Seat is not { IsTransitioning: true };
 
 	// Called from the Kit update before the host-only gameplay branch: proxies consume the same synced guard state.
 	void UpdateDefensePresentation()

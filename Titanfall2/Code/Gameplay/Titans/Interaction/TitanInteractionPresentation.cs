@@ -10,7 +10,7 @@ internal static class Titanfall2InteractionAnimationRules
 		path = path.Replace( '\\', '/' );
 		var mdl = path.IndexOf( ".mdl", StringComparison.OrdinalIgnoreCase );
 		if ( mdl < 0 ) return null;
-		path = path[..(mdl + 4)] + ".vmdl";
+		path = path[..(mdl + 4)] + ".visual.vmdl";
 		return path.StartsWith( "mount://", StringComparison.OrdinalIgnoreCase ) ? path : "mount://titanfall2/" + path.TrimStart( '/' );
 	}
 
@@ -53,8 +53,8 @@ internal static class Titanfall2InteractionAnimationRules
 /// </summary>
 internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 {
-	internal const string DefaultPilotModel = "mount://titanfall2/models/humans/pilots/pilot_medium_reaper_m.mdl.vmdl";
-	internal const string DefaultFirstPersonModel = "mount://titanfall2/models/weapons/arms/pov_pilot_medium_reaper_m.mdl.vmdl";
+	internal const string DefaultPilotModel = "mount://titanfall2/models/humans/pilots/pilot_medium_reaper_m.mdl.visual.vmdl";
+	internal const string DefaultFirstPersonModel = "mount://titanfall2/models/weapons/arms/pov_pilot_medium_reaper_m.mdl.visual.vmdl";
 	internal const string BatteryHandPropModel = "models/props/titan_battery_static/titan_battery_static.mdl";
 	internal const string GrenadeHandPropModel = "models/weapons/grenades/m20_f_grenade.mdl";
 	readonly List<(ModelRenderer Renderer, bool Enabled)> _hidden = [];

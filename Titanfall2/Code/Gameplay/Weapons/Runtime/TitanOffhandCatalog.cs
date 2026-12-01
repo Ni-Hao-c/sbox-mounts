@@ -111,7 +111,7 @@ internal static class Titanfall2TitanOffhandCatalog
 		[Titanfall2TitanOffhandKind.ScorchFlameCore] = new(
 			Titanfall2TitanOffhandKind.ScorchFlameCore,
 			"models/weapons/empty_handed/atpov_emptyhand_flamewave.mdl",
-			HolsterPrimary: false,
+			HolsterPrimary: true,
 			AttachChassisArms: true,
 			DrawClips: ["draw_seq"],
 			ActiveClips: ["attack_seq", "idle_seq"],
@@ -248,7 +248,7 @@ internal static class Titanfall2TitanOffhandCatalog
 		[Titanfall2TitanOffhandKind.TitanPunch] = new(
 			Titanfall2TitanOffhandKind.TitanPunch,
 			"models/weapons/empty_handed/atpov_emptyhand.mdl",
-			HolsterPrimary: false,
+			HolsterPrimary: true,
 			AttachChassisArms: true,
 			DrawClips: [],
 			ActiveClips: ["melee_seq", "melee_dash_seq"],
