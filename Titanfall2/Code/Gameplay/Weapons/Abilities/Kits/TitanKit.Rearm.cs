@@ -21,6 +21,8 @@ public sealed partial class Titanfall2TitanKit
 	{
 		if ( !IsRearmActorAvailable() ) { LastUtilityFailure = "机体无法重整"; return false; }
 		if ( _rearmCommitPending ) { LastUtilityFailure = "重整蓄力中"; return false; }
+		// Retail mp_titanability_rearm.nut:55-56: forbid Rearm while rocket salvo burst is still firing.
+		if ( _rockets > 0 ) { LastUtilityFailure = "导弹齐射进行中"; return false; }
 		if ( !CanRefreshRearmResources ) { LastUtilityFailure = "副手和推进资源均已就绪"; return false; }
 
 		// The autonomous action director has already completed its own prepare phase.
@@ -48,7 +50,9 @@ public sealed partial class Titanfall2TitanKit
 		}
 
 		var elapsed = RearmVisualElapsed;
-		if ( _rearmCommitPending && elapsed >= Titanfall2RearmPresentation.RetractAt ) CommitRearm();
+		var rapid = Actor.GetComponent<Titanfall2TitanCore>() is { UpgradeLevel: >= 2 };
+		var retractAt = rapid ? Titanfall2RearmPresentation.RetractAt * 0.70f : Titanfall2RearmPresentation.RetractAt;
+		if ( _rearmCommitPending && elapsed >= retractAt ) CommitRearm();
 		if ( elapsed >= Titanfall2RearmPresentation.WorldEnd ) ClearRearm();
 	}
 
@@ -59,7 +63,8 @@ public sealed partial class Titanfall2TitanKit
 		OffenseRemaining = 0f;
 		DefenseRemaining = 0f;
 		RefreshAllDashes();
-		UtilityRemaining = UtilityCooldownSeconds;
+		var rapid = Actor.GetComponent<Titanfall2TitanCore>() is { UpgradeLevel: >= 2 };
+		UtilityRemaining = rapid ? UtilityCooldownSeconds * 0.70f : UtilityCooldownSeconds;
 	}
 
 	void ClearRearm()

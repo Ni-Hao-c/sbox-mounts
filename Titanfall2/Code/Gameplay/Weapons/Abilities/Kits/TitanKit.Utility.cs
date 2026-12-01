@@ -38,6 +38,8 @@ internal static class Titanfall2TitanAdsRules
 /// </summary>
 public sealed partial class Titanfall2TitanKit
 {
+	float _legionSwapRemaining;
+	internal bool IsLegionAmmoSwapping => Kit == Chassis.Legion && _legionSwapRemaining > 0f;
 	const int IonTripwireEnergyCost = 350;
 	const float SonarRadius = 1250f;
 	const float NorthstarHoverDuration = 3.0f;
@@ -258,6 +260,12 @@ public sealed partial class Titanfall2TitanKit
 			ResolveRoninPhaseExitHost();
 		}
 
+		if ( _legionSwapRemaining > 0f )
+		{
+			_legionSwapRemaining = MathF.Max( 0f, _legionSwapRemaining - dt );
+			if ( _legionSwapRemaining <= 0f )
+				LegionLongRangeMode = !LegionLongRangeMode;
+		}
 		var pilotObj = Actor.Seat?.GetOccupant()?.GameObject;
 		if ( _holdDefensePilot is not null && (!_holdDefensePilot.IsValid() || _holdDefensePilot != pilotObj) )
 			ClearHoldDefenseInput();
@@ -300,6 +308,7 @@ public sealed partial class Titanfall2TitanKit
 	{
 		ClearRearm();
 		CancelCharge();
+		_legionSwapRemaining = 0f;
 		HoverRemaining = 0f;
 		PhaseRemaining = 0f;
 		SiphonSlowRemaining = 0f;
@@ -371,11 +380,12 @@ public sealed partial class Titanfall2TitanKit
 				return true;
 
 			case Chassis.Legion:
-				if ( Actor.Reloading || IsLegionPowerShotCharging ) { LastUtilityFailure = "换弹或强力射击蓄力期间无法切换模式"; return false; }
-				LegionLongRangeMode = !LegionLongRangeMode;
+				if ( Actor.Reloading || IsLegionPowerShotCharging || IsLegionAmmoSwapping ) { LastUtilityFailure = "换弹、蓄力或模式切换期间无法切换模式"; return false; }
+				// Retail mp_titanability_ammo_swap.nut:133,158-199: 0.70s swap animation locks fire/melee/power-shot until complete.
+				_legionSwapRemaining = 0.70f;
 				UtilityRemaining = UtilityCooldownSeconds;
 				CuePlayerBurstAction( "ai_legion_utility", 0.70f );
-				PlayUtilitySoundRpc( LegionLongRangeMode ? "mode_long" : "mode_short", Eye );
+				PlayUtilitySoundRpc( !LegionLongRangeMode ? "mode_long" : "mode_short", Eye );
 				return true;
 
 			case Chassis.Tone:
@@ -476,14 +486,24 @@ public sealed partial class Titanfall2TitanKit
 
 	void TriggerToneSonarPulse( Ray aim )
 	{
-		var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( aim.Position, aim.Position + aim.Forward.Normal * 6000f )
-			.IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
-		var center = hit.EndPosition;
-		if ( Titanfall2TitanDefense.TryFind( Scene, aim.Position, center, 4f, Actor.GameObject, out var shield, out var shieldPoint, out _ ) )
-		{
-			shield.AbsorbHitscan( new Titanfall2DefenseShot( 0f, 0f, 0f, Refire: false ), aim.Position.Distance( shieldPoint ), Actor.GameObject, GameObject, shieldPoint );
-			return;
-		}
+		// Retail mp_titanability_sonar_pulse.nut:53-74: physical gravity-arcing sonar projectile capturable/reflectable by Vortex Shield.
+		var origin = ResolvePilotedUtilityOrigin( aim, new Vector3( 46f, 18f, -10f ) );
+		var dir = aim.Forward.LengthSquared > 0.25f ? aim.Forward.Normal : Actor.WorldRotation.Forward;
+		using var scope = Scene.Push();
+		var go = new GameObject( false, "TF2 Tone Sonar Projectile" ) { WorldPosition = origin, WorldRotation = Rotation.LookAt( dir ) };
+		go.Flags |= GameObjectFlags.NotSaved;
+		go.Tags.Add( "projectile" );
+		var sonar = go.AddComponent<Titanfall2ToneSonarProjectile>();
+		sonar.OwnerKit = this;
+		sonar.OwnerTitan = Actor;
+		sonar.Velocity = dir * 2200f;
+		if ( Networking.IsActive ) go.NetworkSpawn( true, null );
+		else go.Enabled = true;
+	}
+
+	internal void DetonateToneSonarPulse( Vector3 center )
+	{
+		if ( !Networking.IsHost || IsProxy || !Scene.IsValid() || !Actor.IsValid() ) return;
 		var sonarRegistry = Scene.GetSystem<Titanfall2SonarRegistry>();
 
 		foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>().ToArray() )
@@ -871,5 +891,59 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 		go.AddComponent<TemporaryEffect>().DestroyAfterSeconds = 2.1f;
 		go.Enabled = true;
 		Titanfall2GameplayVisuals.PlayFireSound( Scene, MountIdent, Titanfall2UtilityPresentation.TripwireDestroyed, WorldPosition );
+	}
+}
+
+/// <summary>
+/// Physical gravity-arcing Tone Sonar Lock projectile (retail mp_titanability_sonar_pulse.nut:53-74),
+/// capturable and reflectable by Ion Vortex Shield before triggering its sonar reveal pulse on impact.
+/// </summary>
+[Hide]
+public sealed class Titanfall2ToneSonarProjectile : Component
+{
+	internal Titanfall2TitanKit OwnerKit;
+	internal Titanfall2Npc OwnerTitan;
+	internal Vector3 Velocity;
+	float _lifetime = 5f;
+	bool _done;
+
+	protected override void OnFixedUpdate()
+	{
+		if ( !Networking.IsHost || IsProxy || _done ) return;
+		var dt = Time.Delta;
+		_lifetime -= dt;
+		if ( _lifetime <= 0f || !OwnerKit.IsValid() || !OwnerTitan.IsValid() )
+		{
+			_done = true;
+			GameObject.Destroy();
+			return;
+		}
+		var gravity = Vector3.Down * 600f;
+		var start = WorldPosition;
+		var end = start + Velocity * dt + gravity * (0.5f * dt * dt);
+		var trace = Scene.Trace.Ray( start, end ).Radius( 4f )
+			.IgnoreGameObjectHierarchy( OwnerTitan.GameObject )
+			.WithoutTags( "trigger", "projectile" );
+		var hit = Titanfall2CollisionQueries.Run( trace, Titanfall2TraceMask.Grenade );
+		var payload = new Titanfall2CapturedProjectile(
+			new Titanfall2ProjectileSettings { Speed = 2200f, GravityScale = 0.75f, Radius = 4f, Lifetime = 4f, Tint = new Color( 1f, 0.45f, 0.1f ) },
+			0f, 0f, default, false, _lifetime );
+		if ( !hit.StartedSolid && Titanfall2TitanDefense.TryInterceptProjectile( Scene, start, hit.EndPosition, 4f,
+			OwnerTitan.GameObject, OwnerKit.GameObject, payload, start, out _, out _ ) )
+		{
+			_done = true;
+			GameObject.Destroy();
+			return;
+		}
+		if ( hit.Hit || hit.StartedSolid )
+		{
+			_done = true;
+			OwnerKit.DetonateToneSonarPulse( hit.EndPosition );
+			GameObject.Destroy();
+			return;
+		}
+		WorldPosition = end;
+		Velocity += gravity * dt;
+		if ( Velocity.LengthSquared > 1f ) WorldRotation = Rotation.LookAt( Velocity );
 	}
 }

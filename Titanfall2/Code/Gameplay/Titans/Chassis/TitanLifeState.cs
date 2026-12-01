@@ -132,6 +132,9 @@ public sealed partial class Titanfall2Npc
 	void InitializeTitanLife()
 	{
 		if ( !IsTitan ) return;
+		// Retail titan_buddy.set: Vanguard/BT-7274 regenerates shields automatically.
+		if ( ModelPath?.Contains( "/buddy/", StringComparison.OrdinalIgnoreCase ) == true )
+			TitanShieldAutoRegen = true;
 		if ( TitanLife.Serial == 0 )
 			TitanLife = new() { State = Titanfall2TitanLifeState.Normal, NormalHealth = Health, Serial = 1, ChangedAt = Time.NowDouble };
 		else

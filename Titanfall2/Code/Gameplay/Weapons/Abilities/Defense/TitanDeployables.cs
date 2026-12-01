@@ -436,11 +436,13 @@ public sealed class Titanfall2GasCanister : Component
 
 		var attacker = Attacker.IsValid() ? Attacker : igniter.IsValid() ? igniter : OwnerTitan?.GameObject;
 		var ignore = OwnerTitan.IsValid() ? OwnerTitan.GameObject : null;
-		// Retail mp_titanability_slow_trap.nut: 240u radius, 5.2s duration, 100 Pilot / 500 Titan DPS, self-damages Scorch.
+		// Retail mp_titanability_slow_trap.nut:280-301,449-541: 12 radial ground-hugging thermite lines out to 240u,
+		// stopping at walls and sharing a single burn group ID so overlapping patches never multiply DPS.
+		var burnGroupId = Titanfall2AreaHazard.AllocateBurnGroupId();
 		var settings = new Titanfall2ProjectileSettings
 		{
 			Speed = 1f,
-			SplashRadius = GasRadius,
+			SplashRadius = 75f,
 			SplashDamage = 62.5f,
 			HazardSeconds = BurnDuration,
 			HazardEffect = "P_grenade_thermite",
@@ -449,7 +451,29 @@ public sealed class Titanfall2GasCanister : Component
 			Tint = new Color( 1f, 0.34f, 0.06f ),
 			Behavior = Titanfall2ProjectileBehavior.ThermiteBurn
 		};
-		Titanfall2AreaHazard.Spawn( Scene, WorldPosition + Vector3.Up * 8f, settings, 100f, 500f, attacker, ignore ?? GameObject, ignore );
+		Titanfall2AreaHazard.Spawn( Scene, WorldPosition + Vector3.Up * 8f, settings, 100f, 500f, attacker, ignore ?? GameObject, ignore, burnGroupId: burnGroupId );
+		const int radialSpokes = 12;
+		for ( var i = 0; i < radialSpokes; i++ )
+		{
+			var angle = i * (MathF.PI * 2f / radialSpokes);
+			var dir = new Vector3( MathF.Cos( angle ), MathF.Sin( angle ), 0f );
+			var wall = Titanfall2CollisionQueries.Run(
+				Scene.Trace.Ray( WorldPosition + Vector3.Up * 24f, WorldPosition + Vector3.Up * 24f + dir * GasRadius )
+					.WithoutTags( "trigger", "projectile", "npc", "player" ),
+				Titanfall2TraceMask.Grenade );
+			var clearDist = wall.Hit || wall.StartedSolid ? MathF.Max( 0f, wall.EndPosition.WithZ( 0f ).Distance( WorldPosition.WithZ( 0f ) ) - 16f ) : GasRadius;
+			for ( var step = 90f; step <= clearDist; step += 90f )
+			{
+				var probe = WorldPosition + dir * step;
+				var floor = Titanfall2CollisionQueries.Run(
+					Scene.Trace.Ray( probe + Vector3.Up * 48f, probe - Vector3.Up * 96f )
+						.WithoutTags( "trigger", "projectile", "npc", "player" ),
+					Titanfall2TraceMask.Grenade );
+				if ( !floor.Hit || floor.StartedSolid ) break;
+				Titanfall2AreaHazard.Spawn( Scene, floor.EndPosition + Vector3.Up * 4f, settings, 100f, 500f,
+					attacker, ignore ?? GameObject, ignore, floor.Normal, burnGroupId: burnGroupId );
+			}
+		}
 		PlayIgniteEffectRpc( WorldPosition );
 		GameObject.Destroy();
 		return true;

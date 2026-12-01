@@ -40,14 +40,25 @@ public sealed partial class Titanfall2Projectile
 			return true;
 		}
 		if ( !_hasDesignatedHomingTarget ) return false;
-		var target = _designatedHomingTarget?.GetComponentInParent<Titanfall2Npc>();
-		if ( !target.IsValid() || target.Dead || !Velocity.IsFinite || Velocity.Length < 10 ) return true;
+		if ( !Velocity.IsFinite || Velocity.Length < 10 ) return true;
 		var source = _ignore?.GetComponentInParent<Titanfall2Npc>();
-		if ( !source.IsValid() || !source.IsHostileToFaction( target.Faction ) ) return true;
-		var center = target.WorldPosition + Vector3.Up * (target.BodyHeight * 0.55f);
+		if ( !source.IsValid() ) return true;
+		Vector3 center;
+		var targetNpc = _designatedHomingTarget?.GetComponentInParent<Titanfall2Npc>();
+		if ( targetNpc.IsValid() )
+		{
+			if ( targetNpc.Dead || !source.IsHostileToFaction( targetNpc.Faction ) ) return true;
+			center = targetNpc.WorldPosition + Vector3.Up * (targetNpc.BodyHeight * 0.55f);
+		}
+		else if ( _designatedHomingTarget?.GetComponentInParent<PlayerController>() is { IsValid: true, Active: true } targetPilot
+			&& source.AttackPlayers && !source.Friendly )
+		{
+			center = targetPilot.WorldPosition + Vector3.Up * 36f;
+		}
+		else return true;
 		var desired = center - WorldPosition;
 		if ( desired.LengthSquared < 1 ) return true;
-		Velocity = Vector3.Lerp( Velocity.Normal, desired.Normal, Math.Clamp( dt * 5.5f, 0, 1 ) ).Normal * Velocity.Length;
+		Velocity = Vector3.Lerp( Velocity.Normal, desired.Normal, Math.Clamp( dt * 6.5f, 0, 1 ) ).Normal * Velocity.Length;
 		return true;
 	}
 }

@@ -749,10 +749,14 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		e.DamageInfo.Weapon?.GetComponentInParent<Titanfall2TitanKit>()?.RegisterWeaponHit( this, e.DamageInfo );
 		if ( Shield > 0 )
 		{
-			var absorbed = MathF.Min( Shield, e.AcceptedDamage );
+			// Retail _utility.gnut:3872-3878: Monarch Arc Rounds (DF_ELECTRICAL) deal 1.5x damage against Titan shields.
+			var shieldMult = IsTitan && e.DamageInfo.Tags.Has( "shock" )
+				&& e.DamageInfo.Weapon?.GetComponentInParent<Titanfall2TitanCore>() is { ArcRoundsActive: true } ? 1.5f : 1f;
+			var scaledShieldDamage = e.AcceptedDamage * shieldMult;
+			var absorbed = MathF.Min( Shield, scaledShieldDamage );
 			Shield -= absorbed;
 			AddActualDamageTaken( absorbed );
-			e.AcceptedDamage -= absorbed;
+			e.AcceptedDamage -= absorbed / shieldMult;
 			if ( e.AcceptedDamage <= 0 )
 			{
 				e.Cancelled = true;
