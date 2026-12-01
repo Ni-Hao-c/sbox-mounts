@@ -38,13 +38,15 @@ internal static class Titanfall2TitanActionRules
 		bool isMonarchRearmActive,
 		bool isMeleeActionActive,
 		bool coreBlocksPrimary,
-		bool swordCoreActive )
+		bool swordCoreActive,
+		bool isLegionAmmoSwapping = false )
 	{
 		var blockingCore = coreBlocksPrimary && !swordCoreActive;
 		var ionZoomTransition = kit == Chassis.Ion && ionZoomFraction is > 0f and < 1f;
 		var ionShield = kit == Chassis.Ion && ionVortexActive;
 		var scorchShield = kit == Chassis.Scorch && defenseVolumeActive;
 		var legionShield = kit == Chassis.Legion && defenseVolumeActive;
+		var legionSwap = kit == Chassis.Legion && isLegionAmmoSwapping;
 		var roninLock = kit == Chassis.Ronin && (roninBlocking || isPhasing || roninArcWavePresenting);
 		var monarchRearm = kit == Chassis.Monarch && isMonarchRearmActive;
 
@@ -52,6 +54,7 @@ internal static class Titanfall2TitanActionRules
 			|| ionShield
 			|| ionZoomTransition
 			|| scorchShield
+			|| legionSwap
 			|| roninLock
 			|| isLegionPowerShotCharging
 			|| isAimZoomCharging
@@ -75,6 +78,7 @@ internal static class Titanfall2TitanActionRules
 			|| isPhasing
 			|| ionShield
 			|| scorchShield
+			|| legionSwap
 			|| monarchRearm
 			|| isMeleeActionActive
 			|| (kit == Chassis.Ronin && (roninBlocking || roninArcWavePresenting));
@@ -90,6 +94,7 @@ internal static class Titanfall2TitanActionRules
 			|| isPhasing
 			|| ionShield
 			|| scorchShield
+			|| legionSwap
 			|| monarchRearm
 			|| isMeleeActionActive;
 
@@ -98,6 +103,7 @@ internal static class Titanfall2TitanActionRules
 			|| isPhasing
 			|| isLegionPowerShotCharging
 			|| legionShield
+			|| legionSwap
 			|| ionShield
 			|| scorchShield
 			|| monarchRearm

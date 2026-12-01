@@ -18,6 +18,14 @@ public sealed class Titanfall2TetherConstraint : Component
 		_tethers.Remove( trap );
 		if ( !HasTethers ) RestoreNavigation();
 	}
+	internal void ClearAll()
+	{
+		if ( !Networking.IsHost || IsProxy ) return;
+		foreach ( var tether in _tethers.ToArray() )
+			if ( tether.IsValid() ) tether.GameObject.Destroy();
+		_tethers.Clear();
+		RestoreNavigation();
+	}
 	internal Vector3 Constrain( Titanfall2Npc actor, Vector3 velocity, float delta )
 	{
 		if ( !Networking.IsHost || IsProxy ) return velocity;
@@ -30,7 +38,7 @@ public sealed class Titanfall2TetherConstraint : Component
 	{
 		if ( !Networking.IsHost || IsProxy ) return;
 		var actor = GetComponent<Titanfall2Npc>();
-		if ( !actor.IsValid() || !actor.TitanCanAct || !HasTethers ) { RestoreNavigation(); return; }
+		if ( !actor.IsValid() || !actor.TitanCanAct || actor.IsInTermination || !HasTethers ) { RestoreNavigation(); return; }
 		// The seat consumes the same constraint inside its existing hull/ground sweep.
 		if ( actor.Seat is { IsOccupied: true } or { IsEmbarking: true }
 			|| actor.IsTraversing || actor.GetComponent<Titanfall2TitanKit>() is { AiControlsMovement: true } ) { RestoreNavigation(); return; }

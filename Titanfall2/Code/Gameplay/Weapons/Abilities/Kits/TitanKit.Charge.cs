@@ -231,6 +231,7 @@ public sealed partial class Titanfall2TitanKit
 		ClearPrimaryAdsInput();
 		ClearHoldDefenseInput();
 		if ( !Networking.IsHost || IsProxy ) return;
+		CancelActiveMelee();
 		MeleeActionRemaining = 0f;
 		if ( !includeLifecycle ) return;
 		ClearRearm();

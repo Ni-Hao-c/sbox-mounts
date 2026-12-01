@@ -193,7 +193,12 @@ public sealed partial class Titanfall2TitanSeat
 			// Set off at the normal gait's acceleration, then build the extra sprint speed.
 			sprint = wantsSprint && Titanfall2TitanStanceRules.ReachedWalkPace( _drivePlanarVelocity, direction, walkSpeed );
 			var gait = profile.Gait( IsCrouched, sprint );
-			var desired = yielded ? Vector3.Zero : direction * (gait.Speed * scale * multiplier * throttle);
+			var desiredSpeed = gait.Speed * scale * multiplier * throttle;
+			// Retail mp_titanability_hover.nut:40,63,133 & mp_titancore_flight_core.nut:29,118: cap horizontal speed (higher with Viper Thrusters).
+			var viper = kit is { HasViperThrusters: true };
+			if ( core is { FlightCoreActive: true } ) desiredSpeed = MathF.Min( desiredSpeed, viper ? 280f : 200f );
+			else if ( kit is { IsHovering: true } ) desiredSpeed = MathF.Min( desiredSpeed, viper ? 320f : 250f );
+			var desired = yielded ? Vector3.Zero : direction * desiredSpeed;
 			var rates = !IsCrouched && !sprint && _drivePlanarVelocity.Length > walkSpeed + 1 ? profile.Sprint : gait;
 			var velocity = Titanfall2TitanStanceRules.StepVelocity( _drivePlanarVelocity, desired, rates, scale, dt );
 			TryDrive( velocity * dt );

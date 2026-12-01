@@ -86,15 +86,38 @@ public sealed partial class Titanfall2TitanSeat
 		if ( disembarking ) _disembarkLook = pilot.EyeTransform.Rotation.Angles();
 		else TryStandForInteraction();
 		var subclass = Titanfall2TitanBoardingRules.Subclass( Actor.GetComponent<Titanfall2TitanKit>()?.Kit ?? default, Actor.ModelPath );
-		var direction = Titanfall2TitanBoardingRules.GroundDirection( Actor.WorldRotation.Inverse * (pilot.WorldPosition - Actor.WorldPosition) );
-		var pilotSequence = disembarking ? $"pt_dismount_{subclass}_stand" : $"pt_mount_{subclass}_stand_{direction}";
-		var titanSequence = disembarking ? "at_dismount_stand" : $"at_mount_stand_{direction}";
+		var localOffset = Actor.WorldRotation.Inverse * (pilot.WorldPosition - Actor.WorldPosition);
+		var direction = Titanfall2TitanBoardingRules.GroundDirection( localOffset );
+		var crouchDisembark = disembarking && (IsCrouched || !HasStandingClearance());
+		var aboveEmbark = !disembarking && localOffset.z >= 140f;
+		var airGrabEmbark = !disembarking && !aboveEmbark && !pilot.IsOnGround && localOffset.z >= 72f;
+		var pilotSequence = disembarking
+			? (crouchDisembark ? $"pt_dismount_{subclass}_crouch" : $"pt_dismount_{subclass}_stand")
+			: aboveEmbark ? $"pt_mount_{subclass}_above_close"
+			: airGrabEmbark ? $"pt_mount_{subclass}_above_grab"
+			: $"pt_mount_{subclass}_stand_{direction}";
+		var titanSequence = disembarking
+			? (crouchDisembark ? "at_dismount_crouch" : "at_dismount_stand")
+			: aboveEmbark ? "at_mount_stand_above_close"
+			: airGrabEmbark ? "at_mount_stand_above_grab"
+			: $"at_mount_stand_{direction}";
 		var ident = Actor.MountIdent ?? "titanfall2";
 		var model = Titanfall2TitanInteractionAssets.PilotModel( ident );
 		var arms = Titanfall2TitanInteractionAssets.ArmsModel( ident );
-		if ( !Titanfall2TitanInteractionPresentation.TryBegin( Actor.Renderer, pilot.GameObject, model,
+		var povDisembark = crouchDisembark ? $"ptpov_dismount_{subclass}_crouch" : $"ptpov_dismount_{subclass}_stand";
+		var began = Titanfall2TitanInteractionPresentation.TryBegin( Actor.Renderer, pilot.GameObject, model,
 			pilotSequence, titanSequence, "hijack", out var presentation, out var diagnostic,
-			disembarking ? arms : null, disembarking ? $"ptpov_dismount_{subclass}_stand" : null ) )
+			disembarking ? arms : null, disembarking ? povDisembark : null );
+		if ( !began && (crouchDisembark || aboveEmbark || airGrabEmbark) )
+		{
+			// Fallback cleanly to standard ground/stand clip if optional variant is absent from the rig.
+			pilotSequence = disembarking ? $"pt_dismount_{subclass}_stand" : $"pt_mount_{subclass}_stand_{direction}";
+			titanSequence = disembarking ? "at_dismount_stand" : $"at_mount_stand_{direction}";
+			began = Titanfall2TitanInteractionPresentation.TryBegin( Actor.Renderer, pilot.GameObject, model,
+				pilotSequence, titanSequence, "hijack", out presentation, out diagnostic,
+				disembarking ? arms : null, disembarking ? $"ptpov_dismount_{subclass}_stand" : null );
+		}
+		if ( !began )
 		{
 			InteractionDiagnostic = diagnostic;
 			SetMessage( "登离舱动画资源不可用", 4 );
@@ -162,7 +185,24 @@ public sealed partial class Titanfall2TitanSeat
 			{
 				if ( !TryDisembark( _transitionPilot, emergency: true ) ) AbandonDisembark();
 			}
-			else CancelBoarding();
+			else
+			{
+				// Retail sh_titan_embark.gnut:693: if the Titan dies mid-embark, the embarking pilot dies with it.
+				var killPilot = Transition == InteractionStage.Embarking && Actor is { Dead: true }
+					&& _transitionPilot.IsValid() && Titanfall2PilotBattery.IsPilotAlive( _transitionPilot )
+					? _transitionPilot : null;
+				CancelBoarding();
+				if ( killPilot.IsValid() && killPilot.GameObject.GetComponentInParent<Component.IDamageable>() is { } damageable )
+				{
+					var lethal = new DamageInfo( 10000f, Actor?.LastVerifiedTitanAttacker, Actor?.LastVerifiedTitanWeapon )
+					{
+						Origin = Actor.WorldPosition,
+						Position = killPilot.WorldPosition
+					};
+					lethal.Tags.Add( Titanfall2HostDamage.TitanEmbarkDeathTag );
+					Titanfall2HostDamage.Deal( damageable, lethal );
+				}
+			}
 			return;
 		}
 		// External teleport/respawn must cancel rather than drag an unrelated player back.

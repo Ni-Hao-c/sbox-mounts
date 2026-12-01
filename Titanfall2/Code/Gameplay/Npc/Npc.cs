@@ -244,7 +244,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( TickTitanLife() ) { if ( !Dead ) PlayLocomotion(); return; }
 		if ( IsInTermination ) { PlayLocomotion(); return; }
 		TickMelee();
-		if ( !IsDoomed && Shield < MaxShield && _shieldDelay <= 0 ) Shield = MathF.Min( MaxShield, Shield + MaxShield * 0.2f * Time.Delta );
+		if ( !IsDoomed && (!IsTitan || TitanShieldAutoRegen) && Shield < MaxShield && _shieldDelay <= 0 ) Shield = MathF.Min( MaxShield, Shield + MaxShield * 0.2f * Time.Delta );
 		if ( Reloading && _nextShot <= 0 )
 		{
 			Rounds = GetComponent<Titanfall2TitanCore>()?.MagazineCapacity ?? Math.Max( 1, MagazineSize );
@@ -724,7 +724,9 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	protected override void OnDamaging( Component.IDamageable.DamageEvent e )
 	{
-		if ( !Networking.IsHost || IsProxy || Dead || (!_forceTitanDeath && (IsNuking || IsTitan && LifeState == Titanfall2TitanLifeState.Ejecting))
+		if ( !Networking.IsHost || IsProxy || Dead
+			|| (!_forceTitanDeath && (IsNuking || IsInTermination || IsTitan && LifeState == Titanfall2TitanLifeState.Ejecting))
+			|| (!_forceTitanDeath && IsTitan && IsDoomed && Time.NowDouble - TitanLife.ChangedAt < Titanfall2TitanLifeRules.DoomedEntryInvulnSeconds)
 			|| !float.IsFinite( e.AcceptedDamage ) || e.AcceptedDamage <= 0 )
 		{
 			e.Cancelled = true;
@@ -740,6 +742,13 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		_shieldDelay = 4;
 		if ( !_forceTitanDeath && GetComponent<Titanfall2TitanKit>() is { } kit )
 		{
+			// Retail mp_titanweapon_meteor.nut:136-137: Scorch Tempered Plating negates self-thermite burn.
+			if ( kit.HasTemperedPlating && e.DamageInfo.Tags.Has( "burn" )
+				&& (e.DamageInfo.Attacker == GameObject || e.DamageInfo.Attacker == Seat?.GetOccupant()?.GameObject) )
+			{
+				e.Cancelled = true;
+				return;
+			}
 			e.AcceptedDamage *= kit.GuardDamage( e.DamageInfo ) / e.DamageInfo.Damage;
 			if ( e.AcceptedDamage <= 0 ) { e.Cancelled = true; return; }
 		}
@@ -747,10 +756,14 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		e.DamageInfo.Weapon?.GetComponentInParent<Titanfall2TitanKit>()?.RegisterWeaponHit( this, e.DamageInfo );
 		if ( Shield > 0 )
 		{
-			var absorbed = MathF.Min( Shield, e.AcceptedDamage );
+			// Retail _utility.gnut:3872-3878: Monarch Arc Rounds (DF_ELECTRICAL) deal 1.5x damage against Titan shields.
+			var shieldMult = IsTitan && e.DamageInfo.Tags.Has( "shock" )
+				&& e.DamageInfo.Weapon?.GetComponentInParent<Titanfall2TitanCore>() is { ArcRoundsActive: true } ? 1.5f : 1f;
+			var scaledShieldDamage = e.AcceptedDamage * shieldMult;
+			var absorbed = MathF.Min( Shield, scaledShieldDamage );
 			Shield -= absorbed;
 			AddActualDamageTaken( absorbed );
-			e.AcceptedDamage -= absorbed;
+			e.AcceptedDamage -= absorbed / shieldMult;
 			if ( e.AcceptedDamage <= 0 )
 			{
 				e.Cancelled = true;

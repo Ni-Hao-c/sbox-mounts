@@ -207,7 +207,7 @@ internal static class Titanfall2TitanChassisCatalog
 			CoreSupported = true,
 			CoreBuildSeconds = 150f,
 			CoreDuration = 6f,
-			CoreChargeup = 0f,
+			CoreChargeup = 1.0f,
 			CoreBlocksPrimary = true
 		},
 		[Chassis.Ronin] = new()
