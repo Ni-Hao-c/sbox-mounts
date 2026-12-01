@@ -271,13 +271,12 @@ internal sealed class Titanfall2PilotWallrunController
 
 		var start = host.WorldPosition;
 		var stickRange = MathF.Max( settings.StepHeight, settings.WallrunAllowedWallDist );
-		var hit = host.TracePilotHull( start, start - normal * stickRange );
+		// Sweep the full physical hull so seams/pillars/adjacent walls stop StickToWall before penetration.
+		var hit = host.TracePhysicalHull( start, start - normal * stickRange );
 		if ( !Titanfall2PilotMoveMode.IsRunnableWallHit( hit ) ) return;
 
-		// TracePilotHull is inset relative to the physical collider; compensate so we never press into wall edges.
-		var hullInset = MathF.Max( 0f, host.BodyHalfWidth - host.PilotHullHalfWidth );
 		var pull = Titanfall2PilotParkourRules.ComputeWallStickPullDistance(
-			hit.Distance, hit.Fraction, hit.StartedSolid, normal, hit.Normal, body.Velocity, settings, hullInset + WallStickStandoff );
+			hit.Distance, hit.Fraction, hit.StartedSolid, normal, hit.Normal, body.Velocity, settings, WallStickStandoff );
 		if ( pull <= 0f ) return;
 
 		var target = start - normal * pull;
@@ -303,7 +302,7 @@ internal sealed class Titanfall2PilotWallrunController
 		foreach ( var step in stepOuts )
 		{
 			var shifted = host.WorldPosition + WallNormal * step;
-			var sideCheck = host.TracePilotHull( host.WorldPosition, shifted );
+			var sideCheck = host.TracePhysicalHull( host.WorldPosition, shifted );
 			if ( sideCheck.Hit || sideCheck.StartedSolid ) continue;
 
 			var clearCheck = host.TracePilotHull( shifted, shifted + TravelDir * lookAhead );
@@ -325,7 +324,8 @@ internal sealed class Titanfall2PilotWallrunController
 		End( host );
 		host.SetWallRepel( host.Settings.WallrunRepelTime );
 		if ( pushAway )
-			host.Controller.Body.Velocity += wallNormal * host.Settings.WallrunFallAwaySpeed;
+			host.Controller.Body.Velocity = Titanfall2PilotParkourRules.ApplyWallFallAwayVelocity(
+				host.Controller.Body.Velocity, wallNormal, host.Settings.WallrunFallAwaySpeed );
 	}
 
 	internal void End( Titanfall2PilotMoveMode host )

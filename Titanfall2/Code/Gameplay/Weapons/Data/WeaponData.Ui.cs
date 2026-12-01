@@ -1,3 +1,5 @@
+public record struct Titanfall2WeaponUiArg( string Name, string Variable );
+
 /// <summary>A retail UiData binding, resolved after multiplayer and attachment overrides.</summary>
 public record struct Titanfall2WeaponUiDisplay
 {
@@ -5,6 +7,7 @@ public record struct Titanfall2WeaponUiDisplay
 	public string UiPath { get; set; }
 	public string MeshName { get; set; }
 	public bool FadeWithZoom { get; set; }
+	public Titanfall2WeaponUiArg[] Args { get; set; }
 }
 
 internal sealed partial record Titanfall2WeaponData
@@ -23,27 +26,37 @@ internal sealed partial record Titanfall2WeaponData
 			if ( root.Blocks.TryGetValue( "MP_BASE", out var mp ) && mp.Blocks.TryGetValue( name, out var mpUi ) ) definition.Merge( mpUi );
 			var ui = definition.Values.GetValueOrDefault( "ui", "" );
 			var mesh = definition.Values.GetValueOrDefault( "mesh", "" );
-			var isAmmoDisplay = ui.StartsWith( "ui/", StringComparison.OrdinalIgnoreCase )
-				&& (ui.Contains( "ammo_counter", StringComparison.OrdinalIgnoreCase ) || Titanfall2WeaponUiCatalog.IsKnownDisplay( ui ));
+			if ( !ui.StartsWith( "ui/", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var ruiShort = ui[3..];
+			var hasPortedRui = Titanfall2RuiCode.Has( ruiShort );
+			var isKnownCatalog = Titanfall2WeaponUiCatalog.TryGet( ui, out var layout );
+			var isAmmoDisplay = hasPortedRui || isKnownCatalog || ui.Contains( "ammo_counter", StringComparison.OrdinalIgnoreCase );
 			if ( !isAmmoDisplay || !definition.Blocks.TryGetValue( "Args", out var args ) ) continue;
-			var opticDisplay = Titanfall2WeaponUiCatalog.TryGet( ui, out var layout )
+			var opticDisplay = isKnownCatalog
 				&& layout.Mode is Titanfall2WeaponUiDisplayMode.OpticFrame or Titanfall2WeaponUiDisplayMode.OpticReticle;
 			var bindsAmmo = string.Equals( args.Values.GetValueOrDefault( "ammo" ), "weapon_ammo", StringComparison.OrdinalIgnoreCase )
 				|| string.Equals( args.Values.GetValueOrDefault( "clipAmmo" ), "weapon_ammo", StringComparison.OrdinalIgnoreCase );
 			var bindsClipSize = string.Equals( args.Values.GetValueOrDefault( "clipSize" ), "weapon_clipSize", StringComparison.OrdinalIgnoreCase );
-			if ( (!opticDisplay && (!bindsAmmo || !bindsClipSize))
+			if ( (!opticDisplay && !hasPortedRui && (!bindsAmmo || !bindsClipSize))
 				|| !Titanfall2ContentSnapshot.TryNormalize( mesh, out var normalized )
 				|| !normalized.StartsWith( "models/weapons/attachments/", StringComparison.Ordinal ) ) continue;
-			displays.Add( new() { Slot = slot, UiPath = ui, MeshName = normalized,
+			var argList = args.Values.Select( kv => new Titanfall2WeaponUiArg( kv.Key, kv.Value ) ).ToArray();
+			displays.Add( new()
+			{
+				Slot = slot,
+				UiPath = ui,
+				MeshName = normalized,
 				FadeWithZoom = opticDisplay && (string.Equals( args.Values.GetValueOrDefault( "vis" ), "player_zoomfrac", StringComparison.OrdinalIgnoreCase )
-					|| string.Equals( args.Values.GetValueOrDefault( "zoomFrac" ), "player_zoomfrac", StringComparison.OrdinalIgnoreCase )) } );
+					|| string.Equals( args.Values.GetValueOrDefault( "zoomFrac" ), "player_zoomfrac", StringComparison.OrdinalIgnoreCase )),
+				Args = argList
+			} );
 		}
 		return displays.ToArray();
 	}
 
-	static (Titanfall2CrosshairStyle Style, float BaseSpread) ReadCrosshair( Block root, bool ordnance )
+	static (Titanfall2CrosshairStyle Style, string Ui, float BaseSpread) ReadCrosshair( Block root, bool ordnance )
 	{
-		if ( ordnance ) return (Titanfall2CrosshairStyle.Ordnance, 0f);
+		if ( ordnance ) return (Titanfall2CrosshairStyle.Ordnance, "", 0f);
 		var block = new Block();
 		if ( root.Blocks.TryGetValue( "RUI_CrosshairData", out var baseCh ) ) block.Merge( baseCh );
 		if ( root.Blocks.TryGetValue( "MP_BASE", out var mp ) && mp.Blocks.TryGetValue( "RUI_CrosshairData", out var mpCh ) ) block.Merge( mpCh );
@@ -76,7 +89,7 @@ internal sealed partial record Titanfall2WeaponData
 			"ui/crosshair_grenade_launcher2" => Titanfall2CrosshairStyle.GrenadeLauncherArc,
 			_ => Titanfall2CrosshairStyle.Tri
 		};
-		return (style, baseSpread);
+		return (style, ui, baseSpread);
 	}
 
 	static Titanfall2OpticReticleStyle ReadOpticReticle( Block root, Func<string, string> get )

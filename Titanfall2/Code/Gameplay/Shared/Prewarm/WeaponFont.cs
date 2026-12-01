@@ -4,6 +4,8 @@ internal readonly record struct Titanfall2WeaponFontGlyph( Texture Texture, Rect
 internal sealed class Titanfall2WeaponFont( RpakWeaponFontData data )
 {
 	readonly Dictionary<(char Character, int Size), Titanfall2WeaponFontGlyph> _glyphs = new();
+	readonly Dictionary<(int Codepoint, int Size), Titanfall2WeaponFontGlyph> _ruiGlyphs = new();
+	static readonly int[] EmSteps = [16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512];
 	internal int FontId => data.FontId;
 	internal string Name => data.Name;
 	internal float Ascent => data.Ascent;
@@ -11,6 +13,39 @@ internal sealed class Titanfall2WeaponFont( RpakWeaponFontData data )
 	internal RpakWeaponFontData Data => data;
 	internal string LastError { get; private set; }
 	internal float GetKerning( char previous, char current ) => data.Kerning.GetValueOrDefault( (previous, current) );
+
+	internal bool TryGetOrBakeRuiGlyph( int codepoint, float drawnEm, out Titanfall2WeaponFontGlyph glyph )
+	{
+		glyph = default;
+		if ( !float.IsFinite( drawnEm ) || drawnEm <= 0 ) return false;
+		var step = EmSteps[^1];
+		foreach ( var candidate in EmSteps )
+		{
+			if ( candidate >= drawnEm ) { step = candidate; break; }
+		}
+		if ( _ruiGlyphs.TryGetValue( (codepoint, step), out glyph ) )
+			return glyph.Texture is null || glyph.Texture.IsValid();
+		if ( !data.TryFindGlyph( codepoint, out var metrics ) ) return false;
+		if ( metrics.Bounds.Width <= 0 || metrics.Bounds.Height <= 0 || metrics.AtlasUv.Width <= 0 || metrics.AtlasUv.Height <= 0 )
+		{
+			glyph = new Titanfall2WeaponFontGlyph( null, metrics.Bounds, metrics.Advance, metrics.AtlasUv );
+			_ruiGlyphs[(codepoint, step)] = glyph;
+			return true;
+		}
+		try
+		{
+			var pixels = Rasterize( data, metrics, step, out var width, out var height );
+			var texture = Texture.Create( width, height, ImageFormat.RGBA8888 ).WithData( pixels ).WithStaticUsage().Finish();
+			if ( !texture.IsValid() ) return false;
+			glyph = new Titanfall2WeaponFontGlyph( texture, metrics.Bounds, metrics.Advance, metrics.AtlasUv );
+			_ruiGlyphs[(codepoint, step)] = glyph;
+			return true;
+		}
+		catch
+		{
+			return false;
+		}
+	}
 
 	internal bool TryGetGlyph( char character, float fontSize, out Titanfall2WeaponFontGlyph glyph )
 	{

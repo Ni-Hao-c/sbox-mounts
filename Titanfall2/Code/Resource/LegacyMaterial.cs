@@ -22,6 +22,8 @@ class LegacyMaterialLoader( string materialName, bool previewMaterial = false ) 
 		var metadata = definition.GetMetadata( materialName );
 		var descriptor = Titanfall2MaterialDescriptor.FromVmt( materialName, definition );
 		Host.RegisterMaterialDescriptor( descriptor );
+		if ( MaterialLoader.IsScreenBackingMaterial( materialName ) )
+			return MaterialLoader.CreateScreenBackingMaterial( Path, metadata, Host );
 		if ( definition.IsUnlitTwoTexture )
 			return CreateUnlitTwoTexture( Host, Path, definition, metadata, Warn );
 		return descriptor.CreateMaterial( Host, Path, Warn, previewMaterial );

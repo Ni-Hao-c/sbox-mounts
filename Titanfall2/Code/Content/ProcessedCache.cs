@@ -5,6 +5,15 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 
+internal enum ProcessedCacheReadStatus
+{
+	Hit,
+	Missing,
+	Corrupt,
+	Disabled,
+	Unavailable
+}
+
 /// <summary>
 /// Disposable derived data, never engine/GPU objects. Source fingerprints and the
 /// converter assembly ID invalidate old output; incomplete/corrupt files fall back
@@ -19,6 +28,8 @@ static class Titanfall2ProcessedCache
 	// and it keeps a map load from issuing thousands of metadata writes.
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Touched = new( StringComparer.OrdinalIgnoreCase );
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> WriteGates = new( StringComparer.OrdinalIgnoreCase );
+	static readonly object InFlightBuildsLock = new();
+	static readonly Dictionary<string, Task> InFlightBuilds = new( StringComparer.OrdinalIgnoreCase );
 	internal static readonly JsonSerializerOptions JsonOptions = new()
 	{
 		IncludeFields = true,
@@ -38,16 +49,28 @@ static class Titanfall2ProcessedCache
 
 	internal static bool IsValid( string kind, string identity ) => TryRead( kind, identity, reader => reader.BaseStream.CopyTo( Stream.Null ) );
 
-	internal static bool TryRead( string kind, string identity, Action<CacheReader> read )
+	internal static bool TryRead( string kind, string identity, Action<CacheReader> read ) =>
+		Read( kind, identity, read ) == ProcessedCacheReadStatus.Hit;
+
+	internal static ProcessedCacheReadStatus Read( string kind, string identity, Action<CacheReader> read )
 	{
-		var hit = false;
+		var status = ProcessedCacheReadStatus.Disabled;
 		if ( Titanfall2StreamingSettings.ProcessedCache )
 		{
+			if ( !Titanfall2Storage.HasWritableDataRoot )
+			{
+				RecordReadStatistic( kind, false );
+				return ProcessedCacheReadStatus.Unavailable;
+			}
 			string path = null;
 			try
 			{
 				path = GetPath( kind, identity );
-				if ( Titanfall2Storage.FileExists( path ) )
+				if ( !Titanfall2Storage.FileExists( path ) )
+				{
+					status = ProcessedCacheReadStatus.Missing;
+				}
+				else
 				{
 					using var file = Titanfall2Storage.OpenRead( path );
 					using var header = new BinaryReader( file, Encoding.UTF8, leaveOpen: true );
@@ -59,23 +82,78 @@ static class Titanfall2ProcessedCache
 					read( reader );
 					// Read through the gzip footer as well, validating the CRC/truncation.
 					if ( compressed.ReadByte() != -1 ) throw new InvalidDataException( "Trailing cache data." );
-					hit = true;
+					status = ProcessedCacheReadStatus.Hit;
 				}
 			}
 			catch ( Exception error )
 			{
+				status = ProcessedCacheReadStatus.Corrupt;
 				Interlocked.Increment( ref _rejected );
 				if ( Interlocked.Increment( ref _rejectionWarnings ) <= 4 )
 					Titanfall2Log.Warning( $"Titanfall 2 processed cache rejected ({kind}): {error.Message}" );
 			}
-			if ( hit )
+			if ( status == ProcessedCacheReadStatus.Hit && Touched.TryAdd( path, 0 ) )
 			{
-				if ( Touched.TryAdd( path, 0 ) )
-				{
-					try { Titanfall2Storage.Touch( path ); } catch ( Exception ) { }
-				}
+				try { Titanfall2Storage.Touch( path ); } catch ( Exception ) { }
 			}
 		}
+
+		RecordReadStatistic( kind, status == ProcessedCacheReadStatus.Hit );
+		return status;
+	}
+
+	/// <summary>
+	/// Coalesces concurrent expensive parse/build work for the same cache key so only one
+	/// producer executes at a time. The entry is evicted on completion so failures never poison retries.
+	/// </summary>
+	internal static Task<T> GetOrCreateAsync<T>( string kind, string identity, Func<Task<T>> build )
+	{
+		ArgumentNullException.ThrowIfNull( build );
+		var key = $"{kind}:{Key( identity )}";
+		TaskCompletionSource<T> completion;
+		lock ( InFlightBuildsLock )
+		{
+			if ( InFlightBuilds.TryGetValue( key, out var existing ) )
+				return (Task<T>)existing;
+			completion = new TaskCompletionSource<T>( TaskCreationOptions.RunContinuationsAsynchronously );
+			InFlightBuilds[key] = completion.Task;
+		}
+
+		_ = RunBuildAsync( key, completion, build );
+		return completion.Task;
+	}
+
+	static async Task RunBuildAsync<T>( string key, TaskCompletionSource<T> completion, Func<Task<T>> build )
+	{
+		try
+		{
+			var result = await build();
+			EvictInFlight( key, completion.Task );
+			completion.TrySetResult( result );
+		}
+		catch ( OperationCanceledException error )
+		{
+			EvictInFlight( key, completion.Task );
+			completion.TrySetCanceled( error.CancellationToken );
+		}
+		catch ( Exception error )
+		{
+			EvictInFlight( key, completion.Task );
+			completion.TrySetException( error );
+		}
+	}
+
+	static void EvictInFlight( string key, Task expected )
+	{
+		lock ( InFlightBuildsLock )
+		{
+			if ( InFlightBuilds.TryGetValue( key, out var current ) && ReferenceEquals( current, expected ) )
+				InFlightBuilds.Remove( key );
+		}
+	}
+
+	static void RecordReadStatistic( string kind, bool hit )
+	{
 		if ( kind == "map" )
 		{
 			if ( hit ) Interlocked.Increment( ref _mapHits ); else Interlocked.Increment( ref _mapMisses );
@@ -92,7 +170,6 @@ static class Titanfall2ProcessedCache
 		{
 			if ( hit ) Interlocked.Increment( ref _materialHits ); else Interlocked.Increment( ref _materialMisses );
 		}
-		return hit;
 	}
 
 	/// <summary>

@@ -92,17 +92,47 @@ sealed class Titanfall2UiAtlasTextureLoader( Titanfall2UiAtlasSource source, Tit
 public partial class Titanfall2Mount
 {
 	Titanfall2UiAtlasPixelCache _uiAtlasPixels;
-	internal void ClearUiAtlasCache() => _uiAtlasPixels?.Clear();
+	readonly Dictionary<string, (Titanfall2UiAtlasSource Source, Titanfall2UiAtlasImage Image)> _uiAtlasIndex = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, Texture> _uiAtlasImageTextures = new( StringComparer.OrdinalIgnoreCase );
+	internal void ClearUiAtlasCache()
+	{
+		_uiAtlasPixels?.Clear();
+		_uiAtlasImageTextures.Clear();
+	}
 	public object GetUiAtlasStatistics() => _uiAtlasPixels?.Statistics;
+
+	internal bool TryGetUiAtlasImageTexture( string name, bool restoreCanvas, out Texture texture )
+	{
+		texture = null;
+		if ( string.IsNullOrWhiteSpace( name ) || _uiAtlasPixels is null ) return false;
+		var key = (restoreCanvas ? "full|" : "crop|") + name;
+		if ( _uiAtlasImageTextures.TryGetValue( key, out texture ) )
+			return texture is { IsValid: true, IsError: false };
+		if ( !_uiAtlasIndex.TryGetValue( name, out var entry ) ) return false;
+		try
+		{
+			var useFull = restoreCanvas && entry.Image.HasTrimTransform;
+			texture = Titanfall2UiAtlasTextureLoader.CreateTexture( entry.Source, entry.Image, _uiAtlasPixels, restoreCanvas: useFull );
+			_uiAtlasImageTextures[key] = texture;
+			return texture is { IsValid: true, IsError: false };
+		}
+		catch
+		{
+			_uiAtlasImageTextures[key] = null;
+			return false;
+		}
+	}
 
 	internal void AddUiAtlasRegistrations( List<ContentRegistration> catalog, HashSet<string> registered, Titanfall2ContentSnapshot snapshot )
 	{
 		ClearUiAtlasCache();
+		_uiAtlasIndex.Clear();
 		var cache = _uiAtlasPixels = new Titanfall2UiAtlasPixelCache();
 		ReadMapPreviewMappings( snapshot );
 		foreach ( var source in DiscoverUiAtlases( snapshot ) )
 			foreach ( var image in source.Atlas.Images )
 			{
+				_uiAtlasIndex.TryAdd( image.Name, (source, image) );
 				if ( image.Name.StartsWith( "loadscreens/", StringComparison.OrdinalIgnoreCase ) )
 					_mapPreviewImages.TryAdd( image.Name, (source, image) );
 				if ( registered.Add( image.Name + ".vtex" ) )

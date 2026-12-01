@@ -58,13 +58,22 @@ public partial class Titanfall2Mount
 		return false;
 	}
 
-	internal bool TryGetExactSound( string name, bool loop, out SoundFile sound )
+	internal bool TryGetExactSound( string name, bool loop, out SoundFile sound, bool mono = false )
 	{
 		sound = null;
 		if ( string.IsNullOrWhiteSpace( name ) ) return false;
 		var key = NormalizeSoundKey( name );
 		return (_milesSoundAssets.ContainsKey( key ) || _soundFileSources.ContainsKey( key + ".wav" ))
-			&& TryGetSoundFile( key, loop, out sound, out _, exact: true );
+			&& TryGetSoundFile( key, loop, out sound, out _, exact: true, mono: mono );
+	}
+
+	internal bool HasExactSoundSource( string name )
+	{
+		if ( string.IsNullOrWhiteSpace( name ) ) return false;
+		var key = NormalizeSoundKey( name );
+		return _milesSoundAssets.ContainsKey( key ) || _soundFileSources.ContainsKey( key + ".wav" )
+			|| (_contentSnapshot?.TryGet( key + ".wav", out var replacement ) == true
+				&& replacement.SourceId.StartsWith( "northstar:", StringComparison.Ordinal ));
 	}
 }
 

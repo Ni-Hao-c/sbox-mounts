@@ -119,7 +119,10 @@ partial class ModelLoader
 		var builder = Model.Builder.WithName( ImportPath );
 		foreach ( var source in geometry.Meshes )
 		{
-			var material = LoadMaterial( source.MaterialName ) ?? MaterialLoader.CreateRuntimeMaterial( $"{ImportPath}/preview_fallback_{source.Index}", GetMaterialMetadata( source.MaterialName ) );
+			var material = LoadMaterial( source.MaterialName )
+				?? (MaterialLoader.IsScreenBackingMaterial( source.MaterialName )
+					? MaterialLoader.CreateScreenBackingMaterial( $"{ImportPath}/preview_screen_bg_{source.Index}", GetMaterialMetadata( source.MaterialName ), ImportHost )
+					: MaterialLoader.CreateRuntimeMaterial( $"{ImportPath}/preview_fallback_{source.Index}", GetMaterialMetadata( source.MaterialName ) ));
 			var mesh = new Mesh( $"{ImportPath}_{source.Index}", material );
 			mesh.CreateVertexBuffer( source.Vertices.Length, source.Vertices );
 			mesh.CreateIndexBuffer( source.Indices.Length, source.Indices );

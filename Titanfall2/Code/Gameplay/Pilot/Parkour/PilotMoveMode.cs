@@ -667,8 +667,11 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		_doubleJumpsRemaining = 1;
 		_canCoyoteJump = false;
 		_wallRepelUntil = settings.WallrunRepelTime;
+		var kickBaseVelocity = wasHanging
+			? Controller.Body.Velocity
+			: Titanfall2PilotParkourRules.StripOutwardWallVelocity( Controller.Body.Velocity, wallNormal );
 		ApplyPilotJump( Titanfall2PilotParkourRules.ComputeWallkickVelocity(
-			Controller.Body.Velocity, wallNormal, _wishDir, Controller.EyeTransform.Forward, settings, wasHanging ), 0.16f,
+			kickBaseVelocity, wallNormal, _wishDir, Controller.EyeTransform.Forward, settings, wasHanging ), 0.16f,
 			Titanfall2PilotMovementEventKind.WallJump );
 		Parkour?.TriggerThrusterBurst( 1.25f );
 		Parkour?.PlayJumpJetBurst();
@@ -735,10 +738,14 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 			.IgnoreGameObjectHierarchy( GameObject )
 			.WithoutTags( "trigger", "projectile", "player" ), Titanfall2TraceMask.PlayerSolid );
 
-	internal SceneTraceResult TracePilotHull( Vector3 start, Vector3 end )
+	internal SceneTraceResult TracePilotHull( Vector3 start, Vector3 end ) =>
+		TraceBoxHull( start, end, PilotHullHalfWidth, Math.Clamp( Controller.CurrentHeight - 2f, 28f, 96f ) );
+
+	internal SceneTraceResult TracePhysicalHull( Vector3 start, Vector3 end ) =>
+		TraceBoxHull( start, end, BodyHalfWidth, Math.Clamp( Controller.CurrentHeight, 28f, 96f ) );
+
+	SceneTraceResult TraceBoxHull( Vector3 start, Vector3 end, float halfWidth, float height )
 	{
-		var halfWidth = PilotHullHalfWidth;
-		var height = Math.Clamp( Controller.CurrentHeight - 2f, 28f, 96f );
 		var box = new BBox( new Vector3( -halfWidth, -halfWidth, 0f ), new Vector3( halfWidth, halfWidth, height ) );
 		var phased = Parkour.IsValid() && Parkour.Tactical is { IsValid: true, IsPhaseActive: true };
 		var query = Scene.Trace.Box( box, start, end ).IgnoreGameObjectHierarchy( GameObject );

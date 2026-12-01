@@ -144,8 +144,9 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 					audio = audio with { Npc = audio.Npc with { Fire1 = primaryOverride.FireSound3P } };
 			}
 		}
-		var (crosshairStyle, crosshairBaseSpread) = ReadCrosshair( root, ordnance );
+		var (crosshairStyle, crosshairUi, crosshairBaseSpread) = ReadCrosshair( root, ordnance );
 		var opticReticle = ReadOpticReticle( root, Get );
+		var redCrosshairRange = Math.Clamp( Number( "red_crosshair_range", 2000f ), 0f, 32768f );
 		var presentation = new Titanfall2WeaponPresentation
 		{
 			ViewModelOffsetHip = ReadViewModelOffset( Get( "viewmodel_offset_hip" ) ),
@@ -160,7 +161,7 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 				? "models/weapons/attachments/dcom_rifle_scope_crosshair" : null,
 			ScopeBodyGroup = Get( "bodygroup_ads_scope_name" ), ScopeBodyChoice = (int)Number( "bodygroup_ads_scope_set" ),
 			ScopeBlendStart = Number( "zoom_scope_frac_start", 0.2f ), ScopeBlendEnd = Number( "zoom_scope_frac_end", 0.7f ),
-			CrosshairStyle = crosshairStyle, CrosshairBaseSpread = crosshairBaseSpread, OpticReticle = opticReticle,
+			CrosshairStyle = crosshairStyle, CrosshairUi = crosshairUi, CrosshairBaseSpread = crosshairBaseSpread, RedCrosshairRange = redCrosshairRange, OpticReticle = opticReticle,
 			ShellView = Get( "fx_shell_eject_view" ), ShellWorld = Get( "fx_shell_eject_world" ), ShellAttachment = Get( "fx_shell_eject_attach" ),
 			ShellAttachmentScoped = Get( "fx_shell_eject_attach_scoped" ), Shell2View = Get( "fx_shell_eject2_view" ),
 			Shell2World = Get( "fx_shell_eject2_world" ), Shell2Attachment = Get( "fx_shell_eject2_attach" ),

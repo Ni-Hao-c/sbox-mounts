@@ -54,13 +54,17 @@ static class Titanfall2Storage
 		return string.Join( '/', parts );
 	}
 
+	static volatile BaseFileSystem _dataOverride;
+	internal static bool HasWritableDataRoot => (_dataOverride ?? FileSystem.Data) is not null;
+	internal static void SetDataOverride( BaseFileSystem fileSystem ) => _dataOverride = fileSystem;
+
 	internal static (BaseFileSystem FileSystem, string Path) Resolve( string path, bool write = false )
 	{
 		path = Normalize( path );
 		var separator = path.IndexOf( '/' );
 		var key = separator < 0 ? path : path[..separator];
 		var relative = separator < 0 ? "" : path[(separator + 1)..];
-		var root = key == DataRoot ? new Root( FileSystem.Data, true ) : Roots[key];
+		var root = key == DataRoot ? new Root( _dataOverride ?? FileSystem.Data, true ) : Roots[key];
 		if ( write && !root.Writable ) throw new UnauthorizedAccessException( "Installed game content is read-only." );
 		return (root.FileSystem, relative);
 	}

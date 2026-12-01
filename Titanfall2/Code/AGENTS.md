@@ -3,7 +3,10 @@
 Owns `Titanfall2Mount` (`BaseGameMount`), mount lifecycle (`Initialize`, `Mount`, `Shutdown`), runtime options/settings, logging, and the shared background worker pool.
 
 ## Files
-- `GameMount.cs` — `Titanfall2Mount` entry point, registration tables, Steam AppId `1237970` discovery, `Mount()` / `Shutdown()`.
+- `GameMount.cs` — `Titanfall2Mount` core lifecycle (`Initialize`, `Mount`, `Shutdown`), Steam AppId `1237970` discovery, session transitions, and top-level registration resets.
+- `GameMount.Audio.cs` — `Titanfall2Mount` Miles bank / loose WAV lookup, token matching, soundscape loop resolution, and sound load instrumentation.
+- `GameMount.Materials.cs` — `Titanfall2Mount` texture/material/shader-set tables, DXBC shader reflection cache, legacy VMT definitions, and legacy particle sprites.
+- `MountSession.cs` — `Titanfall2MountSession` generation-scoped cooperative cancellation and active worker accounting for background mount producers.
 - `Titanfall2Options.cs` — Unified config parsing (`Get`, `GetBool`, `GetOptionalInt`, `ParseOptionalInt`) with `volatile` + `lock` initialization.
 - `Titanfall2StreamingSettings.cs` — Data-filesystem streaming config (`RESIDENT_WORLD`, `BSP_LIGHTMAPS`, `DEFERRED_NAVMESH`, `NAVMESH_STATIC_PROPS`, etc.).
 - `Titanfall2GraphicsSettings.cs` — Texture quality policy and engine graphics-setting callbacks.

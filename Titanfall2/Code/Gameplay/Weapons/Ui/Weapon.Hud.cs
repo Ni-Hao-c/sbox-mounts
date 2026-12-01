@@ -11,16 +11,13 @@ public sealed partial class Titanfall2Weapon
 
 	[Property] public Titanfall2WeaponUiDisplay[] UiDisplays { get; set; } = [];
 	Titanfall2WeaponAmmoDisplay _ammoDisplay;
-	Texture _wingmanArc;
-	Texture _wingmanDot;
-	bool _wingmanTexturesRequested;
-	int _wingmanTextureGeneration;
-	internal bool HasRetailWingmanArtwork => _wingmanArc is { IsValid: true, IsError: false }
-		&& _wingmanDot is { IsValid: true, IsError: false };
+	internal bool HasRetailWingmanArtwork => Titanfall2RuiCrosshair.HasWingmanArtwork( MountIdent );
 	internal bool HasLocalFirstPersonHud => Active && !Application.IsDedicatedServer && !Application.IsHeadless
 		&& !IsProxy && IsHeld && IsActive && Owner.IsValid() && Owner is { IsProxy: false, ThirdPerson: false, Active: true }
 		&& Inventory.IsValid() && ViewModel.IsValid() && ViewModel.Enabled;
 	internal float HudZoom => _adsBlend;
+	internal bool IsRecentlyFiring => (HeatProfile.Valid && _heat.IsFiringRun( this ))
+		|| (Time.NowDouble - _lastSpreadAccepted < Math.Max( 0.12, PrimaryDelay * 1.35 ));
 	internal int CrosshairDrawSerial { get; private set; }
 	internal float CrosshairArmOpacity { get; private set; }
 	internal float CrosshairAdsDotOpacity { get; private set; }
@@ -41,32 +38,23 @@ public sealed partial class Titanfall2Weapon
 			_ammoDisplay.Weapon = this;
 		}
 		_ammoDisplay.SetVisible( ScopeOpacity < 1 );
-		if ( Presentation.CrosshairStyle == Titanfall2CrosshairStyle.Wingman && !_wingmanTexturesRequested )
-		{
-			_wingmanTexturesRequested = true;
-			_ = LoadWingmanCrosshairAsync( MountIdent ?? "titanfall2", _wingmanTextureGeneration );
-		}
 	}
 
 	void DestroyWeaponHud()
 	{
 		if ( _ammoDisplay.IsValid() ) _ammoDisplay.Destroy();
 		_ammoDisplay = null;
-		_wingmanArc = _wingmanDot = null;
-		_wingmanTexturesRequested = false;
-		_wingmanTextureGeneration++;
 	}
 
 	public override void DrawCrosshair( Painter painter, Vector2 center )
 	{
 		CrosshairArmOpacity = CrosshairAdsDotOpacity = 0;
-		if ( !HasLocalFirstPersonHud || (IsSprinting && !CrosshairForceSprintFadeDisabled) || IsReloading || ScopeOpacity > 0 ) return;
+		if ( !HasLocalFirstPersonHud || ScopeOpacity > 0 ) return;
 
-		var opacity = Math.Clamp( 1 - _adsBlend / 0.8f, 0, 1 );
+		var sprinting = IsSprinting && !CrosshairForceSprintFadeDisabled;
 		var dotOpacity = Math.Clamp( (_adsBlend - 0.15f) / 0.65f, 0, 1 );
-		// Authored optic RUI surfaces own their aim mark once their artwork is ready.
-		// Keep the HUD fallback while loading or if an optic surface could not be built.
 		if ( _ammoDisplay.IsValid() && _ammoDisplay.HasOpticReticleSurface ) dotOpacity = 0;
+
 		var camera = Scene.Camera;
 		var size = camera.IsValid() ? camera.ScreenRect.Size : new Vector2( 1920, 1080 );
 		var scale = Math.Clamp( size.y / 1080f, 0.5f, 2.5f );
@@ -74,18 +62,29 @@ public sealed partial class Titanfall2Weapon
 		var cameraFov = camera.IsValid() ? ResolveHorizontalFieldOfView( camera.FieldOfView, camera.FovAxis, size ) : 90f;
 		var adsFov = camera.IsValid() ? ResolveHorizontalFieldOfView( ResolveAdsFieldOfView( AdsFov, camera.FovAxis ), camera.FovAxis, size ) : AdsFov;
 		var fov = float.Lerp( cameraFov, adsFov, _adsBlend );
-		var radius = Presentation.CrosshairStyle == Titanfall2CrosshairStyle.Wingman
-			? WingmanCrosshairOffset( cone, Presentation.CrosshairBaseSpread, fov, size.x, scale )
-			: CrosshairRadius( cone, fov, size.x, scale );
-		var color = HasRoundAmmo() ? Color.White : CrosshairLowAmmo;
+
+		var spreadDegrees = MathF.Max( 0f, cone + Presentation.CrosshairBaseSpread );
+		var adjustedSpread = Titanfall2RuiCrosshair.AdjustedSpread( spreadDegrees, camera );
+		var enemyRange = Presentation.RedCrosshairRange > 0f ? Presentation.RedCrosshairRange : 2000f;
+		var teamColor = !HasRoundAmmo()
+			? CrosshairLowAmmo
+			: camera.IsValid() && Owner.IsValid()
+				? Titanfall2RuiCrosshair.TeamColor( Scene, new Ray( camera.WorldPosition, camera.WorldRotation.Forward ), Owner.GameObject, enemyRange )
+				: Titanfall2RuiCrosshair.Neutral;
+		var firing = IsRecentlyFiring;
+		var locked = UsesRetailSmartAmmo && GetSmartLockDrawTargets().Any( t => t.Fraction >= 1f );
+		var charge = ChargeProfile.Valid ? Math.Clamp( ChargeFraction, 0f, 1f ) : 0f;
+
+		var crosshairArgs = new Titanfall2RuiCrosshair.Args(
+			adjustedSpread, _adsBlend, sprinting, IsReloading, firing, teamColor, locked, charge );
+		var opacity = Titanfall2RuiCrosshair.ComputeAlpha( crosshairArgs );
 
 		using var state = painter.Scope();
 		painter.Stroke = Stroke.None;
 
-		if ( opacity > 0 )
+		if ( opacity > 0f || Presentation.CrosshairStyle == Titanfall2CrosshairStyle.SmartPistol )
 		{
-			painter.Opacity = opacity;
-			DrawHipCrosshair( painter, center, radius, scale, color, Presentation.CrosshairStyle, fov, size );
+			Titanfall2RuiCrosshair.Draw( painter, MountIdent, center, size, Presentation.CrosshairUi, Presentation.CrosshairStyle, crosshairArgs );
 		}
 
 		if ( UsesRetailSmartAmmo )
@@ -94,188 +93,15 @@ public sealed partial class Titanfall2Weapon
 			DrawSmartPistolOverlay( painter, center, scale, fov, size, camera );
 		}
 
-		if ( dotOpacity > 0 )
+		if ( dotOpacity > 0 && !sprinting && !IsReloading )
 		{
 			painter.Opacity = dotOpacity;
-			DrawAdsOpticReticle( painter, center, scale, color, Presentation.OpticReticle );
+			DrawAdsOpticReticle( painter, center, scale, HasRoundAmmo() ? Color.White : CrosshairLowAmmo, Presentation.OpticReticle );
 		}
 
 		CrosshairArmOpacity = opacity;
 		CrosshairAdsDotOpacity = dotOpacity;
 		CrosshairDrawSerial++;
-	}
-
-	void DrawHipCrosshair( Painter painter, Vector2 center, float radius, float scale, Color color,
-		Titanfall2CrosshairStyle style, float fov, Vector2 screenSize )
-	{
-		var arm = 7f * scale;
-		var thick = 1.6f * scale;
-		switch ( style )
-		{
-			case Titanfall2CrosshairStyle.Tri:
-				// R-201, CAR, R-97, G2A5, R-101, Hemlok: left, right, bottom ticks + center dot.
-				DrawCrosshairBar( painter, new Rect( center.x - radius - arm, center.y - thick * 0.5f, arm, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x + radius, center.y - thick * 0.5f, arm, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - thick * 0.5f, center.y + radius, thick, arm ), color, scale );
-				DrawCrosshairDot( painter, center, 1.3f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Plus:
-				// P2016, RE-45, Spitfire, Devotion: classic 4-arm cross + center dot.
-				DrawCrosshairBar( painter, new Rect( center.x - radius - arm, center.y - thick * 0.5f, arm, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x + radius, center.y - thick * 0.5f, arm, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - thick * 0.5f, center.y - radius - arm, thick, arm ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - thick * 0.5f, center.y + radius, thick, arm ), color, scale );
-				DrawCrosshairDot( painter, center, 1.3f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Alternator:
-				// Alternator, Volt, Flatline: wide horizontal left/right T-bars + center dot.
-				var wideArm = 11f * scale;
-				var capH = 5f * scale;
-				DrawCrosshairBar( painter, new Rect( center.x - radius - wideArm, center.y - thick * 0.5f, wideArm, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x + radius, center.y - thick * 0.5f, wideArm, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - radius - wideArm, center.y - capH * 0.5f, thick, capH ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x + radius + wideArm - thick, center.y - capH * 0.5f, thick, capH ), color, scale );
-				DrawCrosshairDot( painter, center, 1.5f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Sniper:
-				// Kraber, Longbow-DMR, Double Take, Archer, Thunderbolt: thin outer sniper ticks + subtle center dot.
-				var sniperGap = MathF.Max( radius * 1.25f, 12f * scale );
-				var sniperArm = 6f * scale;
-				var sniperThin = 1.2f * scale;
-				DrawCrosshairBar( painter, new Rect( center.x - sniperGap - sniperArm, center.y - sniperThin * 0.5f, sniperArm, sniperThin ), color.WithAlpha( 0.85f ), scale );
-				DrawCrosshairBar( painter, new Rect( center.x + sniperGap, center.y - sniperThin * 0.5f, sniperArm, sniperThin ), color.WithAlpha( 0.85f ), scale );
-				DrawCrosshairBar( painter, new Rect( center.x - sniperThin * 0.5f, center.y - sniperGap - sniperArm, sniperThin, sniperArm ), color.WithAlpha( 0.85f ), scale );
-				DrawCrosshairBar( painter, new Rect( center.x - sniperThin * 0.5f, center.y + sniperGap, sniperThin, sniperArm ), color.WithAlpha( 0.85f ), scale );
-				DrawCrosshairDot( painter, center, 1.1f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.ChargeRifle:
-				// Charge Rifle & Cold War: center diamond + dual left/right charge gauge bars.
-				var charge = ChargeProfile.Valid ? Math.Clamp( ChargeFraction, 0f, 1f ) : 0f;
-				var gaugeX = MathF.Max( radius, 16f * scale );
-				var gaugeH = 26f * scale;
-				var gaugeW = 3f * scale;
-				var gaugeColor = charge >= 0.85f ? CrosshairRed : charge > 0.05f ? CrosshairAmber : CrosshairCyan;
-				DrawCrosshairBracket( painter, center + new Vector2( -gaugeX, 0 ), 5f * scale, gaugeH, leftSide: true, thick, color, scale );
-				DrawCrosshairBracket( painter, center + new Vector2( gaugeX, 0 ), 5f * scale, gaugeH, leftSide: false, thick, color, scale );
-				if ( charge > 0.01f )
-				{
-					var fillH = gaugeH * charge;
-					painter.Fill = gaugeColor;
-					painter.Rect( new Rect( center.x - gaugeX + 3f * scale, center.y + gaugeH * 0.5f - fillH, gaugeW, fillH ) );
-					painter.Rect( new Rect( center.x + gaugeX - 3f * scale - gaugeW, center.y + gaugeH * 0.5f - fillH, gaugeW, fillH ) );
-				}
-				DrawCrosshairDiamond( painter, center, 4.5f * scale, charge > 0.05f ? gaugeColor : color, scale );
-				DrawCrosshairDot( painter, center, 1.4f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Shotgun:
-				// EVA-8 Auto: wide circular 4-arc spread ring + center dot.
-				var ringR = MathF.Max( radius * 1.4f, 18f * scale );
-				DrawCrosshairSegmentedRing( painter, center, ringR, 4, 54f, thick * 1.1f, color, scale );
-				DrawCrosshairDot( painter, center, 1.6f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Mastiff:
-				// Mastiff: horizontal wide fan brackets matching the 8-bolt pattern (halves width on ADS).
-				var halfSpan = MathF.Max( radius * 1.6f, 24f * scale ) * float.Lerp( 1f, 0.5f, _adsBlend );
-				var bh = 14f * scale;
-				var bw = 6f * scale;
-				DrawCrosshairBracket( painter, center + new Vector2( -halfSpan, 0 ), bw, bh, leftSide: true, thick * 1.1f, color, scale );
-				DrawCrosshairBracket( painter, center + new Vector2( halfSpan, 0 ), bw, bh, leftSide: false, thick * 1.1f, color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - halfSpan * 0.5f, center.y - thick * 0.5f, 3f * scale, thick ), color.WithAlpha( 0.7f ), scale );
-				DrawCrosshairBar( painter, new Rect( center.x + halfSpan * 0.5f - 3f * scale, center.y - thick * 0.5f, 3f * scale, thick ), color.WithAlpha( 0.7f ), scale );
-				DrawCrosshairDot( painter, center, 1.7f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Mozambique:
-				// SA-3 Mozambique: 3-point triangle matching bolt offsets (0,0), (-0.2,-0.4), (-0.2,+0.4).
-				var triX = MathF.Max( radius * 0.85f, 13f * scale ) * float.Lerp( 1f, 0.5f, _adsBlend );
-				var triY = triX * 0.55f;
-				var dotR = 2.1f * scale;
-				DrawCrosshairDot( painter, center, dotR, color, scale );
-				DrawCrosshairDot( painter, center + new Vector2( -triX, triY ), dotR, color, scale );
-				DrawCrosshairDot( painter, center + new Vector2( triX, triY ), dotR, color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - triX - 5f * scale, center.y + triY - thick * 0.5f, 3.5f * scale, thick ), color.WithAlpha( 0.8f ), scale );
-				DrawCrosshairBar( painter, new Rect( center.x + triX + 1.5f * scale, center.y + triY - thick * 0.5f, 3.5f * scale, thick ), color.WithAlpha( 0.8f ), scale );
-				DrawCrosshairBar( painter, new Rect( center.x - thick * 0.5f, center.y - 6f * scale, thick, 3.5f * scale ), color.WithAlpha( 0.8f ), scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Wingman:
-				DrawWingmanCrosshair( painter, center, radius, scale, color );
-				break;
-
-			case Titanfall2CrosshairStyle.WingmanElite:
-				// ui/crosshair_wingman_n draws a 3px white square over a 6px black square.
-				painter.Fill = CrosshairShadow;
-				painter.Rect( new Rect( center - 3f * scale, new Vector2( 6f * scale, 6f * scale ) ) );
-				painter.Fill = color;
-				painter.Rect( new Rect( center - 1.5f * scale, new Vector2( 3f * scale, 3f * scale ) ) );
-				break;
-
-			case Titanfall2CrosshairStyle.SmartPistol:
-				// Smart Pistol center aim point (acquisition frame & locks draw in DrawSmartPistolOverlay).
-				DrawCrosshairDot( painter, center, 1.6f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Circle:
-				// EPG-1: crisp energy circle + horizontal lead ticks + center dot.
-				var epR = MathF.Max( radius * 0.8f, 12f * scale );
-				DrawCrosshairSegmentedRing( painter, center, epR, 2, 130f, thick, color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x - epR - 7f * scale, center.y - thick * 0.5f, 5f * scale, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x + epR + 2f * scale, center.y - thick * 0.5f, 5f * scale, thick ), color, scale );
-				DrawCrosshairDot( painter, center, 1.6f * scale, CrosshairCyan, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.LStar:
-				// L-STAR: side curved brackets + live heat indicator gauge.
-				var heat = HeatProfile.Valid ? 1f - Math.Clamp( DisplayAmmo / (float)Math.Max( 1, DisplayAmmoCapacity ), 0f, 1f ) : 0f;
-				var heatColor = HeatVenting || heat >= 0.75f ? CrosshairRed : heat >= 0.45f ? CrosshairAmber : CrosshairCyan;
-				var lsX = MathF.Max( radius, 14f * scale );
-				var lsH = 22f * scale;
-				DrawCrosshairBracket( painter, center + new Vector2( -lsX, 0 ), 5f * scale, lsH, leftSide: true, thick, color, scale );
-				DrawCrosshairBracket( painter, center + new Vector2( lsX, 0 ), 5f * scale, lsH, leftSide: false, thick, color, scale );
-				if ( heat > 0.02f )
-				{
-					var hBar = lsH * heat;
-					painter.Fill = heatColor;
-					painter.Rect( new Rect( center.x - lsX - 5f * scale, center.y + lsH * 0.5f - hBar, 2.5f * scale, hBar ) );
-					painter.Rect( new Rect( center.x + lsX + 2.5f * scale, center.y + lsH * 0.5f - hBar, 2.5f * scale, hBar ) );
-				}
-				DrawCrosshairDot( painter, center, 1.5f * scale, heat > 0.45f ? heatColor : color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.Smr:
-				// Sidewinder SMR: launcher corner box brackets + center dot.
-				var smrHalf = MathF.Max( radius * 1.1f, 14f * scale );
-				DrawCrosshairCornerBox( painter, center, smrHalf, smrHalf, 6f * scale, thick, color, scale );
-				DrawCrosshairDot( painter, center, 1.6f * scale, color, scale );
-				break;
-
-			case Titanfall2CrosshairStyle.GrenadeLauncher:
-			case Titanfall2CrosshairStyle.GrenadeLauncherArc:
-				// MGL & Softball: side ticks + vertical stadiametric drop-ladder below center.
-				var glGap = MathF.Max( radius * 0.7f, 8f * scale );
-				DrawCrosshairBar( painter, new Rect( center.x - glGap - 8f * scale, center.y - thick * 0.5f, 8f * scale, thick ), color, scale );
-				DrawCrosshairBar( painter, new Rect( center.x + glGap, center.y - thick * 0.5f, 8f * scale, thick ), color, scale );
-				DrawCrosshairDot( painter, center, 1.5f * scale, color, scale );
-				var rungs = style == Titanfall2CrosshairStyle.GrenadeLauncherArc ? 4 : 3;
-				for ( var r = 1; r <= rungs; ++r )
-				{
-					var rungW = (18f - r * 3f) * scale;
-					var rungY = center.y + (r * 11f) * scale;
-					DrawCrosshairBar( painter, new Rect( center.x - rungW * 0.5f, rungY, rungW, thick * 0.9f ), color.WithAlpha( 0.85f ), scale );
-				}
-				break;
-
-			case Titanfall2CrosshairStyle.Ordnance:
-				DrawCrosshairSegmentedRing( painter, center, 13f * scale, 4, 48f, thick, color, scale );
-				DrawCrosshairDot( painter, center, 1.5f * scale, color, scale );
-				break;
-		}
 	}
 
 	void DrawSmartPistolOverlay( Painter painter, Vector2 center, float scale, float fov, Vector2 screenSize, CameraComponent camera )
@@ -407,52 +233,6 @@ public sealed partial class Titanfall2Weapon
 			default:
 				DrawCrosshairDot( painter, center, 1.35f * scale, baseColor, scale );
 				break;
-		}
-	}
-
-	void DrawWingmanCrosshair( Painter painter, Vector2 center, float offset, float scale, Color color )
-	{
-		if ( _wingmanArc is { IsValid: true, IsError: false, Width: > 1, Height: > 1 }
-			&& _wingmanDot is { IsValid: true, IsError: false, Width: > 1, Height: > 1 } )
-		{
-			// Retail ui/crosshair_wingman uses four fixed 32px arc images. Spread
-			// moves their centres, rather than scaling their stroke or replacing them
-			// with pistol brackets. The atlas arc points into the bottom-left quadrant.
-			for ( var quadrant = 0; quadrant < 4; quadrant++ )
-			{
-				using var scope = painter.Scope();
-				var x = quadrant is 0 or 1 ? -offset : offset;
-				var y = quadrant is 0 or 3 ? offset : -offset;
-				painter.Translate( center + new Vector2( x, y ) );
-				painter.Rotate( quadrant * 90f );
-				painter.Texture( _wingmanArc, new Rect( -16f * scale, -16f * scale, 32f * scale, 32f * scale ), color );
-			}
-			painter.Texture( _wingmanDot, new Rect( center - 4f * scale, new Vector2( 8f * scale, 8f * scale ) ), color );
-			return;
-		}
-
-		// Keep the same silhouette when the retail UI atlas is unavailable.
-		DrawCrosshairSegmentedRing( painter, center, offset + 13f * scale, 4, 76f, 4f * scale, CrosshairShadow, scale );
-		DrawCrosshairSegmentedRing( painter, center, offset + 13f * scale, 4, 76f, 2f * scale, color, scale );
-		DrawCrosshairBar( painter, new Rect( center - 1.5f * scale, new Vector2( 3f * scale, 3f * scale ) ), color, scale );
-	}
-
-	async Task LoadWingmanCrosshairAsync( string mountIdent, int generation )
-	{
-		try
-		{
-			// Resource loading belongs to update/preparation, never to the painter.
-			// These are borrowed mount resources, so weapon teardown only drops references.
-			var arc = await Texture.LoadAsync( $"mount://{mountIdent}/rui/hud/crosshairs/crosshair_arc.vtex" );
-			if ( !this.IsValid() || generation != _wingmanTextureGeneration || (MountIdent ?? "titanfall2") != mountIdent ) return;
-			var dot = await Texture.LoadAsync( $"mount://{mountIdent}/rui/hud/crosshairs/crosshair_dot.vtex" );
-			if ( !this.IsValid() || generation != _wingmanTextureGeneration || (MountIdent ?? "titanfall2") != mountIdent ) return;
-			_wingmanArc = arc;
-			_wingmanDot = dot;
-		}
-		catch ( Exception exception )
-		{
-			Titanfall2Log.Warning( $"Cannot prepare Wingman crosshair artwork: {exception.Message}" );
 		}
 	}
 

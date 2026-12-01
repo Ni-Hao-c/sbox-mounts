@@ -1,7 +1,14 @@
 using Sandbox.Movement;
+using Sandbox.UI;
 
 internal static class Titanfall2TitanBoardingRules
 {
+	internal const float EmbarkCameraBlendSeconds = 0.5f;
+	internal const float EmbarkFadeSeconds = 0.3f;
+	internal const float EmbarkFadeHoldSeconds = 0.15f;
+	internal const float DisembarkFadeHoldSeconds = 0.12f;
+	internal const float DisembarkFadeOutSeconds = 0.2f;
+
 	internal static bool CanClaim( bool friendly, bool hasOwner, bool ownsTitan ) => friendly && (!hasOwner || ownsTitan);
 	internal static string Subclass( Titanfall2TitanKit.Chassis chassis, string model ) =>
 		(model ?? "").Contains( "/buddy/", StringComparison.OrdinalIgnoreCase ) ? "buddy" : chassis switch
@@ -12,6 +19,23 @@ internal static class Titanfall2TitanBoardingRules
 		};
 	internal static string GroundDirection( Vector3 localOffset ) => MathF.Abs( localOffset.x ) >= MathF.Abs( localOffset.y )
 		? localOffset.x >= 0 ? "front" : "behind" : localOffset.y >= 0 ? "left" : "right";
+
+	internal static float CameraBlendWeight( float elapsed, float blendDuration, bool disembarking )
+	{
+		if ( disembarking || blendDuration <= 0f ) return 1f;
+		var t = Math.Clamp( elapsed / blendDuration, 0f, 1f );
+		return t * t * (3f - 2f * t);
+	}
+
+	internal static float FadeAlpha( float elapsed, float fadeIn, float hold, float fadeOut )
+	{
+		if ( elapsed < 0f ) return 0f;
+		if ( fadeIn > 0f && elapsed < fadeIn ) return Math.Clamp( elapsed / fadeIn, 0f, 1f );
+		var holdEnd = MathF.Max( 0f, fadeIn ) + MathF.Max( 0f, hold );
+		if ( elapsed < holdEnd ) return 1f;
+		if ( fadeOut <= 0f ) return 0f;
+		return Math.Clamp( 1f - (elapsed - holdEnd) / fadeOut, 0f, 1f );
+	}
 }
 
 public sealed partial class Titanfall2TitanSeat
@@ -30,6 +54,8 @@ public sealed partial class Titanfall2TitanSeat
 	Titanfall2TitanInteractionPresentation _interactionPresentation;
 	Titanfall2TitanBoardingMoveMode _boardingMoveMode;
 	Vector3 _boardingOrigin;
+	Transform _boardingCameraStart;
+	bool _embarkFadeTriggered;
 	Angles _disembarkLook;
 
 	bool CanClaimCockpit( PlayerController pilot ) => Actor.IsValid() && pilot.IsValid()
@@ -84,6 +110,13 @@ public sealed partial class Titanfall2TitanSeat
 		Transition = disembarking ? InteractionStage.Disembarking : InteractionStage.Embarking;
 		_transitionPilot = pilot;
 		_boardingOrigin = pilot.WorldPosition;
+		_boardingCameraStart = Scene.Camera.IsValid() ? Scene.Camera.WorldTransform : pilot.EyeTransform;
+		_embarkFadeTriggered = false;
+		if ( disembarking && !pilot.IsProxy && !Application.IsHeadless && !Application.IsDedicatedServer )
+		{
+			Titanfall2BoardingScreenFade.Show( Scene, 0f, Titanfall2TitanBoardingRules.DisembarkFadeHoldSeconds,
+				Titanfall2TitanBoardingRules.DisembarkFadeOutSeconds );
+		}
 		if ( !disembarking && pilot.Body.IsValid() ) pilot.Body.Velocity = Vector3.Zero;
 		_boardingMoveMode = pilot.GameObject.GetOrAddComponent<Titanfall2TitanBoardingMoveMode>();
 		_boardingMoveMode.Seat = this;
@@ -105,6 +138,14 @@ public sealed partial class Titanfall2TitanSeat
 	{
 		if ( !IsTransitioning ) return;
 		_interactionPresentation?.Tick( TransitionElapsed );
+		if ( Transition == InteractionStage.Embarking && !_embarkFadeTriggered && _transitionPilot.IsValid() && !_transitionPilot.IsProxy
+			&& !Application.IsHeadless && !Application.IsDedicatedServer
+			&& TransitionElapsed >= MathF.Max( 0f, TransitionDuration - Titanfall2TitanBoardingRules.EmbarkFadeSeconds ) )
+		{
+			_embarkFadeTriggered = true;
+			Titanfall2BoardingScreenFade.Show( Scene, Titanfall2TitanBoardingRules.EmbarkFadeSeconds,
+				Titanfall2TitanBoardingRules.EmbarkFadeHoldSeconds, Titanfall2TitanBoardingRules.EmbarkFadeSeconds );
+		}
 		if ( !Networking.IsHost || IsProxy ) return;
 		// Respawn or another system may detach the pilot. This session no longer
 		// owns their position and must never pull them back to the old Titan.
@@ -173,8 +214,10 @@ public sealed partial class Titanfall2TitanSeat
 		var trace = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( focus, pose.Position ).Radius( 6 )
 			.IgnoreGameObjectHierarchy( GameObject ).IgnoreGameObjectHierarchy( _transitionPilot.GameObject )
 			.WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.PlayerSolid );
-		view.Position = trace.StartedSolid ? _transitionPilot.EyeTransform.Position : trace.Hit ? trace.EndPosition + trace.Normal * 3 : pose.Position;
-		view.Rotation = pose.Rotation;
+		var targetPosition = trace.StartedSolid ? _transitionPilot.EyeTransform.Position : trace.Hit ? trace.EndPosition + trace.Normal * 3 : pose.Position;
+		var blend = Titanfall2TitanBoardingRules.CameraBlendWeight( TransitionElapsed, Titanfall2TitanBoardingRules.EmbarkCameraBlendSeconds, IsDisembarking );
+		view.Position = Vector3.Lerp( _boardingCameraStart.Position, targetPosition, blend );
+		view.Rotation = Rotation.Slerp( _boardingCameraStart.Rotation, pose.Rotation, blend );
 	}
 }
 
@@ -213,4 +256,62 @@ public sealed class Titanfall2TitanBoardingMoveMode : MoveMode
 	}
 	protected override void OnDisabled() { RestoreBody(); }
 	protected override void OnDestroy() { RestoreBody(); }
+}
+
+/// <summary>Short-lived full-screen black fade bridging Titan embark/disembark camera handoffs.</summary>
+[Hide]
+internal sealed class Titanfall2BoardingScreenFade : Component
+{
+	float _fadeIn, _hold, _fadeOut;
+	TimeSince _elapsed;
+	Panel _overlay;
+
+	internal static void Show( Scene scene, float fadeIn, float hold, float fadeOut )
+	{
+		if ( !scene.IsValid() || Application.IsHeadless || Application.IsDedicatedServer ) return;
+		foreach ( var existing in scene.GetAllComponents<Titanfall2BoardingScreenFade>().ToArray() )
+			if ( existing.GameObject.IsValid() ) existing.GameObject.Destroy();
+		var go = new GameObject( scene, false, "TF2 Boarding Fade" );
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		var screen = go.AddComponent<ScreenPanel>();
+		screen.ZIndex = 240;
+		var fade = go.AddComponent<Titanfall2BoardingScreenFade>();
+		fade._fadeIn = MathF.Max( 0f, fadeIn );
+		fade._hold = MathF.Max( 0f, hold );
+		fade._fadeOut = MathF.Max( 0f, fadeOut );
+		fade._elapsed = 0f;
+		go.Enabled = true;
+	}
+
+	protected override void OnUpdate()
+	{
+		var total = _fadeIn + _hold + _fadeOut;
+		if ( _elapsed >= total )
+		{
+			GameObject.Destroy();
+			return;
+		}
+		if ( !_overlay.IsValid() && GetComponent<ScreenPanel>()?.GetPanel() is { } root )
+		{
+			_overlay = new Panel();
+			_overlay.Style.Position = PositionMode.Absolute;
+			_overlay.Style.Left = 0;
+			_overlay.Style.Top = 0;
+			_overlay.Style.Width = Length.Percent( 100 );
+			_overlay.Style.Height = Length.Percent( 100 );
+			_overlay.Style.PointerEvents = PointerEvents.None;
+			root.AddChild( _overlay );
+		}
+		if ( _overlay.IsValid() )
+		{
+			var alpha = Titanfall2TitanBoardingRules.FadeAlpha( _elapsed, _fadeIn, _hold, _fadeOut );
+			_overlay.Style.BackgroundColor = Color.Black.WithAlpha( alpha );
+		}
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( _overlay.IsValid() ) _overlay.Delete( true );
+		_overlay = null;
+	}
 }

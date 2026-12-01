@@ -2,6 +2,8 @@
 [Hide]
 public sealed class Titanfall2SoundEventEmitter : Component
 {
+	const float LateDecodeWindowSeconds = 0.5f;
+
 	sealed class Voice
 	{
 		internal MilesSoundLayer Layer;
@@ -28,8 +30,15 @@ public sealed class Titanfall2SoundEventEmitter : Component
 	{
 		_localPosition = GameObject.WorldTransform.PointToLocal( position ); _ammoPercent = Math.Clamp( ammoPercent, 0, 100 );
 	}
-	MilesSoundContext Context( bool firstPerson ) => new( firstPerson || !Scene.Camera.IsValid()
-		? 0 : Scene.Camera.WorldPosition.Distance( SourcePosition ), _ammoPercent );
+
+	Vector3 ListenerPosition()
+	{
+		var listener = Sound.Listener.Position;
+		if ( listener.IsFinite && listener != Vector3.Zero ) return listener;
+		return Scene.Camera.IsValid() ? Scene.Camera.WorldPosition : SourcePosition;
+	}
+
+	MilesSoundContext Context( bool firstPerson ) => new( firstPerson ? 0f : ListenerPosition().Distance( SourcePosition ), _ammoPercent );
 
 	internal bool Play( string mountIdent, string name, bool firstPerson, Vector3 position, bool sustain = false, float ammoPercent = 100, float seekSeconds = 0, float mixGain = 0.65f, Func<string, bool> loopSource = null, Func<string, bool> skipSource = null )
 	{
@@ -40,7 +49,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		{
 			// Some existing NPC voice cues explicitly name a raw source. Accept
 			// that exact source only; never run the map soundscape token resolver.
-			if ( !mount.TryGetExactSound( name, sustain, out _ ) ) return false;
+			if ( !mount.HasExactSoundSource( name ) ) return false;
 			definition = new( name, [new( new( name, 100, 0, [] ), new( 0, null ), new( 0, null ),
 				new( 0, null ), null, 1, 0, 0, 0, 1, 0 )] );
 		}
@@ -55,7 +64,7 @@ public sealed class Titanfall2SoundEventEmitter : Component
 			if ( string.IsNullOrEmpty( source ) || skipSource?.Invoke( source ) == true ) continue;
 			var voice = new Voice { Layer = layer, Source = source, EventName = definition.Name, Mount = mount, FirstPerson = firstPerson, Sustain = sustain,
 				Loop = sustain && (loopSource is null || loopSource( source )),
-				Delay = Math.Clamp( (layer.Delay.Evaluate( context ) + RandomSigned( layer.DelayRandom )) / 1000f, 0, 10 ),
+				Delay = Math.Clamp( (layer.Delay.Evaluate( context, 0, float.MaxValue ) + RandomSigned( layer.DelayRandom )) / 1000f, 0, 10 ),
 				VolumeRandom = RandomSigned( layer.VolumeRandom ), PitchRandom = RandomSigned( layer.PitchRandom ),
 				Remaining = Math.Clamp( layer.Repeats, 1, 8 ), InitialSeek = float.IsFinite( seekSeconds ) ? MathF.Max( 0, seekSeconds ) : 0,
 				MixGain = float.IsFinite( mixGain ) ? Math.Clamp( mixGain, 0f, 4f ) : 0.65f };
@@ -72,14 +81,24 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		if ( voice.Age < voice.Delay ) return true;
 		var context = Context( voice.FirstPerson );
 		var layer = voice.Layer;
-		var db = layer.Volume.Evaluate( context ) + voice.VolumeRandom
-			+ (layer.Distance?.Evaluate( context.Value( layer.Distance.Controller ) ) ?? 0);
+		var volumeDb = Math.Clamp( layer.Volume.Evaluate( context, -96, 24 ), -96, 24 );
+		var falloffDb = layer.Distance is not null
+			? Math.Clamp( layer.Distance.Evaluate( context.Value( layer.Distance.Controller ) * layer.DistanceScale, -96, 24 ), -96, 24 )
+			: 0f;
+		var db = volumeDb + voice.VolumeRandom + falloffDb;
 		var volume = db <= -94 ? 0 : Math.Clamp( MathF.Pow( 10, Math.Clamp( db, -96, 24 ) / 20f ) * layer.Gain * voice.MixGain, 0, 16 );
-		var pitch = MathF.Pow( 2, Math.Clamp( layer.Pitch.Evaluate( context ) + voice.PitchRandom, -40, 40 ) / 12f );
+		var semitones = Math.Clamp( layer.Pitch.Evaluate( context, -30, 30 ) + voice.PitchRandom, -40, 40 );
+		var pitch = layer.PitchRatio * MathF.Pow( 2, semitones / 12f );
 		if ( !voice.Started )
 		{
-			if ( !voice.Mount.TryGetExactSound( voice.Source, voice.Loop, out var file ) ) return false;
-			voice.Handle = Sound.PlayFile( file, volume, pitch, 0, 0 );
+			var mono = !voice.FirstPerson;
+			if ( !voice.Mount.TryGetCachedOrQueueExactSound( voice.Source, voice.Loop, mono, out var file, out var pending ) )
+			{
+				// Allow cold unprewarmed sources up to LateDecodeWindowSeconds to finish decoding off the main thread.
+				return pending && (voice.Age - voice.Delay) <= LateDecodeWindowSeconds;
+			}
+			var fadeIn = Math.Clamp( layer.FadeIn.Evaluate( context, 0, float.MaxValue ) / 1000f, 0f, 10f );
+			voice.Handle = Sound.PlayFile( file, volume, pitch, 0, fadeIn );
 			voice.Started = true;
 			if ( !voice.Handle.IsValid() ) return false;
 			if ( voice.InitialSeek > 0 ) { voice.Handle.Time = voice.InitialSeek; voice.InitialSeek = 0; }
@@ -87,10 +106,8 @@ public sealed class Titanfall2SoundEventEmitter : Component
 			voice.Handle.SpacialBlend = voice.FirstPerson ? 0 : 1;
 			if ( layer.Distance is not null )
 			{
-				// The event already supplies attenuation. Applying the engine's
-				// default falloff a second time destroys its close/mid/distant mix.
-				voice.Handle.Distance = 50000;
-				voice.Handle.Falloff = new Curve( new Curve.Frame( 0, 1 ), new Curve.Frame( 1, 1 ) );
+				// The event already supplies attenuation via its Miles falloff graph.
+				voice.Handle.DistanceAttenuation = false;
 			}
 		}
 		if ( !voice.Handle.IsValid() || voice.Handle.Finished )

@@ -15,8 +15,8 @@ Implements all 37 Pilot hitscan/projectile/anti-Titan/ordnance weapons on `BaseC
   - `TitanArmament.cs` owns host weapon preset equip/swap (`entities/titanweapons/...`). `TitanFirstPersonRig.cs` provides the shared 1P `CAMERA_BASE` overlay rig host (bone-merged arms, sequence playback, camera-aligned placement) used by `TitanCockpitView.Offhand.cs`, `.Rearm.cs`, and `../../Titans/Cockpit/TitanCockpitView.ArcWave.cs`. `TitanCockpitView.Weapons.cs` owns the cockpit weapon, continuous ADS (`Titanfall2PilotAnimationPlayer`), animation events, post-camera 1P muzzle/shell/state-particle/tracer spawning, and bone-merged arms; `TitanOffhandCatalog.cs` / `TitanCockpitView.Offhand.cs` own the unified 1P offhand rig (Vortex, Thermal Shield, Sword Block, Laser/Flame/Salvo/Flight cores, shoulder pods, and Titan punch / Ronin sword melee); `.AdsPreview.cs` and `.Rearm.cs` own ADS trajectory preview and Monarch Rearm. The base cockpit shell/camera partial remains in `../../Titans/Cockpit/` relative to these `Runtime/` files.
   - `TitanPrimaryReload.cs` / `TitanCockpitView.WeaponReload.cs` use the host-selected reload duration and start time for POV animation, retail clip visibility, sounds and attached reload FX. For HUD progress, use `Titanfall2Npc.TitanReloadProgress` while `Reloading` is true.
 - `Ui/`:
-  - `WeaponAmmoDisplay.cs`, `WeaponAmmoDisplay.Panel.cs` — Diegetic world-panel gun screens (Double Take, Cold War `pulse_lmg_panel2`, Softball, EPG, L-STAR, etc.).
-  - `WeaponUiLayoutCache.cs`, `Weapon.Hud.cs`, `WeaponScope.cs`.
+  - `WeaponAmmoDisplay.cs`, `RuiRuntime.cs`, `RuiCode.cs` — 2x supersampled offscreen RenderTarget gun screens & diegetic optics mapped directly onto retail MDL53 RUI meshes (with `Titanfall2WeaponUiCatalog` fallback on the same RT for MP-only screens).
+  - `RuiCrosshair.cs`, `Weapon.Hud.cs`, `WeaponUiLayoutCache.cs`, `WeaponScope.cs`.
 
 - `Projectiles/` — Swept flight, plasma bolts, clusters and homing guidance; see [Projectiles/AGENTS.md](Projectiles/AGENTS.md).
 - `Abilities/`:

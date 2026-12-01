@@ -25,7 +25,24 @@ public sealed class Titanfall2WeaponScreenData
 		public Vector2 UvStart { get; set; }
 		public Vector2 UvEnd { get; set; }
 	}
+	public sealed class RuiFace
+	{
+		public int A { get; set; }
+		public int B { get; set; }
+		public int C { get; set; }
+		public Vector2[] Uv { get; set; } = [];
+	}
+
+	public sealed class RuiMesh
+	{
+		public string MeshName { get; set; }
+		public string BoneName { get; set; }
+		public Vector3[] Vertices { get; set; } = [];
+		public RuiFace[] Faces { get; set; } = [];
+	}
+
 	public Screen[] Screens { get; set; } = [];
+	public RuiMesh[] Meshes { get; set; } = [];
 	public string[] UnsupportedMeshes { get; set; } = [];
 }
 
@@ -61,6 +78,7 @@ partial class ModelLoader
 	internal static Titanfall2WeaponScreenData ReadWeaponScreens( Titanfall2Mdl53Reader.ParsedModel model, byte[] bytes )
 	{
 		var screens = new List<Titanfall2WeaponScreenData.Screen>();
+		var meshes = new List<Titanfall2WeaponScreenData.RuiMesh>();
 		var unsupported = new List<string>();
 		var count = model.Header.UiPanelCount;
 		var table = model.Header.UiPanelOffset;
@@ -120,6 +138,30 @@ partial class ModelLoader
 					points[v] = new( RuiFloat( bytes, pos + 4 ), RuiFloat( bytes, pos + 8 ), RuiFloat( bytes, pos + 12 ) );
 				}
 
+				var rawFaces = new List<Titanfall2WeaponScreenData.RuiFace>( faces );
+				for ( var fi = 0; fi < faces; ++fi )
+				{
+					var i0 = (int)BitConverter.ToInt16( bytes, mapTable + fi * 6 );
+					var i1 = (int)BitConverter.ToInt16( bytes, mapTable + fi * 6 + 2 );
+					var i2 = (int)BitConverter.ToInt16( bytes, mapTable + fi * 6 + 4 );
+					if ( i0 < 0 || i0 >= vertices || i1 < 0 || i1 >= vertices || i2 < 0 || i2 >= vertices ) continue;
+					var faceOffset = faceTable + fi * 32;
+					var uvs = new Vector2[4];
+					for ( var k = 0; k < 4; ++k )
+						uvs[k] = new( RuiFloat( bytes, faceOffset + k * 4 ), RuiFloat( bytes, faceOffset + 16 + k * 4 ) );
+					rawFaces.Add( new() { A = i0, B = i1, C = i2, Uv = uvs } );
+				}
+				if ( rawFaces.Count > 0 )
+				{
+					meshes.Add( new()
+					{
+						MeshName = name,
+						BoneName = model.Bones[bones[0]].Name,
+						Vertices = points,
+						Faces = rawFaces.ToArray()
+					} );
+				}
+
 				var extracted = ExtractFacePlanes( bytes, bones, points, vertexParents, mapTable, faceTable, faces );
 				if ( extracted.Count == 0 )
 					throw new InvalidDataException( "no valid planar RUI faces" );
@@ -141,7 +183,7 @@ partial class ModelLoader
 				unsupported.Add( $"{name}: {error.Message}" );
 			}
 		}
-		return new() { Screens = screens.ToArray(), UnsupportedMeshes = unsupported.ToArray() };
+		return new() { Screens = screens.ToArray(), Meshes = meshes.ToArray(), UnsupportedMeshes = unsupported.ToArray() };
 	}
 
 	static List<RuiFacePlane> ExtractFacePlanes( byte[] bytes, int[] bones, Vector3[] points, int[] vertexParents,

@@ -316,7 +316,9 @@ partial class ModelLoader( ITitanfall2AssetSource source, bool staticInstance = 
 			var material = LoadMaterial( source.MaterialName )
 				?? (isVista ? MaterialLoader.CreateVistaMaterial( $"{ImportPath}/fallback_{source.Index}", source.MaterialName, metadata )
 					: metadata.IsDecal ? MaterialLoader.CreateDecalMaterial( $"{ImportPath}/decal_fallback_{source.Index}", metadata )
-						: MaterialLoader.CreateRuntimeMaterial( $"{ImportPath}/fallback_{source.Index}", metadata ));
+						: MaterialLoader.IsScreenBackingMaterial( source.MaterialName )
+							? MaterialLoader.CreateScreenBackingMaterial( $"{ImportPath}/screen_bg_{source.Index}", metadata, ImportHost )
+							: MaterialLoader.CreateRuntimeMaterial( $"{ImportPath}/fallback_{source.Index}", metadata ));
 			source.RuntimeMaterial = material;
 			source.GpuCompatible = !isVista && !metadata.IsTranslucent && !metadata.IsDecal && !metadata.IsWater
 				&& !MaterialLoader.IsGodrayMaterial( source.MaterialName ) && IsGpuSceneMaterial( material );
@@ -515,7 +517,9 @@ partial class ModelLoader( ITitanfall2AssetSource source, bool staticInstance = 
 					? MaterialLoader.CreateVistaMaterial( $"{ImportPath}/fallback_{meshIndex}", materialName, metadata )
 					: metadata.IsDecal
 						? MaterialLoader.CreateDecalMaterial( $"{ImportPath}/decal_fallback_{meshIndex}", metadata )
-						: MaterialLoader.CreateRuntimeMaterial( $"{ImportPath}/fallback_{meshIndex}", metadata ));
+						: MaterialLoader.IsScreenBackingMaterial( materialName )
+							? MaterialLoader.CreateScreenBackingMaterial( $"{ImportPath}/screen_bg_{meshIndex}", metadata, ImportHost )
+							: MaterialLoader.CreateRuntimeMaterial( $"{ImportPath}/fallback_{meshIndex}", metadata ));
 			var mesh = new Mesh( $"{ImportPath}_{meshIndex}", material );
 
 			if ( skeleton.Names.Length > 0 )

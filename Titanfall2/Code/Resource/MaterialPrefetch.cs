@@ -11,11 +11,13 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 {
 	static readonly Sandbox.Diagnostics.Logger Log = new( "Titanfall2Prefetch" );
 	readonly Titanfall2Mount _host;
+	readonly Titanfall2MountSession _session;
 	readonly int _mountGeneration;
 	readonly Queue<string> _pending;
 	readonly Dictionary<string, Task> _jobs = new( StringComparer.OrdinalIgnoreCase );
 	readonly ConcurrentBag<Titanfall2TextureLoader> _textures = new();
 	readonly CancellationTokenSource _cancel = new();
+	readonly CancellationTokenSource _linkedCancel;
 	readonly Titanfall2TexturePreparationBudget _budget;
 	long _waitTicks;
 	readonly ConcurrentDictionary<int, byte> _workers = new();
@@ -27,7 +29,9 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 	internal Titanfall2MaterialPrefetch( Titanfall2Mount host, IEnumerable<string> materials, long? budgetBytes = null, int? window = null )
 	{
 		_host = host;
-		_mountGeneration = host.MountGeneration;
+		_session = host?.CurrentSession;
+		_mountGeneration = _session?.Generation ?? host?.MountGeneration ?? 0;
+		_linkedCancel = _session?.CreateLinkedTokenSource( _cancel.Token );
 		_budget = new( budgetBytes ?? Titanfall2StreamingSettings.TexturePrefetchMb * 1024L * 1024 );
 		var slots = window ?? Titanfall2StreamingSettings.MaterialPrefetchWindow;
 		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( slots );
@@ -37,14 +41,15 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 
 	void StartNext()
 	{
-		if ( !_pending.TryDequeue( out var name ) ) return;
-		_jobs[name] = Titanfall2Workers.Run( () =>
+		if ( _host is null || !_pending.TryDequeue( out var name ) ) return;
+		var token = _linkedCancel?.Token ?? _cancel.Token;
+		void Work( CancellationToken _ )
 		{
 			try
 			{
 				_workers.TryAdd( Environment.CurrentManagedThreadId, 0 );
-				if ( !_host.IsCurrentMountGeneration( _mountGeneration ) ) return;
-				_host.PrepareMaterialTextures( name, _cancel.Token, PrepareTexture );
+				if ( token.IsCancellationRequested || !_host.IsCurrentMountGeneration( _mountGeneration ) ) return;
+				_host.PrepareMaterialTextures( name, token, PrepareTexture );
 				Interlocked.Increment( ref _preparedMaterials );
 			}
 			catch ( OperationCanceledException ) { }
@@ -52,7 +57,11 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 			{
 				Log.Warning( $"Titanfall 2 material prefetch failed for '{name}': {error.Message}" );
 			}
-		} );
+		}
+
+		_jobs[name] = _session is not null
+			? _session.RunWorker( Work )
+			: Titanfall2Workers.Run( () => Work( token ) );
 	}
 
 	internal long RetainedBytes => _budget.RetainedBytes;
@@ -85,7 +94,8 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 		if ( _jobs.TryGetValue( name, out var job ) )
 		{
 			var started = System.Diagnostics.Stopwatch.GetTimestamp();
-			job.GetAwaiter().GetResult();
+			try { job.GetAwaiter().GetResult(); }
+			catch ( OperationCanceledException ) { }
 			_waitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
 		}
 	}
@@ -101,11 +111,16 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 		if ( _disposed ) return;
 		_disposed = true;
 		_cancel.Cancel();
-		foreach ( var job in _jobs.Values ) job.GetAwaiter().GetResult();
+		foreach ( var job in _jobs.Values )
+		{
+			try { job.GetAwaiter().GetResult(); }
+			catch ( OperationCanceledException ) { }
+		}
 		foreach ( var loader in _textures ) loader.ClearPreparation();
 		_textures.Clear();
 		_jobs.Clear();
 		_pending.Clear();
+		_linkedCancel?.Dispose();
 		_cancel.Dispose();
 		Log.Info( $"Titanfall 2 material prefetch: {_preparedMaterials} material jobs on {_workers.Count} worker threads; "
 			+ $"{_budget.PayloadCount} payloads, {_budget.TotalBytes / (1024.0 * 1024.0):0.0} MiB prepared; "

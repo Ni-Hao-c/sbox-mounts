@@ -95,9 +95,13 @@ sealed class MilesSoundEventCatalog
 								var flags = U32( data, 136 );
 								MilesSoundValue Value( int offset, uint flag ) => (flags & flag) != 0
 									? new( 0, reader.Curve( U32( data, offset ) ) ) : new( F32( data, offset ), null );
+								var pitchRatio = F32( data, 28 ) is > 0 and var pr ? pr : 1f;
+								var distBase = F32( data, 32 ) is > 0 and var db ? db : 1f;
+								var distMul = (flags & 0x200) != 0 || F32( data, 104 ) <= 0 ? 1f : F32( data, 104 );
 								layers.Add( new( reader.Choice( U32( data, 60 ) ), Value( 92, 1 ), Value( 88, 4 ),
 									Value( 84, 32 ), reader.Curve( U32( data, 40 ) ), F32( data, 24 ), F32( data, 8 ),
-									F32( data, 12 ), F32( data, 16 ), U16( data, 56 ), F32( data, 4 ) ) );
+									F32( data, 12 ), F32( data, 16 ), U16( data, 56 ), F32( data, 4 ),
+									pitchRatio, distBase * distMul, Value( 108, 8 ) ) );
 							}
 							address += size;
 							if ( (header[0] & 16) != 0 ) return;
@@ -156,7 +160,7 @@ sealed class MilesSoundEventCatalog
 				throw new InvalidDataException( "Unordered Miles controller points." );
 			var segments = Enumerable.Range( 0, count ).Select( i => {
 				var row = 8 + count * 4 + i * 20;
-				return new MilesSoundCurve.Segment( F32( data, row ), F32( data, row + 4 ), F32( data, row + 8 ), F32( data, row + 12 ), data[row + 16] );
+				return new MilesSoundCurve.Segment( F32( data, row ), F32( data, row + 4 ), F32( data, row + 8 ), F32( data, row + 12 ), data[row + 16], data[row + 17], data[row + 18] );
 			} ).ToArray();
 			return _curves[offset] = new( String( U32( header, 4 ) ), points, segments );
 		}
@@ -186,10 +190,11 @@ sealed class MilesSoundEventCatalog
 sealed record MilesSoundEvent( string Name, MilesSoundLayer[] Layers );
 sealed record MilesSoundLayer( MilesSoundChoice Choice, MilesSoundValue Volume, MilesSoundValue Pitch,
 	MilesSoundValue Delay, MilesSoundCurve Distance, float Gain, float VolumeRandom, float PitchRandom, float DelayRandom,
-	int Repeats, float Priority );
+	int Repeats, float Priority, float PitchRatio = 1f, float DistanceScale = 1f, MilesSoundValue FadeIn = default );
 readonly record struct MilesSoundValue( float Constant, MilesSoundCurve Curve )
 {
 	internal float Evaluate( MilesSoundContext context ) => Curve?.Evaluate( context.Value( Curve.Controller ) ) ?? Constant;
+	internal float Evaluate( MilesSoundContext context, float min, float max ) => Curve?.Evaluate( context.Value( Curve.Controller ), min, max ) ?? Constant;
 }
 readonly record struct MilesSoundContext( float Distance, float AmmoClipPercent )
 {
@@ -209,11 +214,15 @@ sealed record MilesSoundChoice( string Source, int Weight, int Mode, MilesSoundC
 
 sealed record MilesSoundCurve( string Controller, float[] Points, MilesSoundCurve.Segment[] Segments )
 {
-	internal readonly record struct Segment( float Start, float End, float A, float B, int Shape );
-	internal float Evaluate( float value )
+	internal readonly record struct Segment( float Start, float End, float A, float B, int Shape, byte Before = 0, byte After = 0 );
+	internal float Evaluate( float value ) => Evaluate( value, Segments[0].Start, Segments[^1].End );
+	internal float Evaluate( float value, float min, float max )
 	{
-		if ( value <= Points[0] ) return Segments[0].Start;
-		if ( value >= Points[^1] ) return Segments[^1].End;
+		if ( value < Points[0] ) return Outside( Segments[0].Before, Segments[0].Start, min, max );
+		if ( value == Points[0] ) return Segments[0].Start;
+		if ( value > Points[^1] ) return Outside( Segments[^1].After, Segments[^1].End, min, max );
+		if ( value == Points[^1] ) return Segments[^1].End;
+		static float Outside( byte mode, float own, float lo, float hi ) => mode switch { 1 => lo, 2 => hi, _ => own };
 		var i = 0;
 		while ( i < Points.Length - 2 && value > Points[i + 1] ) i++;
 		var s = Segments[i];

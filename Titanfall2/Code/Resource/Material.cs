@@ -210,6 +210,27 @@ class MaterialLoader( RpakArchive archive, RpakAsset asset, bool previewMaterial
 	/// are allowed to omit any of them, so explicitly bind neutral textures rather
 	/// than allowing Vulkan to substitute an unnamed error texture.
 	/// </summary>
+	internal const float ScreenBackingGloss = 0.9f;
+
+	internal static bool IsScreenBackingMaterial( string name ) =>
+		!string.IsNullOrWhiteSpace( name )
+		&& name.Contains( "_screen_bg", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Glossy black dielectric backing for weapon ammo-counter and titan screen
+	/// surfaces whose RPAK MATL is absent and whose VPK VMT is a stale Basic stub.
+	/// </summary>
+	internal static Material CreateScreenBackingMaterial( string name, Titanfall2MaterialMetadata metadata, Titanfall2Mount host = null )
+	{
+		var material = CreateRuntimeMaterial( name, metadata );
+		if ( host is not null ) Titanfall2Surface.ApplyTo( material, metadata.SurfaceProperty, name, host );
+		material.Set( "g_tAlbedo", Texture.Black );
+		material.Set( "g_vT2AlbedoTint", new Vector4( 0f, 0f, 0f, 1f ) );
+		material.Set( "g_tGloss", Texture.White );
+		material.Set( "g_flT2GlossScale", ScreenBackingGloss );
+		return material;
+	}
+
 	internal static Material CreateRuntimeMaterial( string name ) => CreateRuntimeMaterial( name, default );
 
 	internal static Material CreateRuntimeMaterial( string name, Titanfall2MaterialMetadata metadata )

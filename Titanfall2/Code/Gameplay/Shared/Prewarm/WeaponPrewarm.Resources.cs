@@ -21,6 +21,7 @@ public partial class Titanfall2Mount
 		internal string[] Libraries = [];
 		internal Titanfall2ContentSnapshot Snapshot;
 		internal Titanfall2WeaponUiLayout UiLayout;
+		internal Titanfall2RuiAsset RuiAsset;
 		internal RpakWeaponFontData FontData;
 		internal int Width, Height;
 	}
@@ -40,8 +41,10 @@ public partial class Titanfall2Mount
 		// one-job coordinator; HUD getters never perform reads, decoding or rasterization.
 		var snapshot = _contentSnapshot;
 		if ( snapshot is null ) return Task.FromResult( new WeaponPreparedItem { Error = "Weapon UI content is not mounted." } );
-		if ( item.Kind == Titanfall2WeaponPrewarmKind.WeaponUi && GetWeaponUiLayout( item.Name ) is { } layout )
-			return Task.FromResult( new WeaponPreparedItem { Snapshot = snapshot, UiLayout = layout, Cached = true } );
+		if ( item.Kind == Titanfall2WeaponPrewarmKind.WeaponUi
+			&& GetRuiAsset( item.Name ) is { } cachedRui
+			&& GetWeaponUiLayout( item.Name ) is { } layout )
+			return Task.FromResult( new WeaponPreparedItem { Snapshot = snapshot, UiLayout = layout, RuiAsset = cachedRui, Cached = true } );
 		RpakWeaponFontData fontData = null;
 		if ( item.Kind == Titanfall2WeaponPrewarmKind.FontGlyph && TryGetWeaponFont( item.FontId, out var font, out _ ) )
 		{
@@ -58,8 +61,10 @@ public partial class Titanfall2Mount
 				cancellation.ThrowIfCancellationRequested();
 				if ( item.Kind == Titanfall2WeaponPrewarmKind.WeaponUi )
 				{
-					result.UiLayout = ReadWeaponUiLayout( snapshot, item.Name, cancellation );
-					if ( result.UiLayout is null ) result.Error = $"Weapon UI layout unavailable: {item.Name}";
+					var (parsedLayout, parsedRui) = ReadWeaponUiPackage( snapshot, item.Name, cancellation );
+					result.UiLayout = parsedLayout;
+					result.RuiAsset = parsedRui;
+					if ( result.UiLayout is null && result.RuiAsset is null ) result.Error = $"Weapon UI layout unavailable: {item.Name}";
 				}
 				else
 				{
@@ -204,11 +209,31 @@ public partial class Titanfall2Mount
 			if ( !ReferenceEquals( prepared.Snapshot, _contentSnapshot ) ) { error = "Weapon UI content generation ended."; return false; }
 			if ( item.Kind == Titanfall2WeaponPrewarmKind.WeaponUi )
 			{
-				if ( prepared.UiLayout is not { } layout ) { error = "Prepared weapon UI is unavailable."; return false; }
-				PublishWeaponUiLayout( layout );
-				if ( layout.FontId > 0 && layout.FontSize > 0 )
+				var layout = prepared.UiLayout;
+				var rui = prepared.RuiAsset;
+				if ( layout is null && rui is null ) { error = "Prepared weapon UI is unavailable."; return false; }
+				PublishWeaponUiLayout( layout, rui );
+				var queuedFonts = new HashSet<int>();
+				if ( layout is { FontId: > 0, FontSize: > 0 } )
+				{
+					queuedFonts.Add( layout.FontId );
 					foreach ( var character in "0123456789" ) request.Add( new( Titanfall2WeaponPrewarmKind.FontGlyph,
 						character.ToString(), FontId: layout.FontId, FontSize: layout.FontSize ) );
+				}
+				if ( rui is not null )
+				{
+					foreach ( var style in rui.Styles )
+					{
+						if ( style.Length <= 20 || style[0] != 0 ) continue;
+						var fontId = style[15];
+						if ( fontId == 0 || !queuedFonts.Add( fontId ) ) continue;
+						var sizeOff = style[20];
+						var fontSize = sizeOff + 4 <= rui.Defaults.Length
+							? BinaryPrimitives.ReadSingleLittleEndian( rui.Defaults.AsSpan( sizeOff, 4 ) ) : 64f;
+						fontSize = float.IsFinite( fontSize ) ? Math.Clamp( fontSize, 16f, 256f ) : 64f;
+						request.Add( new( Titanfall2WeaponPrewarmKind.FontGlyph, "0", FontId: fontId, FontSize: fontSize ) );
+					}
+				}
 				return true;
 			}
 			if ( !prepared.Cached && !PublishWeaponFontGlyph( prepared.FontData, item.FontId, item.FontSize, item.Name[0],

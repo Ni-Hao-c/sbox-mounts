@@ -65,7 +65,9 @@ public record struct Titanfall2WeaponPresentation
 	public float ScopeBlendStart { get; set; }
 	public float ScopeBlendEnd { get; set; }
 	public Titanfall2CrosshairStyle CrosshairStyle { get; set; }
+	public string CrosshairUi { get; set; }
 	public float CrosshairBaseSpread { get; set; }
+	public float RedCrosshairRange { get; set; }
 	public Titanfall2OpticReticleStyle OpticReticle { get; set; }
 	/// <summary>Retail view-local axes: right, forward, up (not engine X, Y, Z).</summary>
 	public Vector3 ViewModelOffsetHip { get; set; }

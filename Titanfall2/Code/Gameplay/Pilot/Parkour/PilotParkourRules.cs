@@ -319,6 +319,31 @@ internal static class Titanfall2PilotParkourRules
 	}
 
 	/// <summary>
+	/// Strips adapter/physics outward normal velocity (HugVelocity or seam depenetration bounce)
+	/// accumulated during s&amp;box physics steps before applying a wallkick impulse.
+	/// </summary>
+	internal static Vector3 StripOutwardWallVelocity( Vector3 velocity, Vector3 wallNormal )
+	{
+		if ( wallNormal.LengthSquared < 0.0001f ) return velocity;
+		var n = wallNormal.Normal;
+		var outward = Vector3.Dot( velocity, n );
+		return outward > 0f ? velocity - n * outward : velocity;
+	}
+
+	/// <summary>
+	/// Ensures passive wall detachment imparts at most fallAwaySpeed outward without stacking
+	/// on top of an existing physics bounce along the wall normal.
+	/// </summary>
+	internal static Vector3 ApplyWallFallAwayVelocity( Vector3 velocity, Vector3 wallNormal, float fallAwaySpeed )
+	{
+		if ( wallNormal.LengthSquared < 0.0001f || fallAwaySpeed <= 0f ) return velocity;
+		var n = wallNormal.Normal;
+		var outward = Vector3.Dot( velocity, n );
+		var add = MathF.Max( 0f, fallAwaySpeed - MathF.Max( outward, 0f ) );
+		return velocity + n * add;
+	}
+
+	/// <summary>
 	/// Retail 0x180201170: add outward/input impulse, then supplement upward speed.
 	/// Hanging fills missing input from full eye forward before computing the impulse.
 	/// </summary>

@@ -24,8 +24,6 @@ internal sealed class Titanfall2PilotMantleController
 	float _elapsed;
 	TimeUntil _cooldownUntil;
 	Titanfall2PilotTraversalPresentation _presentation;
-	Titanfall2PilotTraversalClip _grabClip;
-	Titanfall2PilotTraversalClip _pullClip;
 
 	internal void Reset()
 	{
@@ -37,7 +35,6 @@ internal sealed class Titanfall2PilotMantleController
 		_duration = 0f;
 		_elapsed = _grabDuration = _hangElapsed = 0f;
 		_grabRole = _pullRole = null;
-		_grabClip = _pullClip = null;
 	}
 
 	internal bool TryStart( Titanfall2PilotMoveMode host )
@@ -105,7 +102,7 @@ internal sealed class Titanfall2PilotMantleController
 		var previous = start;
 		for ( var i = 1; i <= 24; ++i )
 		{
-			var next = SampleMantlePoint( start, hang, destPos, i / 24f, grabEnd, grabPoseEnd, grabClip, pullClip );
+			var next = Titanfall2PilotParkourRules.SampleMantlePath( start, hang, destPos, i / 24f, grabEnd );
 			var trace = host.TracePilotHull( previous, next );
 			if ( trace.StartedSolid || trace.Hit ) return false;
 			previous = next;
@@ -127,8 +124,6 @@ internal sealed class Titanfall2PilotMantleController
 		_hangLoopDuration = RetailDuration( host, "hang", Titanfall2PilotParkourRules.MantleHangLoopDuration );
 		_grabRole = grabRole;
 		_pullRole = pullRole;
-		_grabClip = grabClip;
-		_pullClip = pullClip;
 		var immediatePull = _high && _grabDuration == 0f && Titanfall2PilotParkourRules.AcceptMantlePull( host.RawInput.x );
 		IsLedgeHang = _high && _grabDuration == 0f && !immediatePull;
 		_waitCompleted = immediatePull;
@@ -211,7 +206,7 @@ internal sealed class Titanfall2PilotMantleController
 		for ( var i = 1; i <= steps; ++i )
 		{
 			var sample = float.Lerp( oldProgress, progress, i / (float)steps );
-			var next = SampleMantlePoint( _start, _hang, _end, sample, holdPhase, _grabPoseEnd, _grabClip, _pullClip );
+			var next = Titanfall2PilotParkourRules.SampleMantlePath( _start, _hang, _end, sample, holdPhase );
 			var trace = host.TracePilotHull( previous, next );
 			if ( trace.StartedSolid || trace.Hit ) { Abort( host ); return; }
 			body.WorldPosition = next;
@@ -245,32 +240,6 @@ internal sealed class Titanfall2PilotMantleController
 		host.Controller.PreventGrounding( 0.05f );
 		host.Controller.Body.Velocity = away * 36f;
 		host.SyncParkourState();
-	}
-
-	static Vector3 SampleMantlePoint( Vector3 start, Vector3 hang, Vector3 end, float progress, float grabEnd,
-		float grabPoseEnd, Titanfall2PilotTraversalClip grabClip, Titanfall2PilotTraversalClip pullClip )
-	{
-		if ( grabEnd > 0f && progress < grabEnd )
-		{
-			var localT = Math.Clamp( progress / grabEnd, 0f, 1f );
-			if ( grabClip is { HasRootMotion: true } )
-			{
-				var poseT = localT * Math.Clamp( grabPoseEnd, 0.01f, 1f );
-				var endOffset = grabClip.SampleRootOffset( Math.Clamp( grabPoseEnd, 0.01f, 1f ) );
-				return Titanfall2PilotParkourRules.SampleRootDrivenMantlePosition(
-					start, hang, grabClip.SampleRootOffset( poseT ), endOffset, localT );
-			}
-			return Titanfall2PilotParkourRules.SampleMantlePath( start, hang, end, progress, grabEnd );
-		}
-
-		var pullT = grabEnd > 0f && grabEnd < 1f ? Math.Clamp( (progress - grabEnd) / (1f - grabEnd), 0f, 1f ) : Math.Clamp( progress, 0f, 1f );
-		var pullStart = grabEnd > 0f ? hang : start;
-		if ( pullClip is { HasRootMotion: true } )
-		{
-			return Titanfall2PilotParkourRules.SampleRootDrivenMantlePosition(
-				pullStart, end, pullClip.SampleRootOffset( pullT ), pullClip.TotalRootOffset, pullT );
-		}
-		return Titanfall2PilotParkourRules.SampleMantlePath( start, hang, end, progress, grabEnd );
 	}
 
 	static float RetailDuration( Titanfall2PilotMoveMode host, string role, float fallback ) =>
