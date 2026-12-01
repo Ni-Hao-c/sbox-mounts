@@ -72,13 +72,24 @@ internal static class Titanfall2HostDamage
 		return true;
 	}
 
-	static bool IsPhasedPilot( Component.IDamageable victim ) =>
-		victim is Component c && c.IsValid()
-		&& c.GameObject.GetComponentInParent<Titanfall2PilotTactical>() is { IsValid: true, IsPhaseActive: true };
+	internal const string TitanExecutionTag = "titan-execution";
+	internal const string TitanEmbarkDeathTag = "titan-embark-death";
+
+	static bool IsInvulnerablePilot( Component.IDamageable victim, DamageInfo damage = null )
+	{
+		if ( damage?.Tags?.Has( TitanExecutionTag ) == true || damage?.Tags?.Has( TitanEmbarkDeathTag ) == true )
+			return false;
+		if ( victim is not Component c || !c.IsValid() ) return false;
+		var go = c.GameObject;
+		if ( go.GetComponentInParent<Titanfall2PilotTactical>() is { IsValid: true, IsPhaseActive: true } ) return true;
+		if ( go.GetComponentInParent<Titanfall2TitanBoardingMoveMode>() is { IsValid: true, Enabled: true, Seat: { IsTransitioning: true } } ) return true;
+		if ( go.GetComponentInParent<Titanfall2PilotInvulnerability>() is { IsValid: true, IsInvulnerable: true } ) return true;
+		return false;
+	}
 
 	internal static void Deal( Component.IDamageable victim, DamageInfo damage )
 	{
-		if ( !Networking.IsHost || victim is null || damage is null || IsPhasedPilot( victim ) ) return;
+		if ( !Networking.IsHost || victim is null || damage is null || IsInvulnerablePilot( victim, damage ) ) return;
 		var previous = _current;
 		_current = Create( victim, damage.Attacker, damage.Weapon );
 		try { victim.OnDamage( damage ); Complete(); }
@@ -109,7 +120,7 @@ internal static class Titanfall2HostDamage
 	{
 		if ( !Networking.IsHost ) return hit;
 		var victim = hit.GameObject?.GetComponentInParent<Component.IDamageable>();
-		if ( IsPhasedPilot( victim ) ) return hit;
+		if ( IsInvulnerablePilot( victim ) ) return hit;
 		var previous = _current;
 		_current = Create( victim, attacker, weapon );
 		try
@@ -119,5 +130,25 @@ internal static class Titanfall2HostDamage
 			return result;
 		}
 		finally { _current = previous; }
+	}
+}
+
+/// <summary>Host-authoritative timed invulnerability window for Pilots (e.g. post-eject 0.35s protection).</summary>
+[Hide]
+public sealed class Titanfall2PilotInvulnerability : Component
+{
+	double _until;
+	internal bool IsInvulnerable => Active && Time.NowDouble < _until;
+
+	internal static void Grant( GameObject pilot, float seconds )
+	{
+		if ( !Networking.IsHost || !pilot.IsValid() || !float.IsFinite( seconds ) || seconds <= 0f ) return;
+		var comp = pilot.GetOrAddComponent<Titanfall2PilotInvulnerability>();
+		comp._until = Math.Max( comp._until, Time.NowDouble + seconds );
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( Networking.IsHost && !IsInvulnerable ) Destroy();
 	}
 }

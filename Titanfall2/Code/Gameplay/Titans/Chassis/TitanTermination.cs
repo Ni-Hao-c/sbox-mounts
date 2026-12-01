@@ -7,22 +7,25 @@ using Chassis = Titanfall2TitanKit.Chassis;
 internal static class Titanfall2TitanTerminationRules
 {
 	internal const float TerminationRange = 350f;
+	internal const float MaxVerticalDelta = 92.5f; // Retail sh_melee.gnut:223-230
 	internal const float MinForwardDot = 0.45f;
 	internal const float KillEventFraction = 0.82f;
 	internal const float MonarchBatteryShieldBonus = 2500f;
 	internal const float MonarchBatteryCoreBonus = 0.20f;
-	internal const float StandardTerminationCoreBonus = 0.15f;
+	internal const float StandardTerminationCoreBonus = 0f;
 
 	/// <summary>
 	/// Retail Titan-vs-Titan termination gate: only an active non-busy Titan may terminate
-	/// a hostile Doomed (non-dead, non-busy) Titan within range and forward cone.
+	/// a hostile Doomed (non-dead, non-busy) Titan within melee reach, vertical delta, and forward cone.
 	/// </summary>
 	internal static bool CanTerminate( bool attackerCanAct, bool attackerBusy, bool victimIsTitan,
-		bool victimDoomed, bool victimDead, bool victimBusy, bool hostile, float distance, float forwardDot )
+		bool victimDoomed, bool victimDead, bool victimBusy, bool hostile, float distance, float forwardDot,
+		float verticalDelta = 0f, float maxRange = TerminationRange )
 	{
 		if ( !attackerCanAct || attackerBusy ) return false;
 		if ( !victimIsTitan || !victimDoomed || victimDead || victimBusy || !hostile ) return false;
-		if ( !float.IsFinite( distance ) || distance < 0f || distance > TerminationRange ) return false;
+		if ( !float.IsFinite( distance ) || distance < 0f || distance > maxRange ) return false;
+		if ( !float.IsFinite( verticalDelta ) || MathF.Abs( verticalDelta ) >= MaxVerticalDelta ) return false;
 		return float.IsFinite( forwardDot ) && forwardDot >= MinForwardDot;
 	}
 
@@ -121,19 +124,27 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 	{
 		if ( !Networking.IsHost || !attacker.IsValid() || !victim.IsValid() || attacker == victim ) return false;
 
+		var kit = attacker.GetComponent<Titanfall2TitanKit>();
+		var chassis = kit?.Kit ?? Chassis.Monarch;
+		var maxRange = chassis == Chassis.Ronin ? 325f : 280f;
+
 		var delta = (victim.WorldPosition - attacker.WorldPosition).WithZ( 0 );
 		var dist = delta.Length;
+		var verticalDelta = MathF.Abs( victim.WorldPosition.z - attacker.WorldPosition.z );
 		var fwd = aim.Forward.WithZ( 0 );
 		var forwardDot = dist > 0.01f && fwd.LengthSquared > 0.01f ? Vector3.Dot( fwd.Normal, delta / dist ) : 1f;
 		var hostile = attacker.IsHostileToFaction( victim.Faction );
+		var attackerBusy = attacker.IsInTermination || attacker.IsTraversing
+			|| attacker.GameObject.Tags.Has( Titanfall2PhaseDimension.PhasedTag )
+			|| attacker.Seat is { IsTransitioning: true };
+		var victimBusy = victim.IsInTermination || victim.IsTraversing
+			|| victim.GameObject.Tags.Has( Titanfall2PhaseDimension.PhasedTag )
+			|| victim.Seat is { IsTransitioning: true };
 
 		if ( !Titanfall2TitanTerminationRules.CanTerminate(
-			attacker.TitanCanAct, attacker.IsInTermination, victim.IsTitan, victim.IsDoomed, victim.Dead,
-			victim.IsInTermination, hostile, dist, forwardDot ) )
+			attacker.TitanCanAct, attackerBusy, victim.IsTitan, victim.IsDoomed, victim.Dead,
+			victimBusy, hostile, dist, forwardDot, verticalDelta, maxRange ) )
 			return false;
-
-		var kit = attacker.GetComponent<Titanfall2TitanKit>();
-		var chassis = kit?.Kit ?? Chassis.Monarch;
 
 		// Lock both Titans immediately (invulnerable + AI/weapon/core suspended, matching retail _melee_synced_titan.gnut).
 		attacker.BeginTerminationLock( isAttacker: true, ModelLoader.ExecAttackerRole );
@@ -213,12 +224,24 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 		{
 			if ( Victim.IsValid() )
 			{
+				var victimPilot = killedVictim ? Victim.Seat?.GetOccupant() : null;
 				Victim.EndTerminationLock();
 				if ( killedVictim && !Victim.Dead )
 				{
-					// Release any seated pilot safely before killing the doomed victim chassis.
+					var killerObj = _attackerPilot.IsValid() ? _attackerPilot : Attacker?.GameObject;
+					// Unparent any seated pilot first so destroying the chassis never orphans/crashes them, then kill them per retail _melee_synced_titan.gnut.
 					Victim.Seat?.ReleaseSeat();
-					Victim.ForceKillTitan( _attackerPilot.IsValid() ? _attackerPilot : Attacker?.GameObject, Attacker?.GameObject );
+					Victim.ForceKillTitan( killerObj, Attacker?.GameObject );
+					if ( victimPilot.IsValid() && victimPilot.GameObject.GetComponentInParent<Component.IDamageable>() is { } pilotDamageable )
+					{
+						var pilotKill = new DamageInfo( 10000f, killerObj, Attacker?.GameObject )
+						{
+							Origin = RefPosition,
+							Position = victimPilot.WorldPosition
+						};
+						pilotKill.Tags.Add( Titanfall2HostDamage.TitanExecutionTag );
+						Titanfall2HostDamage.Deal( pilotDamageable, pilotKill );
+					}
 				}
 			}
 
@@ -233,16 +256,10 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 					if ( killedVictim )
 					{
 						Attacker.NotifyHitMarker( kill: true );
-						var core = Attacker.GetComponent<Titanfall2TitanCore>();
 						if ( AttackerChassis == Chassis.Monarch )
 						{
-							// Retail Monarch Battery Thief bonus: restores shield + grants 20% Upgrade Core charge!
-							Attacker.RestoreTitanShield( Titanfall2TitanTerminationRules.MonarchBatteryShieldBonus );
-							core?.GrantTerminationCharge( Titanfall2TitanTerminationRules.MonarchBatteryCoreBonus );
-						}
-						else
-						{
-							core?.GrantTerminationCharge( Titanfall2TitanTerminationRules.StandardTerminationCoreBonus );
+							// Retail Monarch Battery Thief: full Rodeo_GiveExecutingTitanABattery (+50% bar HP, full shield, +20% core).
+							Attacker.ApplyRodeoBattery();
 						}
 					}
 				}
@@ -285,15 +302,21 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 	void ICameraModifier.ModifyCamera( CameraComponent camera, ref CameraView view )
 	{
 		if ( _finished || camera != Scene.Camera || !Attacker.IsValid() ) return;
-		var localPilot = Attacker.Seat?.LocalPilot;
-		if ( !localPilot.IsValid() || localPilot.IsProxy ) return;
+		var localPilot = Attacker.Seat?.LocalPilot is { IsValid: true, IsProxy: false } attackerPilot
+			? attackerPilot
+			: Victim?.Seat?.LocalPilot is { IsValid: true, IsProxy: false } victimPilot
+				? victimPilot
+				: null;
+		if ( !localPilot.IsValid() ) return;
 
 		var (desiredPos, desiredRot) = Titanfall2TitanTerminationRules.ComputeCinematicCamera( RefPosition, RefRotation, Progress );
 		var focus = RefPosition + Vector3.Up * 112f;
-		var trace = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( focus, desiredPos )
+		var ray = Scene.Trace.Ray( focus, desiredPos )
 			.Radius( 10f )
 			.IgnoreGameObjectHierarchy( Attacker.GameObject )
-			.WithoutTags( "trigger", "projectile", "player" ), Titanfall2TraceMask.PlayerSolid );
+			.WithoutTags( "trigger", "projectile", "player" );
+		if ( Victim.IsValid() ) ray = ray.IgnoreGameObjectHierarchy( Victim.GameObject );
+		var trace = Titanfall2CollisionQueries.Run( ray, Titanfall2TraceMask.PlayerSolid );
 		var finalPos = trace.Hit && !trace.StartedSolid ? trace.EndPosition + trace.Normal * 6f : desiredPos;
 
 		view.Position = finalPos;

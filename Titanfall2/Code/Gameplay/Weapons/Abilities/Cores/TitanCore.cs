@@ -61,6 +61,7 @@ public sealed class Titanfall2TitanCore : Component
 	bool _swordVisualIsCore;
 	Titanfall2TitanAbilityData _salvoData;
 	readonly List<Titanfall2Projectile> _salvoMissiles = [];
+	Titanfall2Npc _salvoStickyTarget;
 	float _salvoElapsed;
 	int _salvoBursts;
 	Titanfall2TitanAbilityData _flightCoreData;
@@ -261,6 +262,7 @@ public sealed class Titanfall2TitanCore : Component
 		CancelActive();
 		ClearLaserAudio();
 		_salvoMissiles.Clear();
+		_salvoStickyTarget = null;
 		ClearVisuals();
 	}
 
@@ -268,8 +270,27 @@ public sealed class Titanfall2TitanCore : Component
 	{
 		var direction = _aim.Forward.IsFinite && _aim.Forward.LengthSquared > 0.25f ? _aim.Forward.Normal : Actor.WorldRotation.Forward;
 		var traceOrigin = Actor.Seat?.GetOccupant() is { IsValid: true } && _aim.Position.IsFinite ? _aim.Position : Eye;
+		// Retail mp_titancore_salvo_core.nut:380,414-431: sticky heavy-armor guidance while aim stays within ~15 deg (dot >= 0.965).
+		if ( _salvoStickyTarget.IsValid() && !_salvoStickyTarget.Dead && _salvoStickyTarget.IsTitan
+			&& Actor.IsHostileToFaction( _salvoStickyTarget.Faction )
+			&& !_salvoStickyTarget.GameObject.Tags.Has( Titanfall2PhaseDimension.PhasedTag ) )
+		{
+			var stickyCenter = _salvoStickyTarget.WorldPosition + Vector3.Up * (_salvoStickyTarget.BodyHeight * 0.55f);
+			var toSticky = stickyCenter - traceOrigin;
+			var stickyDist = toSticky.Length;
+			if ( stickyDist > 1f && stickyDist <= 6000f && Vector3.Dot( direction, toSticky / stickyDist ) >= 0.965f )
+				return stickyCenter;
+		}
+		_salvoStickyTarget = null;
 		var sight = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( traceOrigin, traceOrigin + direction * 6000 )
 			.UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Grenade );
+		if ( sight.Hit && !sight.StartedSolid
+			&& sight.GameObject?.GetComponentInParent<Titanfall2Npc>() is { IsValid: true, IsTitan: true, Dead: false } hitTitan
+			&& Actor.IsHostileToFaction( hitTitan.Faction ) )
+		{
+			_salvoStickyTarget = hitTitan;
+			return hitTitan.WorldPosition + Vector3.Up * (hitTitan.BodyHeight * 0.55f);
+		}
 		return sight.Hit && !sight.StartedSolid ? sight.HitPosition : sight.EndPosition;
 	}
 
@@ -328,6 +349,7 @@ public sealed class Titanfall2TitanCore : Component
 		var baseSettings = _salvoData.MountedProjectile( Actor.MountIdent ) with
 		{
 			Lifetime = 10,
+			DoomFatality = true,
 			FlightSound = _salvoData.Projectile.FlightSound ?? "Weapon_Sidwinder_Projectile"
 		};
 		for ( var i = 0; i < 3; i++ )

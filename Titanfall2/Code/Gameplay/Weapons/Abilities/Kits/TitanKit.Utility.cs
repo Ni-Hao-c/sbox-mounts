@@ -676,6 +676,20 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 		if ( _health <= 0f ) DetonateGroup();
 	}
 
+	bool HasBeamLineOfSight( Titanfall2IonTripwire neighbor )
+	{
+		if ( !neighbor.IsValid() || !neighbor.Planted ) return false;
+		var a = WorldPosition + WorldRotation.Up * EmitterHeight;
+		var b = neighbor.WorldPosition + neighbor.WorldRotation.Up * EmitterHeight;
+		var trace = Titanfall2CollisionQueries.Run(
+			Scene.Trace.Ray( a, b )
+				.IgnoreGameObjectHierarchy( GameObject )
+				.IgnoreGameObjectHierarchy( neighbor.GameObject )
+				.WithoutTags( "trigger", "projectile", "player", "npc" ),
+			Titanfall2TraceMask.Solid );
+		return !trace.Hit && !trace.StartedSolid;
+	}
+
 	protected override void OnUpdate()
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer ) return;
@@ -685,6 +699,11 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 		if ( index < 0 || index + 1 >= Group.Count ) return;
 		var neighbor = Group[index + 1];
 		if ( !neighbor.IsValid() || !neighbor.Planted ) return;
+		if ( !HasBeamLineOfSight( neighbor ) )
+		{
+			if ( _beamObject.IsValid() ) _beamObject.Enabled = false;
+			return;
+		}
 		if ( !_beamObject.IsValid() )
 		{
 			_beamObject = new GameObject( GameObject, false, "TF2 Ion Tripwire Beam" );
@@ -695,6 +714,10 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 			_beamLine.Color = new Color( 1f, 0.22f, 0.12f, 0.95f );
 			_beamLine.Additive = true;
 			_beamLine.CastShadows = false;
+			_beamObject.Enabled = true;
+		}
+		else if ( !_beamObject.Enabled )
+		{
 			_beamObject.Enabled = true;
 		}
 		_beamLine.VectorPoints = [WorldPosition + WorldRotation.Up * EmitterHeight, neighbor.WorldPosition + neighbor.WorldRotation.Up * EmitterHeight];
@@ -711,12 +734,12 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 		if ( _expiry <= 0 ) { Detonate(); return; }
 		if ( _armed > 0 || !OwnerTitan.IsValid() ) return;
 
-		// Check both pylon proximity and linked tripwire laser segment against hostile NPCs and Players.
+		// Check both pylon proximity and linked tripwire laser segment (only when LOS is clear) against hostile NPCs and Players.
 		Titanfall2IonTripwire neighbor = null;
 		if ( Group is not null )
 		{
 			var idx = Group.IndexOf( this );
-			if ( idx >= 0 && idx + 1 < Group.Count && Group[idx + 1] is { IsValid: true, Planted: true } next )
+			if ( idx >= 0 && idx + 1 < Group.Count && Group[idx + 1] is { IsValid: true, Planted: true } next && HasBeamLineOfSight( next ) )
 				neighbor = next;
 		}
 		var segA = WorldPosition + WorldRotation.Up * EmitterHeight;
@@ -790,14 +813,17 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 	{
 		if ( Group is { Count: > 0 } )
 		{
+			// Retail mp_titanability_laser_trip.nut:123-124,285-307: all 3 pylons share a single damage inflictor
+			// so each victim takes at most one 1500/200 blast across the linked detonation.
+			var damaged = new HashSet<GameObject>();
 			foreach ( var member in Group.ToArray() )
-				if ( member.IsValid() ) member.Detonate();
+				if ( member.IsValid() ) member.Detonate( damaged );
 			return;
 		}
 		Detonate();
 	}
 
-	void Detonate()
+	void Detonate( HashSet<GameObject> damaged = null )
 	{
 		if ( _detonated ) return;
 		_detonated = true;
@@ -810,6 +836,7 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 			if ( !npc.IsValid() || npc == OwnerTitan || npc.Dead ) continue;
 			if ( OwnerTitan.IsValid() && !OwnerTitan.IsHostileToFaction( npc.Faction ) ) continue;
 			if ( npc.WorldPosition.Distance( WorldPosition ) > BlastRadius ) continue;
+			if ( damaged is not null && !damaged.Add( npc.GameObject ) ) continue;
 			var dmg = npc.IsTitan ? 1500f : 200f;
 			var info = new DamageInfo( dmg, attacker, weapon ) { Origin = WorldPosition, Position = npc.WorldPosition + Vector3.Up * 36f };
 			info.Tags.Add( "explosion" ); info.Tags.Add( "shock" );
@@ -820,6 +847,7 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 			foreach ( var player in Scene.GetAllComponents<PlayerController>().ToArray() )
 			{
 				if ( !player.IsValid() || !player.Active || player.WorldPosition.Distance( WorldPosition ) > BlastRadius ) continue;
+				if ( damaged is not null && !damaged.Add( player.GameObject ) ) continue;
 				if ( player.GameObject.GetComponentInParent<Component.IDamageable>() is not { } damageable ) continue;
 				var info = new DamageInfo( 200f, attacker, weapon ) { Origin = WorldPosition, Position = player.WorldPosition + Vector3.Up * 36f };
 				info.Tags.Add( "explosion" ); info.Tags.Add( "shock" );

@@ -366,10 +366,18 @@ public sealed partial class Titanfall2TitanKit : Component
 		if ( ActiveCharge is Titanfall2TitanChargeKind.IonLaserShot or Titanfall2TitanChargeKind.MonarchEnergySiphon )
 			CancelCharge();
 		var swordCore = core is { SwordCoreActive: true };
+		if ( swordCore )
+		{
+			// Retail mp_titancore_shift_core.nut:157-164: Sword Core replaces primary & melee with a single shared sword swing.
+			if ( !core.TryPrimaryAttack( aim, attacker ) ) return RejectMelee( "剑核心挥砍冷却中" );
+			Actor.CancelTitanReload();
+			MeleeRemaining = CurrentMeleeCooldown;
+			return true;
+		}
 
-		// Retail Titanfall 2 rule: meleeing a Doomed enemy Titan within 350u initiates a Termination,
+		// Retail Titanfall 2 rule: meleeing a Doomed enemy Titan within melee reach & vertical tolerance initiates Termination,
 		// except during Sword Core (sh_melee.gnut:220-221) or on the same frame the victim became Doomed.
-		var doomedTarget = swordCore ? null : FindDoomedTerminationTarget( aim );
+		var doomedTarget = FindDoomedTerminationTarget( aim );
 		if ( doomedTarget.IsValid() && Time.NowDouble - doomedTarget.TitanLife.ChangedAt >= 0.05
 			&& Titanfall2TitanTermination.TryStart( Actor, doomedTarget, attacker, aim ) )
 		{
@@ -489,22 +497,25 @@ public sealed partial class Titanfall2TitanKit : Component
 		var fwd = aim.Forward.WithZ( 0 );
 		if ( fwd.LengthSquared < 0.01f ) fwd = Actor.WorldRotation.Forward.WithZ( 0 );
 		fwd = fwd.Normal;
+		var maxRange = Kit == Chassis.Ronin ? 325f : 280f;
 
 		Titanfall2Npc best = null;
 		var bestScore = float.NegativeInfinity;
 		foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>() )
 		{
 			if ( !npc.IsValid() || npc == Actor || !npc.IsTitan || !npc.IsDoomed || npc.Dead || npc.IsInTermination ) continue;
+			if ( npc.IsTraversing || npc.GameObject.Tags.Has( Titanfall2PhaseDimension.PhasedTag ) || npc.Seat is { IsTransitioning: true } ) continue;
 			if ( !Actor.IsHostileToFaction( npc.Faction ) ) continue;
+			if ( MathF.Abs( npc.WorldPosition.z - Actor.WorldPosition.z ) >= Titanfall2TitanTerminationRules.MaxVerticalDelta ) continue;
 
 			var delta = (npc.WorldPosition - Actor.WorldPosition).WithZ( 0 );
 			var dist = delta.Length;
-			if ( dist > Titanfall2TitanTerminationRules.TerminationRange ) continue;
+			if ( dist > maxRange ) continue;
 			var dot = dist > 0.01f ? Vector3.Dot( fwd, delta / dist ) : 1f;
 			if ( dot < Titanfall2TitanTerminationRules.MinForwardDot ) continue;
 			if ( !Actor.HasLineOfSight( npc.GameObject ) ) continue;
 
-			var score = dot * 2f - dist / Titanfall2TitanTerminationRules.TerminationRange;
+			var score = dot * 2f - dist / maxRange;
 			if ( score > bestScore )
 			{
 				bestScore = score;

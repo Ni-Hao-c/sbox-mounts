@@ -7,6 +7,10 @@ internal readonly record struct Titanfall2TitanHealthSettlement( float Health, f
 internal static class Titanfall2TitanLifeRules
 {
 	internal const string DoomFatalityTag = "doom-fatality";
+	// Retail _settings.nut:751,753 & _titan_health.gnut:612,668-704.
+	internal const float DoomedEntryInvulnSeconds = 0.25f;
+	internal const float DoomedDecayInterval = 0.15f;
+	internal const float DoomedMaxDuration = 6.0f;
 
 	internal static bool CanTransition( Titanfall2TitanLifeState from, Titanfall2TitanLifeState to ) => from switch
 	{
@@ -117,6 +121,7 @@ public sealed partial class Titanfall2Npc
 	internal GameObject LastVerifiedTitanWeapon { get; private set; }
 	bool _forceTitanDeath;
 	bool _ejectKillRequested;
+	float _doomedDecayAccumulator;
 	readonly Titanfall2DamageHealthSnapshots _damageHealthSnapshots = new();
 
 	void InitializeTitanLife()
@@ -178,6 +183,8 @@ public sealed partial class Titanfall2Npc
 			NormalHealth = state == Titanfall2TitanLifeState.Normal || state == Titanfall2TitanLifeState.Ejecting && LifeState == Titanfall2TitanLifeState.Normal ? Health : 0,
 			DoomedHealth = state == Titanfall2TitanLifeState.Doomed || state == Titanfall2TitanLifeState.Ejecting && LifeState == Titanfall2TitanLifeState.Doomed ? Health : 0,
 			ChangedAt = Time.NowDouble };
+		if ( state == Titanfall2TitanLifeState.Doomed )
+			_doomedDecayAccumulator = 0f;
 		if ( state is Titanfall2TitanLifeState.Ejecting or Titanfall2TitanLifeState.Dead )
 		{
 			CancelTitanTransientSystems( releaseRodeo: true );
@@ -222,6 +229,27 @@ public sealed partial class Titanfall2Npc
 		{
 			SetTitanLifeState( Titanfall2TitanLifeState.Ejecting );
 			if ( Seat.IsValid() ) Seat.ReleaseSeat();
+		}
+		if ( LifeState == Titanfall2TitanLifeState.Doomed && !IsInTermination && !IsNuking )
+		{
+			// Retail _titan_health.gnut:612,668-704: Doomed health decays over 6.0s in 0.15s steps, bypassing shield.
+			_doomedDecayAccumulator += Time.Delta;
+			while ( _doomedDecayAccumulator >= Titanfall2TitanLifeRules.DoomedDecayInterval )
+			{
+				_doomedDecayAccumulator -= Titanfall2TitanLifeRules.DoomedDecayInterval;
+				var decay = MaxDoomedHealth * (Titanfall2TitanLifeRules.DoomedDecayInterval / Titanfall2TitanLifeRules.DoomedMaxDuration);
+				if ( Health - decay < 1f )
+				{
+					ForceKillTitan( LastVerifiedTitanAttacker.IsValid() ? LastVerifiedTitanAttacker : null,
+						LastVerifiedTitanWeapon.IsValid() ? LastVerifiedTitanWeapon : null );
+					return true;
+				}
+				Health -= decay;
+				TitanLife = TitanLife with { DoomedHealth = Health };
+				_damageHealthSnapshots.RebasePending( Health );
+				AddActualDamageTaken( decay );
+			}
+			return false;
 		}
 		if ( LifeState != Titanfall2TitanLifeState.Ejecting ) return LifeState == Titanfall2TitanLifeState.Dead;
 		if ( IsNuking ) { TickNuke(); return true; }

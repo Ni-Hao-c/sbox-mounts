@@ -724,7 +724,9 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 
 	protected override void OnDamaging( Component.IDamageable.DamageEvent e )
 	{
-		if ( !Networking.IsHost || IsProxy || Dead || (!_forceTitanDeath && (IsNuking || IsTitan && LifeState == Titanfall2TitanLifeState.Ejecting))
+		if ( !Networking.IsHost || IsProxy || Dead
+			|| (!_forceTitanDeath && (IsNuking || IsInTermination || IsTitan && LifeState == Titanfall2TitanLifeState.Ejecting))
+			|| (!_forceTitanDeath && IsTitan && IsDoomed && Time.NowDouble - TitanLife.ChangedAt < Titanfall2TitanLifeRules.DoomedEntryInvulnSeconds)
 			|| !float.IsFinite( e.AcceptedDamage ) || e.AcceptedDamage <= 0 )
 		{
 			e.Cancelled = true;

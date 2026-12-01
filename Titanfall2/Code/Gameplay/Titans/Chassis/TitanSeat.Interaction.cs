@@ -121,7 +121,24 @@ public sealed partial class Titanfall2TitanSeat
 			{
 				if ( !TryDisembark( _transitionPilot, emergency: true ) ) AbandonDisembark();
 			}
-			else CancelBoarding();
+			else
+			{
+				// Retail sh_titan_embark.gnut:693: if the Titan dies mid-embark, the embarking pilot dies with it.
+				var killPilot = Transition == InteractionStage.Embarking && Actor is { Dead: true }
+					&& _transitionPilot.IsValid() && Titanfall2PilotBattery.IsPilotAlive( _transitionPilot )
+					? _transitionPilot : null;
+				CancelBoarding();
+				if ( killPilot.IsValid() && killPilot.GameObject.GetComponentInParent<Component.IDamageable>() is { } damageable )
+				{
+					var lethal = new DamageInfo( 10000f, Actor?.LastVerifiedTitanAttacker, Actor?.LastVerifiedTitanWeapon )
+					{
+						Origin = Actor.WorldPosition,
+						Position = killPilot.WorldPosition
+					};
+					lethal.Tags.Add( Titanfall2HostDamage.TitanEmbarkDeathTag );
+					Titanfall2HostDamage.Deal( damageable, lethal );
+				}
+			}
 			return;
 		}
 		// External teleport/respawn must cancel rather than drag an unrelated player back.
