@@ -11,6 +11,10 @@ internal sealed class Titanfall2PilotWallrunController
 	const float MaxTrimStepOut = 10f;
 	const float ProbeRadius = 2.5f;
 	const float WallStickStandoff = 0.25f;
+	const float WallHugClearance = 0.15f;
+	const float RetailWaistProbeHeight = 16f;
+	const float RetailTopEdgeProbeHeight = 32f;
+	const float SphereEdgeNormalMinCos = 0.995f;
 	const float EntryPredictSeconds = 0.06f;
 
 	internal bool IsActive { get; private set; }
@@ -23,6 +27,8 @@ internal sealed class Titanfall2PilotWallrunController
 	float _pushAwayTime;
 	bool _pushingAway;
 	float _lostTime;
+	bool _missingUpperWall;
+	bool _glidedThisStep;
 	Titanfall2PilotWallAdhesion.Contact _contact;
 	TimeSince _sinceFootstep = 10f;
 
@@ -37,6 +43,8 @@ internal sealed class Titanfall2PilotWallrunController
 		_pushAwayTime = 0f;
 		_pushingAway = false;
 		_lostTime = 0f;
+		_missingUpperWall = false;
+		_glidedThisStep = false;
 		_contact = default;
 	}
 
@@ -112,6 +120,8 @@ internal sealed class Titanfall2PilotWallrunController
 		_pushAwayTime = 0f;
 		_pushingAway = false;
 		_lostTime = 0f;
+		_missingUpperWall = false;
+		_glidedThisStep = false;
 		_sinceFootstep = 0f;
 		host.OnWallAttached();
 
@@ -140,6 +150,8 @@ internal sealed class Titanfall2PilotWallrunController
 
 		var next = Titanfall2PilotParkourRules.StepWallrunVelocity(
 			body.Velocity, WallNormal, host.RawInput, host.Controller.EyeTransform.Rotation, Elapsed, wallSettings, dt );
+		if ( _missingUpperWall )
+			next = Titanfall2PilotParkourRules.ClampWallrunTopEdgeVelocity( next, settings.Gravity, dt );
 		body.Velocity = next + HugVelocity;
 		if ( next.WithZ( 0 ).LengthSquared > 1f )
 			TravelDir = Titanfall2PilotParkourRules.WallTangent( WallNormal, next );
@@ -151,6 +163,7 @@ internal sealed class Titanfall2PilotWallrunController
 		var settings = host.Settings;
 		Elapsed += dt;
 		HugVelocity = Vector3.Zero;
+		_glidedThisStep = false;
 
 		// Retail pilot_mp wallrunAdsType = "ADS": right-click aims freely while wallrunning.
 		// Holding Back (S) + ADS deliberately brakes into Wallhang.
@@ -208,6 +221,7 @@ internal sealed class Titanfall2PilotWallrunController
 		var maxWallDist = host.BodyHalfWidth + settings.WallrunAllowedWallDist;
 		if ( !TryProbeAttachedWall( host, maxWallDist, out var contact, out var wallDist ) )
 		{
+			_missingUpperWall = false;
 			_lostTime += dt;
 			if ( _lostTime >= GapGraceSeconds )
 			{
@@ -223,8 +237,12 @@ internal sealed class Titanfall2PilotWallrunController
 			TravelDir = Titanfall2PilotParkourRules.WallTangent( WallNormal, TravelDir );
 			WallSide = Titanfall2PilotParkourRules.WallSide( TravelDir, WallNormal );
 
-			// Keep the existing outward-only trim. An oblique fallback has no radial trim sample.
-			var minStandoff = host.BodyHalfWidth + 0.5f;
+			// Retail 0x18020E7E0: when ascending and no wall remains at origin.z + 32, bleed upward speed.
+			_missingUpperWall = host.Controller.Body.Velocity.z > 0f
+				&& !HasWallAtHeight( host, RetailTopEdgeProbeHeight, maxWallDist );
+
+			// Keep outward trim below StickToWall's standoff so the two never oscillate on flat walls.
+			var minStandoff = host.BodyHalfWidth + WallHugClearance;
 			if ( wallDist < minStandoff )
 				HugVelocity = WallNormal * Math.Clamp( (minStandoff - wallDist) * 14f, 0f, 80f );
 		}
@@ -239,11 +257,11 @@ internal sealed class Titanfall2PilotWallrunController
 
 	/// <summary>
 	/// Retail 0x1801F3160 StayOnWall: after physics integration, sweep the Pilot hull along -WallNormal
-	/// up to StepHeight and snap flush to the wall (minus WallStickStandoff), matching StickToGround.
+	/// up to StepHeight and snap flush to the wall while preserving positive physical collider clearance.
 	/// </summary>
 	internal void StickToWall( Titanfall2PilotMoveMode host )
 	{
-		if ( !IsActive || _pushingAway || WallNormal.LengthSquared < 0.5f ) return;
+		if ( !IsActive || _pushingAway || _lostTime > 0f || _glidedThisStep || WallNormal.LengthSquared < 0.5f ) return;
 		var body = host.Controller.Body;
 		if ( !body.IsValid() ) return;
 
@@ -256,8 +274,10 @@ internal sealed class Titanfall2PilotWallrunController
 		var hit = host.TracePilotHull( start, start - normal * stickRange );
 		if ( !Titanfall2PilotMoveMode.IsRunnableWallHit( hit ) ) return;
 
+		// TracePilotHull is inset relative to the physical collider; compensate so we never press into wall edges.
+		var hullInset = MathF.Max( 0f, host.BodyHalfWidth - host.PilotHullHalfWidth );
 		var pull = Titanfall2PilotParkourRules.ComputeWallStickPullDistance(
-			hit.Distance, hit.Fraction, hit.StartedSolid, normal, hit.Normal, body.Velocity, settings, WallStickStandoff );
+			hit.Distance, hit.Fraction, hit.StartedSolid, normal, hit.Normal, body.Velocity, settings, hullInset + WallStickStandoff );
 		if ( pull <= 0f ) return;
 
 		var target = start - normal * pull;
@@ -291,6 +311,7 @@ internal sealed class Titanfall2PilotWallrunController
 			{
 				host.Controller.Body.WorldPosition = shifted;
 				host.WorldPosition = shifted;
+				_glidedThisStep = true;
 				return;
 			}
 		}
@@ -317,6 +338,8 @@ internal sealed class Titanfall2PilotWallrunController
 		_pushAwayTime = 0f;
 		_pushingAway = false;
 		_lostTime = 0f;
+		_missingUpperWall = false;
+		_glidedThisStep = false;
 		_contact = default;
 		host.Parkour?.StopWallrunJetSound();
 	}
@@ -328,9 +351,19 @@ internal sealed class Titanfall2PilotWallrunController
 		_pushAwayTime = 0f;
 		_pushingAway = false;
 		_lostTime = 0f;
+		_missingUpperWall = false;
+		_glidedThisStep = false;
 		TravelDir = Vector3.Zero;
 		HugVelocity = Vector3.Zero;
 		_contact = default;
+	}
+
+	bool HasWallAtHeight( Titanfall2PilotMoveMode host, float heightOffset, float maxWallDist )
+	{
+		var origin = host.WorldPosition + Vector3.Up * heightOffset;
+		var hit = host.TraceWallRay( origin, origin - WallNormal * maxWallDist );
+		return Titanfall2PilotWallAdhesion.TryGetContact( hit, 0f, maxWallDist, out var candidate )
+			&& Vector3.Dot( WallNormal, candidate.Normal ) >= host.Settings.WallrunAngleChangeMinCos;
 	}
 
 	bool TryProbeAttachedWall( Titanfall2PilotMoveMode host, float maxWallDist,
@@ -340,33 +373,38 @@ internal sealed class Titanfall2PilotWallrunController
 		wallDistance = maxWallDist;
 		var minCos = host.Settings.WallrunAngleChangeMinCos;
 		var h = host.Controller.CurrentHeight;
-		var traceDist = MathF.Max( 1f, maxWallDist - ProbeRadius );
 		var chest = host.WorldPosition + Vector3.Up * (h * 0.58f);
-		ReadOnlySpan<Vector3> origins = [chest, host.WorldPosition + Vector3.Up * (h * 0.35f)];
+		var waist = host.WorldPosition + Vector3.Up * MathF.Min( RetailWaistProbeHeight, h * 0.35f );
+		ReadOnlySpan<Vector3> origins = [chest, waist];
 
+		// Prefer center rays so sharp 90-deg wall ends cannot produce fake beveled normals.
 		var found = false;
 		foreach ( var origin in origins )
 		{
-			var hit = host.TraceWallSphere( origin, origin - WallNormal * traceDist, ProbeRadius );
-			if ( !Titanfall2PilotWallAdhesion.TryGetContact( hit, ProbeRadius, maxWallDist, out var candidate ) ) continue;
-			var distance = hit.Distance + ProbeRadius;
-			if ( Vector3.Dot( WallNormal, candidate.Normal ) < minCos || distance > wallDistance ) continue;
-			wallDistance = distance;
+			var hit = host.TraceWallRay( origin, origin - WallNormal * maxWallDist );
+			if ( !Titanfall2PilotWallAdhesion.TryGetContact( hit, 0f, maxWallDist, out var candidate ) ) continue;
+			if ( Vector3.Dot( WallNormal, candidate.Normal ) < minCos || hit.Distance > wallDistance ) continue;
+			wallDistance = hit.Distance;
 			contact = candidate;
 			found = true;
 		}
 
 		if ( found ) return true;
 
-		// Full Pilot hull fallback along -WallNormal catches low walls, ledges, and trim seams missed by chest rays.
-		var hullHit = host.TracePilotHull( host.WorldPosition, host.WorldPosition - WallNormal * host.Settings.WallrunAllowedWallDist );
-		if ( TryMakeHullContact( hullHit, out var hullContact )
-			&& Vector3.Dot( WallNormal, hullContact.Normal ) >= minCos )
+		// Sphere fallback bridges narrow trim seams on coplanar walls without turning around sharp edges.
+		var traceDist = MathF.Max( 1f, maxWallDist - ProbeRadius );
+		foreach ( var origin in origins )
 		{
-			contact = hullContact;
-			wallDistance = host.BodyHalfWidth + hullHit.Distance;
-			return true;
+			var hit = host.TraceWallSphere( origin, origin - WallNormal * traceDist, ProbeRadius );
+			if ( !Titanfall2PilotWallAdhesion.TryGetContact( hit, ProbeRadius, maxWallDist, out var candidate ) ) continue;
+			var distance = hit.Distance + ProbeRadius;
+			if ( Vector3.Dot( WallNormal, candidate.Normal ) < SphereEdgeNormalMinCos || distance > wallDistance ) continue;
+			wallDistance = distance;
+			contact = candidate;
+			found = true;
 		}
+
+		if ( found ) return true;
 
 		// Only a verified local turn of the same support can substitute a missed probe.
 		return !_pushingAway

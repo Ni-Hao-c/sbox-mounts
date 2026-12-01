@@ -292,6 +292,16 @@ internal static class Titanfall2PilotParkourRules
 		previouslyPushing ? elapsed + MathF.Max( 0f, dt ) : 0f;
 
 	/// <summary>
+	/// Retail 0x18020E7E0 top-edge check: when ascending with no runnable wall at origin.z + 32,
+	/// bleed upward velocity at 3 * gravity so the pilot levels off instead of snagging on the ledge.
+	/// </summary>
+	internal static Vector3 ClampWallrunTopEdgeVelocity( Vector3 velocity, float gravity, float dt )
+	{
+		if ( velocity.z <= 0f || gravity <= 0f || dt <= 0f ) return velocity;
+		return velocity.WithZ( MathF.Max( velocity.z - 3f * gravity * dt, 0f ) );
+	}
+
+	/// <summary>
 	/// Retail 0x1801F3160 StayOnWall pull distance: when wallrunning without outward jump velocity,
 	/// pull the hull flush along -wallNormal if a runnable wall is found within StepHeight and angle bounds.
 	/// </summary>

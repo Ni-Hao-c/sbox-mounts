@@ -19,6 +19,7 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	internal Titanfall2PilotSettings Settings => Parkour.IsValid() ? Parkour.Settings : Titanfall2PilotSettings.RetailDefault;
 	// PlayerController.BodyRadius is the full box width / capsule diameter; half-width is BodyRadius * 0.5f.
 	internal float BodyHalfWidth => Math.Clamp( Controller.BodyRadius * 0.5f, 6f, 24f );
+	internal float PilotHullHalfWidth => MathF.Max( 4f, BodyHalfWidth - 0.5f );
 
 	// Composed movement state controllers.
 	internal readonly Titanfall2PilotWallrunController Wallrun = new();
@@ -736,7 +737,7 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 
 	internal SceneTraceResult TracePilotHull( Vector3 start, Vector3 end )
 	{
-		var halfWidth = MathF.Max( 4f, BodyHalfWidth - 0.5f );
+		var halfWidth = PilotHullHalfWidth;
 		var height = Math.Clamp( Controller.CurrentHeight - 2f, 28f, 96f );
 		var box = new BBox( new Vector3( -halfWidth, -halfWidth, 0f ), new Vector3( halfWidth, halfWidth, height ) );
 		var phased = Parkour.IsValid() && Parkour.Tactical is { IsValid: true, IsPhaseActive: true };
