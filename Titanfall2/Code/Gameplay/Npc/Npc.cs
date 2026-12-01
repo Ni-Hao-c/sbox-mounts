@@ -244,7 +244,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( TickTitanLife() ) { if ( !Dead ) PlayLocomotion(); return; }
 		if ( IsInTermination ) { PlayLocomotion(); return; }
 		TickMelee();
-		if ( !IsDoomed && Shield < MaxShield && _shieldDelay <= 0 ) Shield = MathF.Min( MaxShield, Shield + MaxShield * 0.2f * Time.Delta );
+		if ( !IsDoomed && (!IsTitan || TitanShieldAutoRegen) && Shield < MaxShield && _shieldDelay <= 0 ) Shield = MathF.Min( MaxShield, Shield + MaxShield * 0.2f * Time.Delta );
 		if ( Reloading && _nextShot <= 0 )
 		{
 			Rounds = GetComponent<Titanfall2TitanCore>()?.MagazineCapacity ?? Math.Max( 1, MagazineSize );

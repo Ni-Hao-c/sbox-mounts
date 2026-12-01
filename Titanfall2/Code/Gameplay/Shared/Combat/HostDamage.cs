@@ -43,7 +43,18 @@ internal static class Titanfall2HostDamage
 	static void Complete()
 	{
 		var receipt = _current;
-		if ( receipt?.Target is null ) return;
+		if ( receipt is null ) return;
+		if ( receipt.Target is null )
+		{
+			if ( receipt.Source.IsValid() && receipt.Damage is not null
+				&& receipt.Victim is Component vc && vc.IsValid()
+				&& vc.GameObject.GetComponentInParent<PlayerController>() is { IsValid: true } pilot
+				&& receipt.Source.AttackPlayers && !receipt.Source.Friendly )
+			{
+				Titanfall2TitanCore.CreditPilotDamage( receipt.Source, receipt.Damage, receipt.Damage.Damage );
+			}
+			return;
+		}
 		// Listeners may cancel or reduce a hit after OnDamaging. Credit only the
 		// health/shield actually lost after synchronous host delivery has completed.
 		var lost = (float)Math.Max( 0, receipt.Target.DamageTakenTotal - receipt.DamageTakenBefore - receipt.NestedLoss );
@@ -90,8 +101,12 @@ internal static class Titanfall2HostDamage
 	internal static void Deal( Component.IDamageable victim, DamageInfo damage )
 	{
 		if ( !Networking.IsHost || victim is null || damage is null || IsInvulnerablePilot( victim, damage ) ) return;
+		// Retail _rodeo_titan.gnut:235-253: friendly rodeo rider passes incoming damage to parent Titan.
+		if ( Titanfall2TitanRodeo.TryGetFriendlyParentTitan( victim, out var parentTitan ) )
+			victim = parentTitan;
 		var previous = _current;
 		_current = Create( victim, damage.Attacker, damage.Weapon );
+		if ( _current is { Target: null } ) _current.Damage = damage;
 		try { victim.OnDamage( damage ); Complete(); }
 		finally { _current = previous; }
 	}
@@ -121,6 +136,13 @@ internal static class Titanfall2HostDamage
 		if ( !Networking.IsHost ) return hit;
 		var victim = hit.GameObject?.GetComponentInParent<Component.IDamageable>();
 		if ( IsInvulnerablePilot( victim ) ) return hit;
+		if ( Titanfall2TitanRodeo.TryGetFriendlyParentTitan( victim, out var parentTitan ) )
+		{
+			var redirected = new DamageInfo( damage, attacker, weapon ) { Origin = hit.StartPosition, Position = hit.HitPosition };
+			if ( tags is not null ) foreach ( var t in tags ) redirected.Tags.Add( t );
+			Deal( parentTitan, redirected );
+			return hit;
+		}
 		var previous = _current;
 		_current = Create( victim, attacker, weapon );
 		try

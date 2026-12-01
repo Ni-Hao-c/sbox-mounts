@@ -14,8 +14,9 @@ public sealed partial class Titanfall2TitanKit
 		EnsureDashInitialized();
 		if ( DashCharges <= 0 ) return false;
 		DashCharges--;
+		_dashRegenDelay = DashRegenDelaySeconds;
 		if ( _dashChargeTimer <= 0 ) _dashChargeTimer = MathF.Max( 0.5f, DashRechargeSeconds );
-		DashRemaining = DashCharges > 0 ? 0 : _dashChargeTimer;
+		DashRemaining = DashCharges > 0 ? 0 : _dashChargeTimer + _dashRegenDelay;
 		DashRechargeProgress = Math.Clamp( 1f - _dashChargeTimer / MathF.Max( 0.5f, DashRechargeSeconds ), 0, 1 );
 		return true;
 	}

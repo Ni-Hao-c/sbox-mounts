@@ -8,11 +8,12 @@ internal static class Titanfall2TitanDriveRules
 	internal const float MaxTurnRateDegrees = 280f;
 	const float TurnInterpolationArcToleranceDegrees = 0.5f;
 
+	// Retail scripts/players/mp/titan_{stryder,atlas,ogre}.set: 800 / 700 / 600.
 	internal static float ChassisDashSpeed( Titanfall2TitanKit.Chassis kit ) => kit switch
 	{
-		Titanfall2TitanKit.Chassis.Ronin or Titanfall2TitanKit.Chassis.Northstar => 960f,
-		Titanfall2TitanKit.Chassis.Legion or Titanfall2TitanKit.Chassis.Scorch => 700f,
-		_ => 820f
+		Titanfall2TitanKit.Chassis.Ronin or Titanfall2TitanKit.Chassis.Northstar => 800f,
+		Titanfall2TitanKit.Chassis.Legion or Titanfall2TitanKit.Chassis.Scorch => 600f,
+		_ => 700f
 	};
 
 	internal static float ComputeTurnStep( float eyeYaw, float deltaTime )
@@ -137,6 +138,8 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	Rotation _turnTargetRotation;
 	double _turnInterpEndTime;
 	bool _hasTurnTarget;
+	int _ejectPressCount;
+	TimeUntil _ejectPressReset;
 
 	/// <summary>Only players currently in Pilot Combat State (Jump Kit equipped) may embark a Titan.</summary>
 	public static bool HasPilotCombatState( PlayerController player ) =>
@@ -274,12 +277,21 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_cockpitInputYielded = false;
 		if ( yielded ) return;
 
+		if ( _ejectPressCount > 0 && _ejectPressReset <= 0 ) _ejectPressCount = 0;
 		var ejectPressed = hasInput ? frameInput.EjectPressed : (!string.IsNullOrWhiteSpace( EjectAction ) && Input.Pressed( EjectAction ));
 		if ( _entryGrace <= 0 && ejectPressed )
 		{
 			Input.Clear( EjectAction );
-			TryEjectPilot( pilot );
-			return;
+			// Retail sh_titan.gnut:334-340: require 3 rapid presses within 1.0s to confirm manual eject.
+			_ejectPressCount++;
+			_ejectPressReset = 1.0f;
+			if ( _ejectPressCount >= 3 )
+			{
+				_ejectPressCount = 0;
+				TryEjectPilot( pilot );
+				return;
+			}
+			SetMessage( $"再次按弹射键确认 ({_ejectPressCount}/3)", 1.0f );
 		}
 		if ( _entryGrace <= 0 && Input.Pressed( "use" ) ) { TryDisembark( pilot ); return; }
 
@@ -391,7 +403,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			{
 				var move = Input.AnalogMove;
 				_dashDirection = (pilot.EyeTransform.Rotation * (move.LengthSquared > 0.01f ? move : Vector3.Forward)).WithZ( 0 ).Normal;
-				_dashTime = kit.Kit is Titanfall2TitanKit.Chassis.Northstar or Titanfall2TitanKit.Chassis.Ronin ? 0.16f : 0.22f;
+				_dashTime = kit.Kit is Titanfall2TitanKit.Chassis.Northstar or Titanfall2TitanKit.Chassis.Ronin ? 0.14f : 0.20f;
 				_phaseDashActive = false;
 			}
 		}
@@ -652,7 +664,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	/// <summary>Host-authoritative active ejection. Ordinary disembarkation does not destroy the chassis.</summary>
 	public bool TryEjectPilot( PlayerController pilot )
 	{
-		if ( !Networking.IsHost || IsProxy || !Active || Actor is not { Active: true, IsTitan: true, TitanCanAct: true }
+		if ( !Networking.IsHost || IsProxy || !Active || Actor is not { Active: true, IsTitan: true, TitanCanAct: true, IsInTermination: false }
 			|| IsTransitioning || !pilot.IsValid() || pilot.IsProxy || !pilot.Active || !ContainsPilot( pilot ) || GetOccupant() != pilot ) return false;
 		var radius = Math.Clamp( pilot.BodyRadius, 8, 48 );
 		var hull = new BBox( new Vector3( -radius, -radius, 1 ), new Vector3( radius, radius, Math.Clamp( pilot.BodyHeight, 32, 128 ) ) );
@@ -662,25 +674,29 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		if ( !clearance.StartedSolid && !clearance.Hit ) exit = above;
 		else if ( !TryFindExit( pilot, out exit, emergency: true ) )
 		{
-			SetMessage( "弹射出口受阻 · 请移动泰坦后重试", 3 );
-			return false;
+			// Retail indoor eject fallback: eject from upper cockpit center rather than refusing self-destruct.
+			exit = WorldPosition + Vector3.Up * (Actor.BodyHeight * 0.65f);
 		}
 		if ( !Actor.BeginTitanEjection() ) return false;
-		GetComponent<Titanfall2TitanRodeo>()?.ReleaseRider();
-		var look = pilot.EyeTransform.Rotation.Angles();
-		pilot.GameObject.SetParent( null, true );
-		pilot.WorldPosition = exit;
-		pilot.EyeAngles = look;
-		SeatSerial++;
-		EndSession( stopLocomotion: true );
 		var speed = 1500f + Random.Shared.NextSingle() * 200f;
 		if ( Actor.Role == Titanfall2Npc.FrontierRole.NukeTitan ) speed += 400;
 		var gravityScale = pilot.Body.IsValid() && float.IsFinite( pilot.Body.GravityScale ) ? MathF.Max( 0, pilot.Body.GravityScale ) : 1;
 		// sh_titan.gnut: 270 degrees pitch, then -5 degrees, speed * sqrt(gravityscale).
 		var velocity = (Vector3.Up * MathF.Cos( 5 * MathF.PI / 180 ) - WorldRotation.Forward * MathF.Sin( 5 * MathF.PI / 180 ))
 			* speed * MathF.Sqrt( gravityScale );
+		GetComponent<Titanfall2TitanRodeo>()?.ThrowRiderOff( velocity );
+		var look = pilot.EyeTransform.Rotation.Angles();
+		pilot.GameObject.SetParent( null, true );
+		pilot.WorldPosition = exit;
+		pilot.EyeAngles = look;
+		SeatSerial++;
+		EndSession( stopLocomotion: true );
 		if ( !pilot.GameObject.IsDestroyed )
+		{
+			// Retail sh_titan.gnut:449-455: 0.35s post-eject invulnerability.
+			Titanfall2PilotInvulnerability.Grant( pilot.GameObject, 0.35f );
 			pilot.GameObject.GetOrAddComponent<Titanfall2EjectionImpulse>().Launch( pilot, velocity );
+		}
 		SetMessage( "驾驶员弹射 · 泰坦自毁", 3 );
 		return true;
 	}

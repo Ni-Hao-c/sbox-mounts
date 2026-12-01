@@ -86,11 +86,48 @@ public sealed class Titanfall2TitanCore : Component
 	internal static void CreditDamage( Titanfall2Npc victim, in DamageInfo damage, float acceptedDamage, float availableHealth )
 	{
 		if ( !Networking.IsHost || victim is null || damage is null || damage.Tags.Has( "titan-core" ) || damage.Tags.Has( "titan-self-destruct" ) ) return;
+		// Retail _titan_health.gnut:919-960: incoming damage also charges the victim Titan's core (~40% of outgoing rate).
+		if ( victim is { IsTitan: true, Dead: false } && acceptedDamage > 0f
+			&& victim.GetComponent<Titanfall2TitanCore>() is { IsValid: true, HostReady: true, IsActive: false, IsCharging: false } victimCore )
+		{
+			victimCore.Charge = AddCharge( victimCore.Charge, DamageCharge( acceptedDamage, availableHealth, victimCore.DamageForFullCore * 2.5f ) );
+		}
 		var source = Titanfall2HostDamage.Consume( victim, damage );
 		if ( source is not { IsTitan: true, Dead: false } || source == victim || !source.IsHostileToFaction( victim.Faction ) ) return;
 		var core = source.GetComponent<Titanfall2TitanCore>();
 		if ( !core.IsValid() || !core.HostReady || core.IsActive || core.IsCharging ) return;
 		core.Charge = AddCharge( core.Charge, DamageCharge( acceptedDamage, availableHealth, core.DamageForFullCore ) );
+	}
+
+	/// <summary>Credits core charge when a Titan damages an enemy Player pilot.</summary>
+	internal static void CreditPilotDamage( Titanfall2Npc source, in DamageInfo damage, float appliedDamage )
+	{
+		if ( !Networking.IsHost || source is not { IsTitan: true, Dead: false } || damage is null
+			|| damage.Tags.Has( "titan-core" ) || damage.Tags.Has( "titan-self-destruct" ) || appliedDamage <= 0f ) return;
+		var core = source.GetComponent<Titanfall2TitanCore>();
+		if ( !core.IsValid() || !core.HostReady || core.IsActive || core.IsCharging ) return;
+		// Retail _codecallbacks.gnut:419-420: damaging/killing enemy pilots awards up to 6% core per 100 HP pilot.
+		var gain = Math.Clamp( appliedDamage / 100f, 0f, 1f ) * 0.06f;
+		core.Charge = AddCharge( core.Charge, gain );
+	}
+
+	/// <summary>Credits retail DoomInflicted (+10% attacker) / DoomEntered (+5% victim) core bonuses.</summary>
+	internal static void CreditDoomEvent( Titanfall2Npc victim, GameObject attackerObj )
+	{
+		if ( !Networking.IsHost || !victim.IsValid() || !victim.IsTitan ) return;
+		if ( victim.GetComponent<Titanfall2TitanCore>() is { IsValid: true, HostReady: true, IsActive: false, IsCharging: false } victimCore )
+			victimCore.Charge = AddCharge( victimCore.Charge, 0.05f );
+		var attackerTitan = attackerObj?.GetComponentInParent<Titanfall2Npc>();
+		if ( attackerTitan.IsValid() && attackerTitan != victim && attackerTitan.IsTitan && !attackerTitan.Dead
+			&& attackerTitan.IsHostileToFaction( victim.Faction )
+			&& attackerTitan.GetComponent<Titanfall2TitanCore>() is { IsValid: true, HostReady: true, IsActive: false, IsCharging: false } attackerCore )
+			attackerCore.Charge = AddCharge( attackerCore.Charge, 0.10f );
+	}
+
+	internal void CancelPendingSwordSwing()
+	{
+		if ( !Networking.IsHost || IsProxy ) return;
+		_swingPending = false;
 	}
 
 	/// <summary>Update the host's aim while the cockpit moves; malformed or remote origins are rejected.</summary>
@@ -220,7 +257,7 @@ public sealed class Titanfall2TitanCore : Component
 			if ( !IsActive ) CancelActive( naturalEnd: true );
 			return;
 		}
-		Charge = AddCharge( Charge, Time.Delta / BuildSeconds( Kit ) );
+		// Retail MP sh_titan_soul.gnut:112-120: no passive time-based core build; core is earned from combat & objectives.
 		if ( !_smokeGrantedThisCycle && Charge >= 0.20f )
 		{
 			_smokeGrantedThisCycle = true;
