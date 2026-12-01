@@ -36,6 +36,8 @@ static class Titanfall2ProcessedCache
 	internal static string Key( string identity ) => Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( Titanfall2Storage.StableIdentity( identity ) ) ) );
 	internal static string GetPath( string kind, string identity ) => Path.Combine( Root, $"{kind}-{Key( identity )}.t2cache" );
 
+	internal static bool IsValid( string kind, string identity ) => TryRead( kind, identity, reader => reader.BaseStream.CopyTo( Stream.Null ) );
+
 	internal static bool TryRead( string kind, string identity, Action<CacheReader> read )
 	{
 		var hit = false;
@@ -107,6 +109,7 @@ static class Titanfall2ProcessedCache
 			lock ( gate )
 			{
 			var path = GetPath( kind, identity );
+			if ( IsValid( kind, identity ) ) return true;
 			Titanfall2Storage.CreateDirectory( Root );
 			temporary = path + $".{Guid.NewGuid():N}.tmp";
 			using ( var file = Titanfall2Storage.OpenWrite( temporary ) )
