@@ -7,6 +7,10 @@ internal readonly record struct Titanfall2TitanHealthSettlement( float Health, f
 internal static class Titanfall2TitanLifeRules
 {
 	internal const string DoomFatalityTag = "doom-fatality";
+	// Retail _settings.nut:751,753 & _titan_health.gnut:612,668-704.
+	internal const float DoomedEntryInvulnSeconds = 0.25f;
+	internal const float DoomedDecayInterval = 0.15f;
+	internal const float DoomedMaxDuration = 6.0f;
 
 	internal static bool CanTransition( Titanfall2TitanLifeState from, Titanfall2TitanLifeState to ) => from switch
 	{
@@ -85,6 +89,9 @@ public sealed partial class Titanfall2Npc
 	internal const float RetailEjectDestructDelay = 0.15f; // sh_titan.gnut, after pilot launch.
 	[Property] public bool AllowDoomedState { get; set; } = true;
 	[Property] public float MaxDoomedHealth { get; set; } = RetailMultiplayerDoomedHealth;
+	/// <summary>Retail MP playlist default titan_shield_regen = 0 (off); true for BT/Vanguard.</summary>
+	[Property] public bool TitanShieldAutoRegen { get; set; } = false;
+	[Property, Sync( SyncFlags.FromHost )] public int BatteryCount { get; private set; } = 1;
 	[Property, Sync( SyncFlags.FromHost )] public Titanfall2TitanLifeSnapshot TitanLife { get; private set; }
 	public Titanfall2TitanLifeState LifeState => IsTitan ? TitanLife.State : Dead ? Titanfall2TitanLifeState.Dead : Titanfall2TitanLifeState.Normal;
 	public bool IsDoomed => IsTitan && LifeState == Titanfall2TitanLifeState.Doomed;
@@ -98,6 +105,7 @@ public sealed partial class Titanfall2Npc
 	{
 		if ( !Networking.IsHost || IsProxy || !Active || !IsTitan || !TitanCanAct || IsInTermination ) return false;
 		Health = Titanfall2RodeoRules.HealedHealth( Health, MaxHealth, IsDoomed, MaxDoomedHealth );
+		BatteryCount++;
 		TitanLife = IsDoomed ? TitanLife with { DoomedHealth = Health } : TitanLife with { NormalHealth = Health };
 		_damageHealthSnapshots.RebasePending( Health );
 		RestoreTitanShield( MaxShield );
@@ -109,6 +117,7 @@ public sealed partial class Titanfall2Npc
 	{
 		if ( !Networking.IsHost || IsProxy || !Active || !IsTitan || !TitanCanAct || IsInTermination || !pilot.IsValid()
 			|| !float.IsFinite( amount ) || amount <= 0 ) return;
+		BatteryCount = Math.Max( 0, BatteryCount - 1 );
 		var damage = new DamageInfo( amount, pilot, pilot ) { Origin = WorldPosition, Position = WorldPosition };
 		damage.Tags.Add( "rodeo-battery-removal" );
 		Titanfall2HostDamage.Deal( this, damage );
@@ -117,11 +126,15 @@ public sealed partial class Titanfall2Npc
 	internal GameObject LastVerifiedTitanWeapon { get; private set; }
 	bool _forceTitanDeath;
 	bool _ejectKillRequested;
+	float _doomedDecayAccumulator;
 	readonly Titanfall2DamageHealthSnapshots _damageHealthSnapshots = new();
 
 	void InitializeTitanLife()
 	{
 		if ( !IsTitan ) return;
+		// Retail titan_buddy.set: Vanguard/BT-7274 regenerates shields automatically.
+		if ( ModelPath?.Contains( "/buddy/", StringComparison.OrdinalIgnoreCase ) == true )
+			TitanShieldAutoRegen = true;
 		if ( TitanLife.Serial == 0 )
 			TitanLife = new() { State = Titanfall2TitanLifeState.Normal, NormalHealth = Health, Serial = 1, ChangedAt = Time.NowDouble };
 		else
@@ -163,6 +176,7 @@ public sealed partial class Titanfall2Npc
 			Shield = 0;
 			SetTitanLifeState( Titanfall2TitanLifeState.Doomed );
 			_damageHealthSnapshots.RebasePending( Health );
+			Titanfall2TitanCore.CreditDoomEvent( this, LastVerifiedTitanAttacker );
 			return;
 		}
 		TitanLife = LifeState == Titanfall2TitanLifeState.Normal
@@ -178,6 +192,17 @@ public sealed partial class Titanfall2Npc
 			NormalHealth = state == Titanfall2TitanLifeState.Normal || state == Titanfall2TitanLifeState.Ejecting && LifeState == Titanfall2TitanLifeState.Normal ? Health : 0,
 			DoomedHealth = state == Titanfall2TitanLifeState.Doomed || state == Titanfall2TitanLifeState.Ejecting && LifeState == Titanfall2TitanLifeState.Doomed ? Health : 0,
 			ChangedAt = Time.NowDouble };
+		if ( state == Titanfall2TitanLifeState.Doomed )
+		{
+			_doomedDecayAccumulator = 0f;
+			// Retail _titan_health.gnut:463-486: PAS_AUTO_EJECT immediately ejects seated pilot (or self-destructs AI Titan).
+			if ( GetComponent<Titanfall2TitanKit>() is { HasStealthAutoEject: true } )
+			{
+				if ( Seat?.GetOccupant() is { IsValid: true } pilot ) Seat.TryEjectPilot( pilot );
+				else { DetonateEjectExplosion(); ForceKillTitan( LastVerifiedTitanAttacker, LastVerifiedTitanWeapon ); }
+				return;
+			}
+		}
 		if ( state is Titanfall2TitanLifeState.Ejecting or Titanfall2TitanLifeState.Dead )
 		{
 			CancelTitanTransientSystems( releaseRodeo: true );
@@ -191,11 +216,13 @@ public sealed partial class Titanfall2Npc
 	}
 
 	/// <summary>Commit only after the seat has found a safe launch point; it then detaches its pilot.</summary>
-	internal bool BeginTitanEjection()
+	internal bool BeginTitanEjection( bool nuclear = false )
 	{
 		if ( !Networking.IsHost || IsProxy || !Active || !IsTitan || !TitanCanAct ) return false;
+		var armNuclear = nuclear || Role == FrontierRole.NukeTitan
+			|| (IsDoomed && GetComponent<Titanfall2TitanKit>() is { HasNuclearEject: true });
 		SetTitanLifeState( Titanfall2TitanLifeState.Ejecting );
-		if ( Role == FrontierRole.NukeTitan ) ArmNuke();
+		if ( armNuclear ) ArmNuke();
 		return true;
 	}
 
@@ -223,15 +250,77 @@ public sealed partial class Titanfall2Npc
 			SetTitanLifeState( Titanfall2TitanLifeState.Ejecting );
 			if ( Seat.IsValid() ) Seat.ReleaseSeat();
 		}
+		if ( LifeState == Titanfall2TitanLifeState.Doomed && !IsInTermination && !IsNuking )
+		{
+			// Retail _titan_health.gnut:612,668-704: Doomed health decays over 6.0s in 0.15s steps, bypassing shield.
+			_doomedDecayAccumulator += Time.Delta;
+			while ( _doomedDecayAccumulator >= Titanfall2TitanLifeRules.DoomedDecayInterval )
+			{
+				_doomedDecayAccumulator -= Titanfall2TitanLifeRules.DoomedDecayInterval;
+				var decay = MaxDoomedHealth * (Titanfall2TitanLifeRules.DoomedDecayInterval / Titanfall2TitanLifeRules.DoomedMaxDuration);
+				if ( Health - decay < 1f )
+				{
+					ForceKillTitan( LastVerifiedTitanAttacker.IsValid() ? LastVerifiedTitanAttacker : null,
+						LastVerifiedTitanWeapon.IsValid() ? LastVerifiedTitanWeapon : null );
+					return true;
+				}
+				Health -= decay;
+				TitanLife = TitanLife with { DoomedHealth = Health };
+				_damageHealthSnapshots.RebasePending( Health );
+				AddActualDamageTaken( decay );
+			}
+			return false;
+		}
 		if ( LifeState != Titanfall2TitanLifeState.Ejecting ) return LifeState == Titanfall2TitanLifeState.Dead;
 		if ( IsNuking ) { TickNuke(); return true; }
 		if ( !_ejectKillRequested && Time.NowDouble - TitanLife.ChangedAt >= RetailEjectDestructDelay )
 		{
 			_ejectKillRequested = true;
+			DetonateEjectExplosion();
 			ForceKillTitan( LastVerifiedTitanAttacker.IsValid() ? LastVerifiedTitanAttacker : null,
 				LastVerifiedTitanWeapon.IsValid() ? LastVerifiedTitanWeapon : null );
 		}
 		return true;
+	}
+
+	/// <summary>Retail sh_titan.gnut:1058-1074: 1800 heavy-armor / 200 pilot eject explosion (100u inner, 300u outer).</summary>
+	void DetonateEjectExplosion()
+	{
+		if ( !Networking.IsHost || IsProxy || !Scene.IsValid() ) return;
+		var center = WorldPosition + Vector3.Up * (BodyHeight * 0.5f);
+		const float innerRadius = 100f;
+		const float outerRadius = 300f;
+		var attacker = Seat?.GetOccupant()?.GameObject ?? GameObject;
+		foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>().ToArray() )
+		{
+			if ( !npc.IsValid() || npc == this || npc.Dead || !IsHostileToFaction( npc.Faction ) ) continue;
+			var dist = npc.WorldPosition.Distance( center );
+			if ( dist > outerRadius ) continue;
+			var scale = dist <= innerRadius ? 1f : Math.Clamp( 1f - (dist - innerRadius) / (outerRadius - innerRadius), 0f, 1f );
+			var dmg = (npc.IsTitan ? 1800f : 200f) * scale;
+			if ( dmg <= 0.5f ) continue;
+			var info = new DamageInfo( dmg, attacker, GameObject ) { Origin = center, Position = npc.WorldPosition + Vector3.Up * 48f };
+			info.Tags.Add( "explosion" );
+			info.Tags.Add( "titan-self-destruct" );
+			Titanfall2HostDamage.Deal( (Component.IDamageable)npc, info );
+		}
+		if ( AttackPlayers && !Friendly )
+		{
+			foreach ( var player in Scene.GetAllComponents<PlayerController>().ToArray() )
+			{
+				if ( !player.IsValid() || !player.Active ) continue;
+				var dist = player.WorldPosition.Distance( center );
+				if ( dist > outerRadius ) continue;
+				if ( player.GameObject.GetComponentInParent<Component.IDamageable>() is not { } damageable ) continue;
+				var scale = dist <= innerRadius ? 1f : Math.Clamp( 1f - (dist - innerRadius) / (outerRadius - innerRadius), 0f, 1f );
+				var dmg = 200f * scale;
+				if ( dmg <= 0.5f ) continue;
+				var info = new DamageInfo( dmg, attacker, GameObject ) { Origin = center, Position = player.WorldPosition + Vector3.Up * 36f };
+				info.Tags.Add( "explosion" );
+				info.Tags.Add( "titan-self-destruct" );
+				Titanfall2HostDamage.Deal( damageable, info );
+			}
+		}
 	}
 }
 

@@ -237,6 +237,30 @@ public sealed partial class Titanfall2TitanRodeo : Component
 		_weapon = null;
 		_capturedView = false;
 	}
+	internal void ThrowRiderOff( Vector3 ejectVelocity )
+	{
+		if ( !Networking.IsHost || IsProxy || !Rider.IsValid() ) return;
+		// Retail sh_titan.gnut:534-536,667-686 & _rodeo_titan.gnut:2172-2227: throw rodeo rider at ~0.95x eject velocity with brief protection.
+		Titanfall2PilotInvulnerability.Grant( Rider.GameObject, 0.35f );
+		ReleaseRider( emergency: true, velocity: ejectVelocity * 0.95f );
+	}
+
+	internal static bool TryGetFriendlyParentTitan( Component.IDamageable victim, out Titanfall2Npc parentTitan )
+	{
+		parentTitan = null;
+		if ( victim is not Component c || !c.IsValid() || !c.Scene.IsValid() ) return false;
+		var pilot = c.GameObject.GetComponentInParent<PlayerController>();
+		if ( !pilot.IsValid() ) return false;
+		foreach ( var rodeo in c.Scene.GetAllComponents<Titanfall2TitanRodeo>() )
+		{
+			if ( !rodeo.IsValid() || rodeo.Rider != pilot || rodeo.Actor is not { IsValid: true, Active: true, Friendly: true, Dead: false } )
+				continue;
+			parentTitan = rodeo.Actor;
+			return true;
+		}
+		return false;
+	}
+
 	protected override void OnEnabled() => Scene?.GetSystem<Titanfall2PilotInputInterceptor>()?.RegisterRodeo( this );
 	protected override void OnDisabled() { Scene?.GetSystem<Titanfall2PilotInputInterceptor>()?.UnregisterRodeo( this ); ReleaseRider(); }
 	protected override void OnDestroy() { Scene?.GetSystem<Titanfall2PilotInputInterceptor>()?.UnregisterRodeo( this ); ReleaseRider(); }

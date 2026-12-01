@@ -17,7 +17,11 @@ public sealed class Titanfall2PilotBattery : Component
 	}
 	protected override void OnUpdate()
 	{
-		if ( Networking.IsHost && HasBattery && !IsPilotAlive( GetComponent<PlayerController>() ) ) HasBattery = false;
+		if ( Networking.IsHost && HasBattery && !IsPilotAlive( GetComponent<PlayerController>() ) )
+		{
+			HasBattery = false;
+			Titanfall2WorldBattery.Spawn( Scene, WorldPosition + Vector3.Up * 36f );
+		}
 	}
 	internal static bool IsPilotAlive( PlayerController pilot )
 	{

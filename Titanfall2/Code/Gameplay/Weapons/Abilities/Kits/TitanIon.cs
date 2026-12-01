@@ -79,7 +79,8 @@ public sealed partial class Titanfall2TitanKit
 				IsRearmActive,
 				MeleeActionRemaining > 0f,
 				core is { BlocksPrimary: true },
-				core is { SwordCoreActive: true } );
+				core is { SwordCoreActive: true },
+				IsLegionAmmoSwapping );
 		}
 	}
 	public bool BlocksTitanPrimary => ActionLocks.BlocksPrimaryFire;

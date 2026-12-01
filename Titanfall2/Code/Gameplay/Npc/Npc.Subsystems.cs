@@ -164,6 +164,7 @@ public sealed partial class Titanfall2Npc
 		SetTerminationHost( true, clipRole );
 		CancelNpcActions( "termination" );
 		CancelTitanTransientSystems( releaseRodeo: true );
+		GetComponent<Titanfall2TetherConstraint>()?.ClearAll();
 		SetMovingHost( false );
 		Movement?.Stop();
 		if ( Movement.IsValid() ) Movement.Enabled = false;

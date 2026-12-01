@@ -57,6 +57,10 @@ public sealed partial class Titanfall2Projectile : Component
 	float _heavyDamage;
 	Titanfall2DamageProfile _damageProfile;
 	bool _npcFired;
+	bool _ricocheted;
+	float _flightElapsed;
+	bool _isThermiteSubTrail;
+	int _thermiteBurnGroupId;
 	Vector3 _launchOrigin;
 	TimeUntil _expiry;
 	TimeUntil _nextZap;
@@ -212,6 +216,14 @@ public sealed partial class Titanfall2Projectile : Component
 			return;
 		}
 		var dt = Time.Delta;
+		_flightElapsed += dt;
+		// Retail mp_titanweapon_meteor.nut:43-44: T-203 airbursts after 1.2s flight into dripping thermite trails.
+		if ( !_isThermiteSubTrail && Settings.Behavior == Titanfall2ProjectileBehavior.ThermiteBurn
+			&& Settings.FlightSound == "weapon_thermitelauncher_projectile_3p" && _flightElapsed >= 1.2f )
+		{
+			Detonate( WorldPosition, Vector3.Up, null, null );
+			return;
+		}
 		var gravity = Vector3.Down * (800 * Settings.GravityScale);
 		var start = WorldPosition;
 		var end = start + Velocity * dt + gravity * (0.5f * dt * dt);
@@ -245,6 +257,18 @@ public sealed partial class Titanfall2Projectile : Component
 				WorldPosition = hit.EndPosition + normal * 0.5f;
 				Velocity = BounceVelocity( Velocity, normal );
 				if ( Velocity.Length < 25f ) { Velocity = Vector3.Zero; _stuck = true; }
+				return;
+			}
+			// Retail mp_titanweapon_leadwall.txt:71,363,417: 1 world-surface ricochet with 0% damage reduction.
+			if ( !_ricocheted && Settings.FlightSound == "wpn_leadwall_projectile_crackle"
+				&& hit.GameObject?.GetComponentInParent<IDamageable>() is null
+				&& hit.Normal.LengthSquared > 0.25f )
+			{
+				_ricocheted = true;
+				var n = hit.Normal.Normal;
+				WorldPosition = hit.EndPosition + n * 1.5f;
+				Velocity = Velocity - 2f * Vector3.Dot( Velocity, n ) * n;
+				if ( Velocity.LengthSquared > 1f ) WorldRotation = Rotation.LookAt( Velocity );
 				return;
 			}
 			// Stop on the swept centre before detaching the smoke; it must not remain
@@ -406,6 +430,16 @@ public sealed partial class Titanfall2Projectile : Component
 			{
 				damage *= Titanfall2HostDamage.ResolveCritMultiplier( hit, Settings.CritScale );
 				Titanfall2HostDamage.ShootBullet( hit, damage, 0, _attacker, _weapon, tags );
+				// Retail mp_titanweapon_sniper.nut:79-85: Plasma Railgun charge-scaled Titan knockback impulse.
+				if ( direct is Titanfall2Npc hitTitan && hitTitan.IsTitan && !hitTitan.Dead
+					&& Settings.TrailEffect?.StartsWith( "P_titan_sniper", StringComparison.OrdinalIgnoreCase ) == true )
+				{
+					var travelDist = _launchOrigin.Distance( point );
+					var distScale = Math.Clamp( 1f - MathF.Max( 0f, travelDist - 1000f ) / 1500f, 0.35f, 1f );
+					var chargeScale = Math.Clamp( damage / 2050f, 0.2f, 1.25f );
+					var pushDir = Velocity.WithZ( 0f ).LengthSquared > 1f ? Velocity.WithZ( 0f ).Normal : Vector3.Forward;
+					hitTitan.ApplyTitanKnockback( pushDir * (480f * chargeScale * distScale) + Vector3.Up * (90f * chargeScale) );
+				}
 			}
 		}
 		else direct = null;
@@ -417,7 +451,30 @@ public sealed partial class Titanfall2Projectile : Component
 		if ( Settings.Behavior == Titanfall2ProjectileBehavior.ThermiteBurn )
 		{
 			Titanfall2GasCanister.IgniteInRadius( Scene, blastOrigin, MathF.Max( Settings.SplashRadius, Titanfall2GasCanister.IgniteTriggerRadius ), _attacker );
-			Titanfall2AreaHazard.Spawn( Scene, point + normal * 2f, Settings, _damage, _heavyDamage, _attacker, _weapon, _ignore, normal, hitObject );
+			if ( !_isThermiteSubTrail && Settings.FlightSound == "weapon_thermitelauncher_projectile_3p" )
+			{
+				// Retail mp_titanweapon_meteor.nut:151-228: 1 base burn + 4 gravity-arcing thermite drip sub-trails (45u, shared dedup group).
+				var burnGroupId = Titanfall2AreaHazard.AllocateBurnGroupId();
+				var trailSettings = Settings with { SplashRadius = 45f, HazardSeconds = 3.2f, FlightSound = null, GravityScale = 1.15f, Speed = 260f, Lifetime = 1.6f };
+				Titanfall2AreaHazard.Spawn( Scene, point + normal * 2f, trailSettings, 20f, 100f, _attacker, _weapon, _ignore, normal, null, burnGroupId );
+				var tangentA = Vector3.Cross( normal.LengthSquared > 0.25f ? normal : Vector3.Up, Vector3.Up );
+				if ( tangentA.LengthSquared < 0.01f ) tangentA = Vector3.Right;
+				tangentA = tangentA.Normal;
+				var tangentB = Vector3.Cross( normal.LengthSquared > 0.25f ? normal : Vector3.Up, tangentA ).Normal;
+				for ( var i = 0; i < 4; i++ )
+				{
+					var angle = i * (MathF.PI * 0.5f) + Random.Shared.NextSingle() * 0.4f;
+					var spread = (tangentA * MathF.Cos( angle ) + tangentB * MathF.Sin( angle )).Normal;
+					var dir = (normal * 0.45f + spread * 0.75f + Vector3.Up * 0.25f).Normal;
+					var sub = Launch( Scene, new Ray( blastOrigin + normal * 4f, dir ), trailSettings, 20f, 100f, _attacker, _weapon, _ignore );
+					if ( sub.IsValid() ) { sub._isThermiteSubTrail = true; sub._thermiteBurnGroupId = burnGroupId; }
+				}
+			}
+			else
+			{
+				Titanfall2AreaHazard.Spawn( Scene, point + normal * 2f, Settings, _damage, _heavyDamage, _attacker, _weapon, _ignore, normal,
+					_isThermiteSubTrail ? null : hitObject, _isThermiteSubTrail ? _thermiteBurnGroupId : 0 );
+			}
 		}
 		PlayImpact( new BaseCombatWeapon.ShotEffect( point, true, normal, hitObject, surface ), Settings.Tint, Settings.SplashRadius );
 		GameObject.Destroy();
@@ -544,6 +601,8 @@ public sealed class Titanfall2AreaHazard : Component
 	bool _smokeVisualTailStarted;
 	TimeUntil _smokeVisualCleanup;
 	internal int BurnGroupId;
+	static int _nextBurnGroupId;
+	internal static int AllocateBurnGroupId() => System.Threading.Interlocked.Increment( ref _nextBurnGroupId );
 	static readonly Dictionary<int, (double TickTime, HashSet<Component> Victims)> SharedBurnTicks = new();
 
 	internal static void Spawn( Scene scene, Vector3 origin, Titanfall2ProjectileSettings settings,

@@ -48,6 +48,8 @@ public sealed class Titanfall2TitanCore : Component
 	GameObject _swingAttacker;
 	TimeUntil _smartScan;
 	GameObject _smartTarget;
+	readonly Dictionary<GameObject, float> _smartLockTimes = new();
+	int _smartTargetCursor;
 	TimeSince _lastPrimaryShot;
 	float _accelerator;
 	GameObject _beamVisual;
@@ -61,11 +63,13 @@ public sealed class Titanfall2TitanCore : Component
 	bool _swordVisualIsCore;
 	Titanfall2TitanAbilityData _salvoData;
 	readonly List<Titanfall2Projectile> _salvoMissiles = [];
+	Titanfall2Npc _salvoStickyTarget;
 	float _salvoElapsed;
 	int _salvoBursts;
 	Titanfall2TitanAbilityData _flightCoreData;
 	float _flightElapsed;
 	int _flightRockets;
+	TimeUntil _flightRocketCooldown;
 	bool _smokeGrantedThisCycle;
 
 	internal static bool Supports( Chassis kit ) => Titanfall2TitanChassisCatalog.Get( kit ).CoreSupported;
@@ -85,11 +89,48 @@ public sealed class Titanfall2TitanCore : Component
 	internal static void CreditDamage( Titanfall2Npc victim, in DamageInfo damage, float acceptedDamage, float availableHealth )
 	{
 		if ( !Networking.IsHost || victim is null || damage is null || damage.Tags.Has( "titan-core" ) || damage.Tags.Has( "titan-self-destruct" ) ) return;
+		// Retail _titan_health.gnut:919-960: incoming damage also charges the victim Titan's core (~40% of outgoing rate).
+		if ( victim is { IsTitan: true, Dead: false } && acceptedDamage > 0f
+			&& victim.GetComponent<Titanfall2TitanCore>() is { IsValid: true, HostReady: true, IsActive: false, IsCharging: false } victimCore )
+		{
+			victimCore.Charge = AddCharge( victimCore.Charge, DamageCharge( acceptedDamage, availableHealth, victimCore.DamageForFullCore * 2.5f ) );
+		}
 		var source = Titanfall2HostDamage.Consume( victim, damage );
 		if ( source is not { IsTitan: true, Dead: false } || source == victim || !source.IsHostileToFaction( victim.Faction ) ) return;
 		var core = source.GetComponent<Titanfall2TitanCore>();
 		if ( !core.IsValid() || !core.HostReady || core.IsActive || core.IsCharging ) return;
 		core.Charge = AddCharge( core.Charge, DamageCharge( acceptedDamage, availableHealth, core.DamageForFullCore ) );
+	}
+
+	/// <summary>Credits core charge when a Titan damages an enemy Player pilot.</summary>
+	internal static void CreditPilotDamage( Titanfall2Npc source, in DamageInfo damage, float appliedDamage )
+	{
+		if ( !Networking.IsHost || source is not { IsTitan: true, Dead: false } || damage is null
+			|| damage.Tags.Has( "titan-core" ) || damage.Tags.Has( "titan-self-destruct" ) || appliedDamage <= 0f ) return;
+		var core = source.GetComponent<Titanfall2TitanCore>();
+		if ( !core.IsValid() || !core.HostReady || core.IsActive || core.IsCharging ) return;
+		// Retail _codecallbacks.gnut:419-420: damaging/killing enemy pilots awards up to 6% core per 100 HP pilot.
+		var gain = Math.Clamp( appliedDamage / 100f, 0f, 1f ) * 0.06f;
+		core.Charge = AddCharge( core.Charge, gain );
+	}
+
+	/// <summary>Credits retail DoomInflicted (+10% attacker) / DoomEntered (+5% victim) core bonuses.</summary>
+	internal static void CreditDoomEvent( Titanfall2Npc victim, GameObject attackerObj )
+	{
+		if ( !Networking.IsHost || !victim.IsValid() || !victim.IsTitan ) return;
+		if ( victim.GetComponent<Titanfall2TitanCore>() is { IsValid: true, HostReady: true, IsActive: false, IsCharging: false } victimCore )
+			victimCore.Charge = AddCharge( victimCore.Charge, 0.05f );
+		var attackerTitan = attackerObj?.GetComponentInParent<Titanfall2Npc>();
+		if ( attackerTitan.IsValid() && attackerTitan != victim && attackerTitan.IsTitan && !attackerTitan.Dead
+			&& attackerTitan.IsHostileToFaction( victim.Faction )
+			&& attackerTitan.GetComponent<Titanfall2TitanCore>() is { IsValid: true, HostReady: true, IsActive: false, IsCharging: false } attackerCore )
+			attackerCore.Charge = AddCharge( attackerCore.Charge, 0.10f );
+	}
+
+	internal void CancelPendingSwordSwing()
+	{
+		if ( !Networking.IsHost || IsProxy ) return;
+		_swingPending = false;
 	}
 
 	/// <summary>Update the host's aim while the cockpit moves; malformed or remote origins are rejected.</summary>
@@ -100,6 +141,12 @@ public sealed class Titanfall2TitanCore : Component
 
 	bool ValidAim( Ray aim ) => aim.Position.IsFinite && aim.Forward.IsFinite
 		&& aim.Forward.LengthSquared is > 0.25f and < 4 && aim.Position.Distance( Eye ) < 180;
+
+	internal void ApplyOvercoreFloor()
+	{
+		if ( !Networking.IsHost || IsProxy || !Active || !Supported ) return;
+		Charge = MathF.Max( Charge, 0.20f );
+	}
 
 	internal void GrantTerminationCharge( float bonus )
 	{
@@ -157,6 +204,12 @@ public sealed class Titanfall2TitanCore : Component
 			UpgradeLevel = Math.Min( 3, UpgradeLevel + 1 );
 			Actor.RestoreTitanShield( Actor.MaxShield );
 			if ( previous == 0 && ArcRoundsActive ) Actor.AddCoreMagazineRounds( 10, MagazineCapacity );
+			if ( previous < 3 && UpgradeLevel >= 3
+				&& Actor.GetComponent<Titanfall2TitanKit>() is { MonarchTier3: Titanfall2MonarchTier3.SuperiorChassis } )
+			{
+				Actor.MaxHealth += 5000f;
+				if ( !Actor.IsDoomed ) Actor.Health = MathF.Min( Actor.MaxHealth, Actor.Health + 5000f );
+			}
 			ApplyPrimaryPresentation();
 		}
 		else if ( Kit == Chassis.Legion ) Actor.PrepareSmartCore( MagazineCapacity );
@@ -201,10 +254,10 @@ public sealed class Titanfall2TitanCore : Component
 					_salvoBursts++;
 				}
 			}
-			if ( Kit == Chassis.Northstar )
+			if ( Kit == Chassis.Northstar && !HasPilot )
 			{
 				_flightElapsed += Time.Delta;
-				// Retail Flight Core: 12 rockets/sec during active flight (max 60).
+				// Retail Flight Core: AI auto-fires 12 rockets/sec during active flight (max 60); piloted Northstars fire manually via attack1.
 				while ( _flightRockets < 60 && _flightElapsed >= _flightRockets / 12f )
 				{
 					LaunchFlightCoreRocket();
@@ -219,7 +272,7 @@ public sealed class Titanfall2TitanCore : Component
 			if ( !IsActive ) CancelActive( naturalEnd: true );
 			return;
 		}
-		Charge = AddCharge( Charge, Time.Delta / BuildSeconds( Kit ) );
+		// Retail MP sh_titan_soul.gnut:112-120: no passive time-based core build; core is earned from combat & objectives.
 		if ( !_smokeGrantedThisCycle && Charge >= 0.20f )
 		{
 			_smokeGrantedThisCycle = true;
@@ -237,9 +290,13 @@ public sealed class Titanfall2TitanCore : Component
 		_committed = false;
 		_swingPending = false;
 		_smartTarget = null;
+		_smartLockTimes.Clear();
+		_smartTargetCursor = 0;
 		_attacker = null;
 		if ( naturalEnd && wasActive && endedKit is Chassis.Ronin or Chassis.Legion )
 			PlayCoreDeactivatedRpc( endedKit );
+		if ( naturalEnd && wasActive && Actor.IsValid() && Actor.GetComponent<Titanfall2TitanKit>() is { HasOvercore: true } )
+			ApplyOvercoreFloor();
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
@@ -261,6 +318,7 @@ public sealed class Titanfall2TitanCore : Component
 		CancelActive();
 		ClearLaserAudio();
 		_salvoMissiles.Clear();
+		_salvoStickyTarget = null;
 		ClearVisuals();
 	}
 
@@ -268,8 +326,27 @@ public sealed class Titanfall2TitanCore : Component
 	{
 		var direction = _aim.Forward.IsFinite && _aim.Forward.LengthSquared > 0.25f ? _aim.Forward.Normal : Actor.WorldRotation.Forward;
 		var traceOrigin = Actor.Seat?.GetOccupant() is { IsValid: true } && _aim.Position.IsFinite ? _aim.Position : Eye;
+		// Retail mp_titancore_salvo_core.nut:380,414-431: sticky heavy-armor guidance while aim stays within ~15 deg (dot >= 0.965).
+		if ( _salvoStickyTarget.IsValid() && !_salvoStickyTarget.Dead && _salvoStickyTarget.IsTitan
+			&& Actor.IsHostileToFaction( _salvoStickyTarget.Faction )
+			&& !_salvoStickyTarget.GameObject.Tags.Has( Titanfall2PhaseDimension.PhasedTag ) )
+		{
+			var stickyCenter = _salvoStickyTarget.WorldPosition + Vector3.Up * (_salvoStickyTarget.BodyHeight * 0.55f);
+			var toSticky = stickyCenter - traceOrigin;
+			var stickyDist = toSticky.Length;
+			if ( stickyDist > 1f && stickyDist <= 6000f && Vector3.Dot( direction, toSticky / stickyDist ) >= 0.965f )
+				return stickyCenter;
+		}
+		_salvoStickyTarget = null;
 		var sight = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( traceOrigin, traceOrigin + direction * 6000 )
 			.UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Grenade );
+		if ( sight.Hit && !sight.StartedSolid
+			&& sight.GameObject?.GetComponentInParent<Titanfall2Npc>() is { IsValid: true, IsTitan: true, Dead: false } hitTitan
+			&& Actor.IsHostileToFaction( hitTitan.Faction ) )
+		{
+			_salvoStickyTarget = hitTitan;
+			return hitTitan.WorldPosition + Vector3.Up * (hitTitan.BodyHeight * 0.55f);
+		}
 		return sight.Hit && !sight.StartedSolid ? sight.HitPosition : sight.EndPosition;
 	}
 
@@ -328,6 +405,7 @@ public sealed class Titanfall2TitanCore : Component
 		var baseSettings = _salvoData.MountedProjectile( Actor.MountIdent ) with
 		{
 			Lifetime = 10,
+			DoomFatality = true,
 			FlightSound = _salvoData.Projectile.FlightSound ?? "Weapon_Sidwinder_Projectile"
 		};
 		for ( var i = 0; i < 3; i++ )
@@ -414,10 +492,21 @@ public sealed class Titanfall2TitanCore : Component
 		Sound: "weapon_titan_flightcore_rocket_fire_3p",
 		Tracer: null );
 
-	/// <summary>Primary attack is a delayed, cover-respecting sword sweep during Sword Core.</summary>
+	/// <summary>Primary attack during Sword Core (delayed sword sweep) or Flight Core (manual rocket fire).</summary>
 	public bool TryPrimaryAttack( Ray aim, GameObject attacker )
 	{
-		if ( !HostReady || !SwordCoreActive || !ValidAim( aim ) || _swingPending || _swingCooldown > 0 ) return false;
+		if ( !HostReady || !ValidAim( aim ) ) return false;
+		if ( Kit == Chassis.Northstar && IsActive )
+		{
+			if ( _flightRockets >= 60 || _flightRocketCooldown > 0 ) return false;
+			SetAim( aim );
+			_attacker = attacker.IsValid() ? attacker : Actor.GameObject;
+			_flightRocketCooldown = 1f / 12f;
+			LaunchFlightCoreRocket();
+			_flightRockets++;
+			return true;
+		}
+		if ( !SwordCoreActive || _swingPending || _swingCooldown > 0 ) return false;
 		SetAim( aim );
 		_swingDirection = aim.Forward.Normal;
 		_swingAttacker = attacker.IsValid() ? attacker : Actor.GameObject;
@@ -457,8 +546,13 @@ public sealed class Titanfall2TitanCore : Component
 				break;
 			}
 			if ( !IsHostileObject( root ) ) continue;
+			var wasDead = npc is { Dead: true };
 			var tags = new TagSet(); tags.Add( "melee" ); tags.Add( "titan-core" );
 			Titanfall2HostDamage.ShootBullet( hit, 2200, 100, _swingAttacker, Actor.GameObject, tags );
+			// Retail mp_titancore_shift_core.nut:31-45: Highlander extends Sword Core by +8s per Titan kill.
+			if ( !wasDead && npc is { IsTitan: true, Dead: true }
+				&& Actor.GetComponent<Titanfall2TitanKit>() is { HasHighlander: true } )
+				ActiveRemaining += 8f;
 			if ( npc is { IsTitan: true } )
 				npc.ApplyTitanKnockback( _swingDirection * 100f + Vector3.Up * 60f );
 			if ( !impactShown )
@@ -517,38 +611,98 @@ public sealed class Titanfall2TitanCore : Component
 	{
 		locked = false;
 		if ( !HostReady || !UnlimitedAmmo || !ValidAim( aim ) ) return aim;
-		// Retail mp_titanweapon_predator_cannon.txt:413-414: smart_ammo_search_angle 60 deg (cos 60 = 0.5), distance 3000u.
+		// Retail mp_titanweapon_predator_cannon.txt:413-446,507-518:
+		// 60 deg cone (cos 60 = 0.5), strict 3000u max range, up to 6 targets, 0.5s lock-on, multi-point LOS for half-covered Titans.
 		const float smartCoreMinDot = 0.5f;
+		const float lockDuration = 0.5f;
+		const int maxSmartTargets = 6;
 		if ( _smartScan <= 0 )
 		{
-			_smartScan = 0.08f;
-			_smartTarget = null;
-			var best = smartCoreMinDot;
-			foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>() ) Select( npc.GameObject );
-			if ( Actor.AttackPlayers && !Actor.Friendly ) foreach ( var player in Scene.GetAllComponents<PlayerController>() ) Select( player.GameObject );
-			void Select( GameObject obj )
+			const float scanInterval = 0.08f;
+			_smartScan = scanInterval;
+			var candidates = new List<(GameObject Obj, float Dot, Vector3 AimPoint)>();
+			void Consider( GameObject obj )
 			{
-				if ( !CanAssist( obj, aim, smartCoreMinDot, out var dot ) || dot <= best ) return;
-				_smartTarget = obj; best = dot;
+				if ( CanAssist( obj, aim, smartCoreMinDot, out var dot, out var aimPoint ) )
+					candidates.Add( (obj, dot, aimPoint) );
+			}
+			foreach ( var npc in Scene.GetAllComponents<Titanfall2Npc>() ) Consider( npc.GameObject );
+			if ( Actor.AttackPlayers && !Actor.Friendly )
+				foreach ( var player in Scene.GetAllComponents<PlayerController>() ) Consider( player.GameObject );
+
+			var visibleSet = new HashSet<GameObject>();
+			foreach ( var c in candidates.OrderByDescending( c => c.Dot ).Take( maxSmartTargets ) )
+			{
+				visibleSet.Add( c.Obj );
+				_smartLockTimes[c.Obj] = MathF.Min( lockDuration, _smartLockTimes.GetValueOrDefault( c.Obj ) + scanInterval );
+			}
+			foreach ( var stale in _smartLockTimes.Keys.Where( k => !k.IsValid() || !visibleSet.Contains( k ) ).ToArray() )
+				_smartLockTimes.Remove( stale );
+
+			var lockedTargets = candidates
+				.Where( c => _smartLockTimes.TryGetValue( c.Obj, out var t ) && t >= lockDuration )
+				.OrderByDescending( c => c.Dot )
+				.Take( maxSmartTargets )
+				.ToList();
+			if ( lockedTargets.Count > 0 )
+			{
+				var pick = lockedTargets[_smartTargetCursor % lockedTargets.Count];
+				_smartTargetCursor = (_smartTargetCursor + 1) % lockedTargets.Count;
+				_smartTarget = pick.Obj;
+			}
+			else
+			{
+				_smartTarget = null;
 			}
 		}
-		if ( CanAssist( _smartTarget, aim, smartCoreMinDot, out _ ) )
+		if ( _smartTarget.IsValid() && _smartLockTimes.TryGetValue( _smartTarget, out var lockTime ) && lockTime >= lockDuration
+			&& CanAssist( _smartTarget, aim, smartCoreMinDot, out _, out var targetPoint ) )
 		{
 			locked = true;
-			return new Ray( aim.Position, (_smartTarget.GetBounds().Center - aim.Position).Normal );
+			return new Ray( aim.Position, (targetPoint - aim.Position).Normal );
 		}
 		return aim;
 	}
 
-	bool CanAssist( GameObject obj, Ray aim, float minDot, out float dot )
+	bool CanAssist( GameObject obj, Ray aim, float minDot, out float dot, out Vector3 aimPoint )
 	{
 		dot = -1;
+		aimPoint = Vector3.Zero;
 		if ( !IsHostileObject( obj ) ) return false;
-		var delta = obj.GetBounds().Center - aim.Position;
-		var maxRange = MathF.Max( Actor.AttackRange, 3000f );
-		if ( delta.LengthSquared < 1 || delta.Length > maxRange ) return false;
+		var bounds = obj.GetBounds();
+		var center = bounds.Center;
+		var delta = center - aim.Position;
+		// Retail strict 3000u Smart Core range cap.
+		if ( delta.LengthSquared < 1 || delta.Length > 3000f ) return false;
 		dot = Vector3.Dot( aim.Forward.Normal, delta.Normal );
-		return dot >= minDot && Actor.HasLineOfSight( obj );
+		if ( dot < minDot ) return false;
+
+		// Check center first, then multi-point probes (head/left/right/lower) so half-covered Titans still lock.
+		var ext = bounds.Extents;
+		var right = Vector3.Cross( delta.Normal, Vector3.Up );
+		right = right.LengthSquared > 0.01f ? right.Normal : Vector3.Right;
+		Vector3[] probes =
+		[
+			center,
+			center + Vector3.Up * (ext.z * 0.65f),
+			center - Vector3.Up * (ext.z * 0.45f),
+			center + right * (ext.x * 0.65f),
+			center - right * (ext.x * 0.65f)
+		];
+		foreach ( var probe in probes )
+		{
+			var trace = Titanfall2CollisionQueries.Run(
+				Scene.Trace.Ray( aim.Position, probe )
+					.IgnoreGameObjectHierarchy( Actor.GameObject )
+					.WithoutTags( "trigger", "projectile" ),
+				Titanfall2TraceMask.Shot );
+			if ( !trace.StartedSolid && (!trace.Hit || trace.GameObject == obj || obj.IsDescendant( trace.GameObject )) )
+			{
+				aimPoint = probe;
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public float PrimaryInterval( float nominal ) => ArcRoundsActive && UpgradeLevel >= 3 ? 1f / (8 + _accelerator * 10) : nominal;
@@ -817,6 +971,8 @@ public sealed class Titanfall2FlameCoreWave : Component
 		}
 		_distance += travel;
 		Titanfall2GasCanister.IgniteInRadius( Scene, WorldPosition, 240f, _attacker );
+		// Retail mp_titancore_flame_wave.nut:154: Flame Core destroys enemy Gun Shields and Particle Walls in its path.
+		Titanfall2TitanDefense.DamageGunShieldsInBlast( Scene, WorldPosition, 180f, 4500f, _attacker, Actor.GameObject );
 		// Retail mp_titancore_flame_wave.nut:10,221-226: 180u ground radius, 110u height cap (hovering Northstars/high Pilots clear it), DF_DOOM_FATALITY.
 		foreach ( var obj in Scene.FindInPhysics( new Sphere( WorldPosition, 180f ) ) )
 		{
