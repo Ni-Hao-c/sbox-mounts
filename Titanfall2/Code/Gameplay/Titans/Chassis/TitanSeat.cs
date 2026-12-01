@@ -190,7 +190,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			return;
 		}
 		if ( Actor is not { Active: true, TitanCanAct: true, IsInTermination: false } || !BoardingPilot.Active || BoardingPilot.GameObject.IsDestroyed || BoardingPilot.IsProxy || IsOccupied
-			|| !HasPilotCombatState( BoardingPilot ) || !CanClaimCockpit( BoardingPilot ) || !CanReachCockpit( BoardingPilot ) )
+			|| !HasPilotCombatState( BoardingPilot ) || !CanClaimCockpit( BoardingPilot ) )
 		{
 			CancelBoarding();
 			return;
@@ -239,10 +239,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_hasInterceptedInput = false;
 		_interceptedInput = default;
 		var kit = Actor?.GetComponent<Titanfall2TitanKit>();
-		kit?.CancelCharge();
-		kit?.ClearIonInput();
-		kit?.ClearPrimaryAdsInput();
-		kit?.ClearHoldDefenseInput();
+		kit?.CancelTransientActions();
 	}
 
 	protected override void OnUpdate()
@@ -327,7 +324,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			else
 			{
 				// Retail Legion Predator Cannon uses attack_button_presses_ads: holding LMB also spins up the barrel.
-				var primaryAdsInput = adsDown || (isLegion && Input.Down( "attack1" ));
+				var primaryAdsInput = !kit.ActionLocks.BlocksPrimaryAds && (adsDown || (isLegion && Input.Down( "attack1" )));
 				kit.SetPrimaryAdsInput( pilot, primaryAdsInput );
 				if ( isMonarch || isLegion )
 					kit.UpdateCockpitChargeInput( pilot, aim, offensePressed, offenseDown, defensePressed, defenseDown );
@@ -619,9 +616,10 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			if ( IsTransitioning || Actor is not { Active: true, TitanCanAct: true, IsInTermination: false } ) return false;
 			var kit = Actor.GetComponent<Titanfall2TitanKit>();
 			var core = Actor.GetComponent<Titanfall2TitanCore>();
-			if ( kit is { IsHovering: true } or { IsLegionPowerShotCharging: true } || core is { FlightCoreActive: true } || (core is { IsCharging: true } && kit is { Kit: Titanfall2TitanKit.Chassis.Scorch }) )
+			if ( kit is { IsHovering: true } or { IsPhasing: true } or { IsLegionPowerShotCharging: true }
+				|| core is { BlocksPrimary: true } or { FlightCoreActive: true } )
 			{
-				SetMessage( "滞空或蓄力期间无法离舱", 2 );
+				SetMessage( "滞空、相位或核心/蓄力期间无法离舱", 2 );
 				return false;
 			}
 			if ( !TryFindExit( pilot, out _ ) || !TryStandForInteraction() ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }

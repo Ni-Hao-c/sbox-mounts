@@ -61,11 +61,28 @@ public sealed partial class Titanfall2TitanKit
 	[Sync( SyncFlags.FromHost )] public float IonZoomFraction { get; private set; }
 	public int SharedEnergyMaximum => Titanfall2IonEnergy.Maximum;
 	public bool IonVortexActive => Kit == Chassis.Ion && GuardRemaining > 0;
-	public bool BlocksTitanPrimary =>
-		(Kit == Chassis.Ion && (IonVortexActive || IonZoomFraction is > 0 and < 1))
-		|| (Kit == Chassis.Scorch && DefenseVolumeActive)
-		|| (Kit == Chassis.Ronin && (RoninBlocking || IsPhasing || RoninArcWavePresenting))
-		|| IsLegionPowerShotCharging;
+	internal Titanfall2TitanActionLocks ActionLocks
+	{
+		get
+		{
+			var core = Actor.IsValid() ? Actor.GetComponent<Titanfall2TitanCore>() : null;
+			return Titanfall2TitanActionRules.Evaluate(
+				Kit,
+				IonVortexActive,
+				IonZoomFraction,
+				DefenseVolumeActive,
+				RoninBlocking,
+				IsPhasing,
+				RoninArcWavePresenting,
+				IsLegionPowerShotCharging,
+				IsAimZoomCharging,
+				IsRearmActive,
+				MeleeActionRemaining > 0f,
+				core is { BlocksPrimary: true },
+				core is { SwordCoreActive: true } );
+		}
+	}
+	public bool BlocksTitanPrimary => ActionLocks.BlocksPrimaryFire;
 	public bool CanIonLaser => Kit == Chassis.Ion && !IonVortexActive && OffenseRemaining <= 0
 		&& IonData() is { } data && SharedEnergy >= data.LaserCost;
 	readonly Titanfall2IonEnergy _ionEnergy = new();
@@ -110,8 +127,7 @@ public sealed partial class Titanfall2TitanKit
 		if ( DefenseVolumeActive && Actor.GetComponent<Titanfall2TitanCore>() is { BlocksPrimary: true } )
 			ReleaseDefenseVolume( true, DefenseAim() );
 		var data = IonData();
-		var canAds = !DefenseVolumeActive && !Actor.Reloading
-			&& Actor.GetComponent<Titanfall2TitanCore>() is not { BlocksPrimary: true };
+		var canAds = !ActionLocks.BlocksPrimaryAds && !Actor.Reloading;
 		var target = _ionAdsHeld && pilot.IsValid() && canAds ? 1f : 0f;
 		var step = Time.Delta / MathF.Max( 0.01f, data?.ZoomSeconds ?? 0.35f );
 		IonZoomFraction = target > IonZoomFraction ? MathF.Min( target, IonZoomFraction + step ) : MathF.Max( target, IonZoomFraction - step );
@@ -127,7 +143,7 @@ public sealed partial class Titanfall2TitanKit
 	bool TryStartIonVortex( Ray aim )
 	{
 		if ( !Ready || !ValidAim( aim ) || DefenseVolumeActive || IonData() is null || SharedEnergy < 100
-			|| Actor.GetComponent<Titanfall2TitanCore>() is { BlocksPrimary: true } ) return false;
+			|| ActionLocks.BlocksDefense ) return false;
 		if ( ActiveCharge == Titanfall2TitanChargeKind.IonLaserShot ) CancelCharge();
 		// Retail ApplyActivationCost adjusts charge fraction, not shared energy.
 		// With charge_time=-1/cooldown_time=0, native getter returns 0: no invented 50-point fee.

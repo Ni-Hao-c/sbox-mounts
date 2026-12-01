@@ -18,7 +18,7 @@ public sealed class Titanfall2TitanCore : Component
 	public bool IsActive => ActiveRemaining > 0;
 	public bool IsCharging => ChargeupRemaining > 0;
 	public bool CanActivate => Active && Supported && Actor is { Active: true, IsTitan: true, Dead: false, CanFight: true }
-		&& Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsEmbarking: true }
+		&& Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsTransitioning: true }
 		&& !(Kit == Chassis.Legion && Actor.Reloading)
 		&& Charge >= 1 && !IsActive && !IsCharging;
 	public string Name => Titanfall2TitanChassisCatalog.Get( Kit ).CoreName;
@@ -33,7 +33,7 @@ public sealed class Titanfall2TitanCore : Component
 	public float PrimaryDamageMultiplier => ArcRoundsActive && UpgradeLevel >= 3 ? 1.25f
 		: UnlimitedAmmo && Kit == Chassis.Legion ? 1.2f : 1f;
 	bool HasXo16 => Actor?.GunModelPath?.Contains( "/titan_xo16", StringComparison.OrdinalIgnoreCase ) == true;
-	bool HostReady => Networking.IsHost && !IsProxy && Active && Actor is { Active: true, IsTitan: true, Dead: false, CanFight: true } && Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsEmbarking: true } && Supported;
+	bool HostReady => Networking.IsHost && !IsProxy && Active && Actor is { Active: true, IsTitan: true, Dead: false, CanFight: true } && Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsTransitioning: true } && Supported;
 	bool HasPilot => Actor.Seat is { IsOccupied: true } or { IsEmbarking: true };
 	Vector3 Eye => Actor.WorldPosition + Vector3.Up * (Actor.BodyHeight * 0.79f);
 	Ray _aim;
@@ -139,6 +139,7 @@ public sealed class Titanfall2TitanCore : Component
 		ChargeupRemaining = CoreChargeup( Kit );
 		_committed = true;
 		if ( BlocksPrimary ) Actor.CancelTitanReload();
+		Actor.GetComponent<Titanfall2TitanKit>()?.CancelTransientActions();
 		PlayActivation( charging: IsCharging );
 		if ( !IsCharging ) BeginActive();
 		return true;

@@ -115,10 +115,7 @@ public sealed partial class Titanfall2TitanKit
 		}
 	}
 
-	bool CanPrimaryAds => Ready && !IsPhasing && !RoninBlocking && !RoninArcWavePresenting
-		&& !(Kit == Chassis.Scorch && DefenseVolumeActive)
-		&& !Actor.Reloading
-		&& Actor.GetComponent<Titanfall2TitanCore>() is not { BlocksPrimary: true };
+	bool CanPrimaryAds => Ready && !ActionLocks.BlocksPrimaryAds && !Actor.Reloading;
 
 	/// <summary>Host cockpit primary-weapon ADS input for non-Ion Titans (Ion owns ADS in TitanIon.cs).</summary>
 	internal void SetPrimaryAdsInput( PlayerController pilot, bool ads )
@@ -179,7 +176,7 @@ public sealed partial class Titanfall2TitanKit
 		if ( Kit == Chassis.Ronin )
 		{
 			// Retail Ronin tech: holding Sword Block during Phase Dash braces against Titan exit-overlap recoil.
-			RoninBlocking = held && !RoninArcWavePresenting;
+			RoninBlocking = held && !ActionLocks.BlocksDefense;
 			if ( RoninBlocking ) Actor.CancelTitanReload();
 			GuardRemaining = RoninBlocking ? 0.25f : 0f;
 			return;
@@ -187,7 +184,7 @@ public sealed partial class Titanfall2TitanKit
 
 		// Retail mp_titanweapon_heat_shield.nut: requires >= 20% meter to raise, deducts 5% activation cost.
 		var canKeep = DefenseVolumeActive ? ThermalShieldMeter > 0f : ThermalShieldMeter >= ThermalMinRaiseMeter;
-		if ( held && canKeep && Actor.GetComponent<Titanfall2TitanCore>() is not { BlocksPrimary: true } )
+		if ( held && canKeep && !ActionLocks.BlocksDefense )
 		{
 			if ( !DefenseVolumeActive )
 			{
@@ -350,7 +347,7 @@ public sealed partial class Titanfall2TitanKit
 	public bool TryUtility( Ray aim, GameObject attacker )
 	{
 		LastUtilityFailure = null;
-		if ( !Ready || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Utility ) ) { LastUtilityFailure = "机体无法使用辅助技能"; return false; }
+		if ( !Ready || ActionLocks.BlocksUtility || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Utility ) ) { LastUtilityFailure = "机体无法使用辅助技能"; return false; }
 		if ( UtilityRemaining > 0 ) { LastUtilityFailure = "辅助技能冷却中"; return false; }
 		if ( Kit == Chassis.Northstar && AiAutonomous && !HasAiFlightClearance() )
 		{ LastUtilityFailure = "悬浮起落空间不足"; return false; }

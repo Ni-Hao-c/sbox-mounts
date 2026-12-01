@@ -144,9 +144,7 @@ public sealed partial class Titanfall2TitanSeat
 		_cockpitInputYielded = false;
 		_interceptedInput = default;
 		var kit = Actor?.GetComponent<Titanfall2TitanKit>();
-		kit?.ClearIonInput();
-		kit?.ClearPrimaryAdsInput();
-		kit?.ClearHoldDefenseInput();
+		kit?.CancelTransientActions();
 		_dashTime = 0;
 		_phaseDashActive = false;
 		_verticalVelocity = 0;

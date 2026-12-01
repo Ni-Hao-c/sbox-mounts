@@ -148,14 +148,22 @@ public sealed partial class Titanfall2Npc
 	internal void ClearGunBoneBinding() => _animation.ClearGunBoneBinding();
 	internal bool HasActorClip( string role ) => _animation.HasClip( role );
 	internal float GetActorClipDuration( string role ) => _animation.GetClipDuration( role );
+	internal void CancelTitanTransientSystems( bool releaseRodeo = true )
+	{
+		if ( !Networking.IsHost || IsProxy ) return;
+		GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
+		GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
+		GetComponent<Titanfall2TitanKit>()?.CancelTransientActions( includeLifecycle: true );
+		CancelTitanReload();
+		if ( releaseRodeo ) GetComponent<Titanfall2TitanRodeo>()?.ReleaseRider();
+	}
+
 	internal void BeginTerminationLock( bool isAttacker, string clipRole )
 	{
 		if ( !Networking.IsHost ) return;
 		SetTerminationHost( true, clipRole );
 		CancelNpcActions( "termination" );
-		GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
-		GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
-		SetReloadingHost( false );
+		CancelTitanTransientSystems( releaseRodeo: true );
 		SetMovingHost( false );
 		Movement?.Stop();
 		if ( Movement.IsValid() ) Movement.Enabled = false;

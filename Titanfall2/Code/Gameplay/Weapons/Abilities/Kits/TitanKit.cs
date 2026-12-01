@@ -16,6 +16,7 @@ public sealed partial class Titanfall2TitanKit : Component
 	[Sync( SyncFlags.FromHost )] public int SmokeCharges { get; private set; } = 1;
 	public const int MaxSmokeCharges = 5;
 	[Sync( SyncFlags.FromHost )] public float MeleeRemaining { get; private set; }
+	[Sync( SyncFlags.FromHost )] public float MeleeActionRemaining { get; private set; }
 	public string LastMeleeFailure { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float GuardRemaining { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float DashRemaining { get; private set; }
@@ -77,7 +78,7 @@ public sealed partial class Titanfall2TitanKit : Component
 	Ray _volleyAim;
 	GameObject _volleyAttacker;
 	bool Ready => Networking.IsHost && !IsProxy && Actor is { IsTitan: true, CanFight: true, TitanCanAct: true }
-		&& !Actor.IsInTermination && Actor.Seat is not { IsEmbarking: true } && Kit != Chassis.None;
+		&& !Actor.IsInTermination && Actor.Seat is not { IsTransitioning: true } && Kit != Chassis.None;
 
 	internal void GrantSmokeCharge()
 	{
@@ -95,7 +96,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		UpdateUtilityPresentation();
 		if ( !Networking.IsHost || IsProxy ) return;
 		EnsureDashInitialized();
-		if ( !Ready ) { CancelAiActions( "actor-unavailable" ); CancelCharge(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); ClearIonInput(); ClearPrimaryAdsInput(); ClearHoldDefenseInput(); return; }
+		if ( !Ready ) { CancelAiActions( "actor-unavailable" ); CancelTransientActions(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); return; }
 		TickChargeSafety();
 		TickAiMotion();
 		TickAiSession();
@@ -104,6 +105,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		DefenseRemaining = MathF.Max( 0, DefenseRemaining - Time.Delta );
 		SmokeRemaining = MathF.Max( 0, SmokeRemaining - Time.Delta );
 		MeleeRemaining = MathF.Max( 0, MeleeRemaining - Time.Delta );
+		MeleeActionRemaining = MathF.Max( 0, MeleeActionRemaining - Time.Delta );
 		TickUtility();
 		var heldGuard = (Kit == Chassis.Ion && _ionVortexHeld && _ionPilot.IsValid())
 			|| (Kit is Chassis.Scorch or Chassis.Ronin && _holdDefenseHeld && _holdDefensePilot.IsValid());
@@ -203,7 +205,7 @@ public sealed partial class Titanfall2TitanKit : Component
 	public bool TryOffense( Ray aim, GameObject attacker )
 	{
 		LastOffenseFailure = null;
-		if ( !Ready || IsPhasing || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Offense ) ) { LastOffenseFailure = "机体无法使用攻击技能"; return false; }
+		if ( !Ready || ActionLocks.BlocksOffense || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Offense ) ) { LastOffenseFailure = "机体无法使用攻击技能"; return false; }
 		if ( OffenseRemaining > 0 || _rockets > 0 ) { LastOffenseFailure = "攻击技能冷却中"; return false; }
 		var data = AbilityData();
 		if ( Titanfall2TitanAbilityData.ScriptFor( Kit ) is not null && data is null )
@@ -246,7 +248,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		else OffenseRemaining = EffectiveOffenseCooldown;
 		PresentAcceptedOffenseFire( attacker );
 		if ( Kit == Chassis.Legion ) { CuePlayerBurstAction( "ai_legion_offense", 0.85f ); FireLegionPowerShot( aim, attacker ); }
-		else if ( Kit == Chassis.Ion ) { CuePlayerBurstAction( "ai_ion_offense", 0.55f ); Beam( aim, attacker, siphon: false, data ); }
+		else if ( Kit == Chassis.Ion ) { Actor.CancelTitanReload(); CuePlayerBurstAction( "ai_ion_offense", 0.55f ); Beam( aim, attacker, siphon: false, data ); }
 		else if ( Kit == Chassis.Ronin ) Titanfall2GroundWave.Launch( Actor, aim.Forward, attacker, flame: false );
 		else
 		{
@@ -263,7 +265,7 @@ public sealed partial class Titanfall2TitanKit : Component
 	/// <summary>Activate a chassis defense. Siphon restores shield only after hitting a hostile.</summary>
 	public bool TryDefense( Ray aim, GameObject attacker )
 	{
-		if ( !Ready || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Defense ) ) return false;
+		if ( !Ready || ActionLocks.BlocksDefense || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Defense ) ) return false;
 		// AI uses a bounded tactical hold. The cockpit supplies hold/release separately.
 		if ( Kit == Chassis.Ion ) return !DefenseVolumeActive && TryStartIonVortex( aim );
 		if ( Kit == Chassis.Scorch )
@@ -291,6 +293,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		DefenseRemaining = EffectiveDefenseCooldown;
 		if ( Kit == Chassis.Monarch )
 		{
+			Actor.CancelTitanReload();
 			CuePlayerBurstAction( "ai_monarch_defense", 0.65f );
 			PlayUtilitySoundRpc( "siphon", Eye );
 			Beam( aim, attacker, siphon: true, AbilityData( defense: true ) );
@@ -354,14 +357,11 @@ public sealed partial class Titanfall2TitanKit : Component
 		LastMeleeFailure = null;
 		if ( !Ready ) return RejectMelee( Actor is { CanFight: false } ? "机体战斗已禁用" : "机体当前无法近战" );
 		if ( !CanActivateOffhand( Titanfall2TitanAiAction.Melee ) ) return RejectMelee( "动作未完成" );
-		if ( IsPhasing ) return RejectMelee( "相位状态中无法近战" );
-		if ( IsLegionPowerShotCharging ) return RejectMelee( "强力射击蓄力期间无法近战" );
-		if ( Kit == Chassis.Legion && DefenseVolumeActive ) return RejectMelee( "枪盾激活期间无法近战" );
 		if ( Actor.IsInTermination ) return RejectMelee( "处决进行中" );
+		if ( ActionLocks.BlocksMelee ) return RejectMelee( "当前动作期间无法近战" );
 		if ( MeleeRemaining > 0 ) return RejectMelee( $"泰坦近战冷却中 · {MeleeRemaining:0.0}s" );
 		if ( !ValidAim( aim ) ) return RejectMelee( "近战瞄准位置异常" );
 		var core = Actor.GetComponent<Titanfall2TitanCore>();
-		if ( core is { BlocksPrimary: true, SwordCoreActive: false } ) return RejectMelee( "核心释放期间无法近战" );
 		// Retail cancel tech: meleeing while holding Ion Laser Shot or Monarch Energy Siphon cancels the charge cleanly.
 		if ( ActiveCharge is Titanfall2TitanChargeKind.IonLaserShot or Titanfall2TitanChargeKind.MonarchEnergySiphon )
 			CancelCharge();
@@ -373,11 +373,14 @@ public sealed partial class Titanfall2TitanKit : Component
 		if ( doomedTarget.IsValid() && Time.NowDouble - doomedTarget.TitanLife.ChangedAt >= 0.05
 			&& Titanfall2TitanTermination.TryStart( Actor, doomedTarget, attacker, aim ) )
 		{
+			Actor.CancelTitanReload();
 			MeleeRemaining = CurrentMeleeCooldown;
 			return true;
 		}
 
+		Actor.CancelTitanReload();
 		MeleeRemaining = CurrentMeleeCooldown;
+		if ( !swordCore ) MeleeActionRemaining = Titanfall2TitanActionRules.MeleeActionDuration( Kit );
 		var isRonin = Kit == Chassis.Ronin;
 		var reach = isRonin ? 325f : 280f;
 		var radius = isRonin ? 56f : 44f;
@@ -523,7 +526,7 @@ public sealed partial class Titanfall2TitanKit : Component
 				&& Actor.GetComponent<Titanfall2TitanCore>() is not { SwordCoreActive: true } )
 			{
 				var meleeKind = Titanfall2TitanOffhandCatalog.MeleeBurstKind( Kit );
-				cockpit.TriggerOffhandBurst( meleeKind, kind == "sword_swing" ? 0.85f : 0.72f, fireBurstFx: false );
+				cockpit.TriggerOffhandBurst( meleeKind, Titanfall2TitanActionRules.MeleeActionDuration( Kit ), fireBurstFx: false );
 			}
 		}
 		var sound = kind switch
@@ -947,7 +950,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		ReleaseRoninPhaseCamera();
 		if ( Actor.IsValid() && Actor.Renderer.IsValid() ) Actor.Renderer.RenderOptions.Game = true;
 		if ( Actor.IsValid() ) Titanfall2PhaseDimension.MarkRealspace( Actor.GameObject, inRealspace: true );
-		if ( Networking.IsHost && !IsProxy ) { CancelAiActions( "disabled" ); CancelCharge(); ClearPlayerBurstAction(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); ClearIonInput(); ClearPrimaryAdsInput(); ClearHoldDefenseInput(); }
+		if ( Networking.IsHost && !IsProxy ) { CancelAiActions( "disabled" ); CancelTransientActions(); ClearPlayerBurstAction(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); }
 	}
 
 	protected override void OnDestroy() { CancelAiActions( "destroyed" ); ClearDefensePresentation(); ClearChargePresentation(); ClearHoverPresentation(); ReleaseRoninPhaseCamera(); }

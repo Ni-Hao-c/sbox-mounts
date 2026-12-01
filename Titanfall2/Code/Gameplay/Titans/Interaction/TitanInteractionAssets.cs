@@ -3,8 +3,8 @@ internal static class Titanfall2TitanInteractionAssets
 {
 	internal static string[] GroundSides => ["front", "behind", "left", "right"];
 	internal static string[] RodeoSides => ["front", "back", "front_lower", "back_lower", "left", "right"];
-	internal static string PilotModel( string ident ) => $"mount://{ident}/models/humans/pilots/pilot_medium_reaper_m.mdl.vmdl";
-	internal static string ArmsModel( string ident ) => $"mount://{ident}/models/weapons/arms/pov_pilot_medium_reaper_m.mdl.vmdl";
+	internal static string PilotModel( string ident ) => $"mount://{ident}/models/humans/pilots/pilot_medium_reaper_m.mdl.visual.vmdl";
+	internal static string ArmsModel( string ident ) => $"mount://{ident}/models/weapons/arms/pov_pilot_medium_reaper_m.mdl.visual.vmdl";
 	internal static (string Third, string First) RodeoClips( string family, Titanfall2RodeoState state, string side = "back_lower" )
 	{
 		if ( state == Titanfall2RodeoState.Mounting ) return ($"pt_rodeo_move_{family}_{side}_entrance", $"ptpov_rodeo_move_{family}_{side}_entrance");
@@ -61,7 +61,7 @@ internal static class Titanfall2TitanInteractionAssets
 		if ( family != "buddy" )
 		{
 			foreach ( var prop in new[] { Titanfall2TitanInteractionPresentation.BatteryHandPropModel, Titanfall2TitanInteractionPresentation.GrenadeHandPropModel } )
-				Add( Titanfall2WeaponPrewarmKind.InteractionModel, $"mount://{ident}/{prop}.vmdl" );
+				Add( Titanfall2WeaponPrewarmKind.InteractionModel, $"mount://{ident}/{prop}.visual.vmdl" );
 			foreach ( var side in RodeoSides )
 			{
 				var clips = RodeoClips( family, Titanfall2RodeoState.Mounting, side ); Clip( body, clips.Third ); Clip( arms, clips.First );

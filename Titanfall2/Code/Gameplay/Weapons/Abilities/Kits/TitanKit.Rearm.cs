@@ -9,6 +9,8 @@ public sealed partial class Titanfall2TitanKit
 	internal bool RearmCharging => Networking.IsHost && !IsProxy
 		? _rearmCommitPending
 		: RearmPresentedAt >= 0 && RearmVisualElapsed < Titanfall2RearmPresentation.RetractAt;
+	internal bool IsRearmActive => RearmCharging
+		|| (RearmPresentedAt >= 0 && RearmVisualElapsed < Titanfall2RearmPresentation.PovEnd);
 	bool CanRefreshRearmResources => OffenseRemaining > 0f || DefenseRemaining > 0f || DashCharges < MaxDashCharges;
 
 	bool IsRearmActorAvailable() => Kit == Chassis.Monarch
@@ -25,6 +27,7 @@ public sealed partial class Titanfall2TitanKit
 		if ( _aiCommitting ) { CommitRearm(); return true; }
 
 		var seat = Actor.Seat;
+		CancelCharge();
 		_rearmPilot = seat?.GetOccupant();
 		_rearmSeatSerial = seat?.SeatSerial;
 		_rearmCommitPending = true;

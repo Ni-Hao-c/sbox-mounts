@@ -85,9 +85,9 @@ public sealed partial class Titanfall2TitanKit
 		if ( ActiveCharge != Titanfall2TitanChargeKind.IonLaserShot )
 		{
 			if ( !offensePressed ) return;
-			if ( DefenseVolumeActive || Actor.GetComponent<Titanfall2TitanCore>() is { BlocksPrimary: true } )
+			if ( ActionLocks.BlocksOffense )
 			{
-				LastOffenseFailure = "涡旋护盾或核心正在使用";
+				LastOffenseFailure = "当前动作期间无法使用激光炮";
 				return;
 			}
 			var ion = IonData();
@@ -107,6 +107,7 @@ public sealed partial class Titanfall2TitanKit
 				TryOffense( aim, pilot.GameObject );
 				return;
 			}
+			Actor.CancelTitanReload();
 			ActiveCharge = Titanfall2TitanChargeKind.IonLaserShot;
 			ChargeElapsed = 0f;
 			ChargeDuration = Titanfall2TitanChargeRules.IonLaserMaxHoldSeconds;
@@ -114,7 +115,7 @@ public sealed partial class Titanfall2TitanKit
 			return;
 		}
 
-		if ( DefenseVolumeActive || Actor.GetComponent<Titanfall2TitanCore>() is { BlocksPrimary: true } || SharedEnergy < (IonData()?.LaserCost ?? 550) )
+		if ( ActionLocks.BlocksOffense || SharedEnergy < (IonData()?.LaserCost ?? 550) )
 		{
 			CancelCharge();
 			return;
@@ -139,13 +140,14 @@ public sealed partial class Titanfall2TitanKit
 		if ( ActiveCharge != Titanfall2TitanChargeKind.MonarchEnergySiphon )
 		{
 			if ( !defensePressed ) return;
-			if ( DefenseRemaining > 0 || !CanActivateOffhand( Titanfall2TitanAiAction.Defense ) )
+			if ( ActionLocks.BlocksDefense || DefenseRemaining > 0 || !CanActivateOffhand( Titanfall2TitanAiAction.Defense ) )
 				return;
 			if ( !defenseDown )
 			{
 				TryDefense( aim, pilot.GameObject );
 				return;
 			}
+			Actor.CancelTitanReload();
 			ActiveCharge = Titanfall2TitanChargeKind.MonarchEnergySiphon;
 			ChargeElapsed = 0f;
 			ChargeDuration = Titanfall2TitanChargeRules.MonarchSiphonMaxHoldSeconds;
@@ -153,7 +155,7 @@ public sealed partial class Titanfall2TitanKit
 			return;
 		}
 
-		if ( !CanActivateOffhand( Titanfall2TitanAiAction.Defense ) )
+		if ( ActionLocks.BlocksDefense || !CanActivateOffhand( Titanfall2TitanAiAction.Defense ) )
 		{
 			CancelCharge();
 			return;
@@ -178,7 +180,7 @@ public sealed partial class Titanfall2TitanKit
 		if ( ActiveCharge != Titanfall2TitanChargeKind.LegionPowerShot )
 		{
 			if ( !offensePressed ) return;
-			if ( OffenseRemaining > 0 || !CanActivateOffhand( Titanfall2TitanAiAction.Offense ) )
+			if ( ActionLocks.BlocksOffense || OffenseRemaining > 0 || !CanActivateOffhand( Titanfall2TitanAiAction.Offense ) )
 			{
 				LastOffenseFailure = "强力射击冷却中";
 				return;
@@ -196,7 +198,7 @@ public sealed partial class Titanfall2TitanKit
 			return;
 		}
 
-		if ( Actor.Reloading || Actor.Rounds <= 0 || Actor.GetComponent<Titanfall2TitanCore>() is { BlocksPrimary: true } )
+		if ( Actor.Reloading || Actor.Rounds <= 0 || ActionLocks.BlocksOffense )
 		{
 			CancelCharge();
 			return;
@@ -218,6 +220,23 @@ public sealed partial class Titanfall2TitanKit
 		ChargeElapsed = 0f;
 		ChargeDuration = 0f;
 		_chargePilot = null;
+		if ( !Application.IsHeadless && !Application.IsDedicatedServer )
+			ClearChargePresentation();
+	}
+
+	internal void CancelTransientActions( bool includeLifecycle = false )
+	{
+		CancelCharge();
+		ClearIonInput();
+		ClearPrimaryAdsInput();
+		ClearHoldDefenseInput();
+		if ( !Networking.IsHost || IsProxy ) return;
+		MeleeActionRemaining = 0f;
+		if ( !includeLifecycle ) return;
+		ClearRearm();
+		_rockets = 0;
+		ClearDefenseVolume();
+		GuardRemaining = 0f;
 	}
 
 	void TickChargeSafety()
@@ -231,7 +250,8 @@ public sealed partial class Titanfall2TitanKit
 	void UpdateChargePresentation()
 	{
 		if ( Application.IsHeadless || Application.IsDedicatedServer ) return;
-		var activeKind = Actor.IsValid() && Actor.TitanCanAct && !Actor.IsInTermination ? ActiveCharge : Titanfall2TitanChargeKind.None;
+		var activeKind = Actor.IsValid() && Actor.TitanCanAct && !Actor.IsInTermination && Actor.Seat is not { IsTransitioning: true }
+			? ActiveCharge : Titanfall2TitanChargeKind.None;
 		// Legion Power Shot charge sound begins once Predator Cannon spin-up finishes.
 		if ( activeKind == Titanfall2TitanChargeKind.LegionPowerShot && !LegionSpinReady )
 			activeKind = Titanfall2TitanChargeKind.None;

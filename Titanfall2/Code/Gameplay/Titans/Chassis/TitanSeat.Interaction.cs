@@ -58,13 +58,14 @@ public sealed partial class Titanfall2TitanSeat
 	{
 		if ( IsTransitioning || !pilot.IsValid() || pilot.GameObject.IsDestroyed || !Actor.Renderer.IsValid() ) return false;
 		if ( disembarking ) _disembarkLook = pilot.EyeTransform.Rotation.Angles();
+		else TryStandForInteraction();
 		var subclass = Titanfall2TitanBoardingRules.Subclass( Actor.GetComponent<Titanfall2TitanKit>()?.Kit ?? default, Actor.ModelPath );
 		var direction = Titanfall2TitanBoardingRules.GroundDirection( Actor.WorldRotation.Inverse * (pilot.WorldPosition - Actor.WorldPosition) );
 		var pilotSequence = disembarking ? $"pt_dismount_{subclass}_stand" : $"pt_mount_{subclass}_stand_{direction}";
 		var titanSequence = disembarking ? "at_dismount_stand" : $"at_mount_stand_{direction}";
 		var ident = Actor.MountIdent ?? "titanfall2";
-		var model = $"mount://{ident}/models/humans/pilots/pilot_medium_reaper_m.mdl.vmdl";
-		var arms = $"mount://{ident}/models/weapons/arms/pov_pilot_medium_reaper_m.mdl.vmdl";
+		var model = Titanfall2TitanInteractionAssets.PilotModel( ident );
+		var arms = Titanfall2TitanInteractionAssets.ArmsModel( ident );
 		if ( !Titanfall2TitanInteractionPresentation.TryBegin( Actor.Renderer, pilot.GameObject, model,
 			pilotSequence, titanSequence, "hijack", out var presentation, out var diagnostic,
 			disembarking ? arms : null, disembarking ? $"ptpov_dismount_{subclass}_stand" : null ) )
@@ -83,16 +84,14 @@ public sealed partial class Titanfall2TitanSeat
 		Transition = disembarking ? InteractionStage.Disembarking : InteractionStage.Embarking;
 		_transitionPilot = pilot;
 		_boardingOrigin = pilot.WorldPosition;
+		if ( !disembarking && pilot.Body.IsValid() ) pilot.Body.Velocity = Vector3.Zero;
 		_boardingMoveMode = pilot.GameObject.GetOrAddComponent<Titanfall2TitanBoardingMoveMode>();
 		_boardingMoveMode.Seat = this;
 		_boardingMoveMode.Enabled = true;
 		pilot.GetComponent<Titanfall2PilotCombat>()?.CancelForTitanInteraction();
+		Actor.CancelTitanTransientSystems( releaseRodeo: false );
 		if ( disembarking )
 		{
-			var kit = Actor.GetComponent<Titanfall2TitanKit>();
-			kit?.ClearHoldDefenseInput();
-			kit?.ClearIonInput();
-			kit?.ClearPrimaryAdsInput();
 			_dashTime = 0;
 			_hasInterceptedInput = false;
 			_interceptedInput = default;
@@ -138,13 +137,6 @@ public sealed partial class Titanfall2TitanSeat
 			SetMessage( "出口受阻 · 已恢复驾驶", 3 );
 	}
 
-	internal void ConsumeTransitionInput( bool cancelPressed )
-	{
-		if ( !Networking.IsHost || IsProxy || !cancelPressed || TransitionElapsed < 0.25f ) return;
-		if ( Transition == InteractionStage.Embarking ) CancelBoarding();
-		else if ( IsDisembarking ) { EndBoardingAnimation(); SeatSerial++; }
-	}
-
 	void CancelBoarding()
 	{
 		SeatSerial++;
@@ -162,7 +154,11 @@ public sealed partial class Titanfall2TitanSeat
 	{
 		_interactionPresentation?.Dispose();
 		_interactionPresentation = null;
-		if ( _boardingMoveMode.IsValid() ) _boardingMoveMode.Seat = null;
+		if ( _boardingMoveMode.IsValid() )
+		{
+			_boardingMoveMode.Seat = null;
+			_boardingMoveMode.Enabled = false;
+		}
 		_boardingMoveMode = null;
 		_transitionPilot = null;
 		if ( Networking.IsHost && !IsProxy ) { Transition = InteractionStage.None; TransitionDuration = 0; }
@@ -211,9 +207,10 @@ public sealed class Titanfall2TitanBoardingMoveMode : MoveMode
 		if ( !_captured ) return;
 		_captured = false;
 		if ( !Controller.IsValid() ) return;
-		if ( Controller.Body.IsValid() ) Controller.Body.Enabled = _bodyEnabled;
-		if ( Controller.ColliderObject.IsValid() ) Controller.ColliderObject.Enabled = _colliderEnabled;
+		var onFoot = Controller.GetComponentInParent<ISitTarget>( false ) is null;
+		if ( Controller.Body.IsValid() ) Controller.Body.Enabled = onFoot || _bodyEnabled;
+		if ( Controller.ColliderObject.IsValid() ) Controller.ColliderObject.Enabled = onFoot || _colliderEnabled;
 	}
-	protected override void OnDisabled() { Seat?.ConsumeTransitionInput( true ); RestoreBody(); }
+	protected override void OnDisabled() { RestoreBody(); }
 	protected override void OnDestroy() { RestoreBody(); }
 }
