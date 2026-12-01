@@ -14,10 +14,11 @@ This file defines **global standards** and the **directory map**. Layer-specific
 - **Prohibited APIs**: Do not use `System.Threading.Volatile.Read/Write`, arbitrary reflection, `System.IO` direct host paths outside `Titanfall2Storage`, or unwhitelisted engine internals. Use `volatile` fields + `lock` or `ConcurrentDictionary` / `Interlocked`.
 - **Main-thread boundary**: Background workers may read, decompress, and parse CPU data (`Formats/`). Engine `Texture`, `Material`, `Model`, `Mesh`, `SoundFile`, and `GameObject`/`Component` creation must stay on the main thread.
 
-### 2. Serialization & Compatibility
+### 2. Serialization, Compatibility & Frozen Subsystems
 - Keep public `Component` class names and global namespace intact — `.scene` and `.prefab` files serialize them by full type name.
 - Moving a `PanelComponent` requires moving its matching `*.cs.scss` file under `Assets/` (`ClassFileLocationAttribute + ".scss"`).
 - Do not rename `Titanfall2Mount` or runtime private fields inspected by `Validation/` reflection tests (see `Code/AGENTS.md` and `Validation/AGENTS.md`).
+- **铁驭移动代码已冻结（Frozen）**：`Code/Gameplay/Pilot/Parkour/` 下的铁驭移动系统版本已固定。**任何对铁驭移动代码的修改都必须先向用户明确提出改动内容与原因，并在获得用户明确同意后才能动手修改**，禁止顺带改动或擅自重构。
 
 ### 3. Layer Boundaries
 ```

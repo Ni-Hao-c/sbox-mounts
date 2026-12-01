@@ -26,7 +26,17 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	internal readonly Titanfall2PilotWallhangController Wallhang = new();
 	internal readonly Titanfall2PilotMantleController Mantle = new();
 	internal readonly Titanfall2PilotSlideController Slide = new();
+	internal readonly Titanfall2PilotStaticMoveController StaticMove = new();
 	readonly Titanfall2PilotThirdPersonPoseController _thirdPersonPose = new();
+
+	// Saved host hull geometry so Pilot mode applies retail 32x32 / 72u / 47u / 60u / 32u and restores cleanly.
+	bool _hasSavedHostHull;
+	bool _pilotHullApplied;
+	float _savedBodyRadius;
+	float _savedBodyHeight;
+	float _savedDuckedHeight;
+	float _savedEyeDistanceFromTop;
+	float? _savedDuckedEyeDistanceFromTop;
 
 	// Buffered frame-edge inputs so physics ticks never miss a tap.
 	TimeSince _sinceJumpPressed = 10f;
@@ -46,10 +56,18 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	bool _engineJumpSlideBoosted;
 	float _engineJumpSlideBoostDelta;
 	float _engineJumpSlideElapsed;
+	bool _engineJumpFullyDucked;
+	bool _engineJumpIsSkipping;
+	Vector3 _engineJumpGroundNormal = Vector3.Up;
 	bool _engineJumpWasWall;
 	Vector3 _beforeEngineJumpVelocity;
 	bool _applyingPilotJump;
 	bool _jumpHeld;
+
+	// Retail 0x1801F5500 m_duckState, 0x180200200 skip_time landing timestamp, and 0x180202090 walk-off wallrun guard.
+	Titanfall2PilotDuckState _duckState;
+	double _lastLandTime = double.NegativeInfinity;
+	double _lastWalkOffTime = double.NegativeInfinity;
 
 	// Shared wall cooldown / same-wall memory across Wallrun & Wallhang.
 	TimeUntil _wallRepelUntil;
@@ -78,7 +96,7 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		return ActivePriority;
 	}
 
-	bool IsGrapplingActive => Parkour.IsValid() && Parkour.Tactical is { IsValid: true, IsGrappling: true };
+	internal bool IsGrapplingActive => Parkour.IsValid() && Parkour.Tactical is { IsValid: true, IsGrappling: true };
 	internal bool HasWallhangKit => GetComponent<Titanfall2PilotWallhangKit>() is { Equipped: true };
 	internal bool WantsWallhang => HasWallhangKit && Controller.IsValid() && Controller.UseInputControls && Input.Down( "attack2" )
 		&& !(Parkour.IsValid() && Parkour.YieldedToSandbox);
@@ -92,6 +110,7 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 
 	public override void OnModeBegin()
 	{
+		TryApplyPilotHullDimensions();
 		ResetJumpSteering();
 		_doubleJumpsRemaining = 1;
 		_wasGrounded = Controller?.IsOnGround ?? false;
@@ -99,7 +118,13 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		_canCoyoteJump = _wasGrounded;
 		_engineGroundJumpFired = false;
 		_engineJumpWasSliding = false;
+		_engineJumpFullyDucked = false;
+		_engineJumpIsSkipping = false;
+		_engineJumpGroundNormal = Vector3.Up;
 		_engineJumpWasWall = false;
+		_duckState.Reset( Controller?.IsDucking ?? false );
+		_lastLandTime = double.NegativeInfinity;
+		_lastWalkOffTime = double.NegativeInfinity;
 		_jumpHeld = Controller.UseInputControls && Input.Down( "jump" );
 		ConsumeJumpBuffer();
 		_rawInput = Vector3.Zero;
@@ -109,12 +134,14 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		Wallhang.Reset();
 		Mantle.Reset();
 		Slide.Reset();
+		StaticMove.Reset();
 		_thirdPersonPose.Reset();
 		SyncParkourState();
 	}
 
 	public override void OnModeEnd( MoveMode next )
 	{
+		RestoreHostHullDimensions();
 		ResetJumpSteering();
 		ResetAdditionalMovement();
 		_wallhangEyeTangent = Vector3.Zero;
@@ -123,10 +150,72 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		Wallhang.End( this, playDetachSound: false );
 		Slide.End( this, playStopSound: false );
 		Mantle.Reset();
+		StaticMove.Reset();
 		_engineGroundJumpFired = false;
+		_duckState.Reset();
+		_lastLandTime = double.NegativeInfinity;
+		_lastWalkOffTime = double.NegativeInfinity;
 		_thirdPersonPose.Reset();
 		Parkour?.ResetThirdPersonBodyVisual();
 		SyncParkourState();
+	}
+
+	protected override void OnDisabled() => RestoreHostHullDimensions();
+
+	protected override void OnDestroy() => RestoreHostHullDimensions();
+
+	void TryApplyPilotHullDimensions()
+	{
+		if ( IsProxy || !Controller.IsValid() ) return;
+		if ( !_hasSavedHostHull )
+		{
+			_savedBodyRadius = Controller.BodyRadius;
+			_savedBodyHeight = Controller.BodyHeight;
+			_savedDuckedHeight = Controller.DuckedHeight;
+			_savedEyeDistanceFromTop = Controller.EyeDistanceFromTop;
+			_savedDuckedEyeDistanceFromTop = Controller.DuckedEyeDistanceFromTop;
+			_hasSavedHostHull = true;
+		}
+
+		if ( _pilotHullApplied ) return;
+
+		var settings = Settings;
+		var targetWidth = Math.Clamp( settings.HullWidth, 16f, 48f );
+		var targetStandHeight = Math.Clamp( settings.StandHeight, 48f, 96f );
+		var targetCrouchHeight = Math.Clamp( settings.CrouchHeight, 28f, targetStandHeight - 8f );
+		var targetStandEyeFromTop = Math.Clamp( targetStandHeight - settings.StandViewHeight, 4f, 24f );
+		var targetCrouchEyeFromTop = Math.Clamp( targetCrouchHeight - settings.CrouchViewHeight, 4f, 24f );
+
+		var expandingWidth = targetWidth > Controller.BodyRadius + 0.1f;
+		var expandingHeight = Controller.IsDucking
+			? targetCrouchHeight > Controller.DuckedHeight + 0.1f
+			: targetStandHeight > Controller.BodyHeight + 0.1f;
+		if ( expandingWidth || expandingHeight )
+		{
+			var checkHalfWidth = MathF.Max( 4f, targetWidth * 0.5f - 0.25f );
+			var checkHeight = MathF.Max( 24f, (Controller.IsDucking ? targetCrouchHeight : targetStandHeight) - 0.25f );
+			var clearance = TraceBoxHull( WorldPosition, WorldPosition, checkHalfWidth, checkHeight );
+			if ( clearance.StartedSolid || clearance.Hit ) return;
+		}
+
+		Controller.BodyRadius = targetWidth;
+		Controller.BodyHeight = targetStandHeight;
+		Controller.DuckedHeight = targetCrouchHeight;
+		Controller.EyeDistanceFromTop = targetStandEyeFromTop;
+		Controller.DuckedEyeDistanceFromTop = targetCrouchEyeFromTop;
+		_pilotHullApplied = true;
+	}
+
+	void RestoreHostHullDimensions()
+	{
+		if ( !_hasSavedHostHull || !Controller.IsValid() ) return;
+		Controller.BodyRadius = _savedBodyRadius;
+		Controller.BodyHeight = _savedBodyHeight;
+		Controller.DuckedHeight = _savedDuckedHeight;
+		Controller.EyeDistanceFromTop = _savedEyeDistanceFromTop;
+		Controller.DuckedEyeDistanceFromTop = _savedDuckedEyeDistanceFromTop;
+		_hasSavedHostHull = false;
+		_pilotHullApplied = false;
 	}
 
 	protected override void OnUpdate()
@@ -238,13 +327,18 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 				ExecuteWallkick();
 				return;
 			}
-			body.Velocity = _engineJumpWasSliding
-				? Titanfall2PilotParkourRules.ComputeSlideJumpVelocity( _beforeEngineJumpVelocity,
-					_engineJumpSlideBoosted, _engineJumpSlideBoostDelta, _engineJumpSlideElapsed, settings )
-				: Titanfall2PilotParkourRules.ClampHorizontal( body.Velocity.WithZ( 0 ), Titanfall2PilotParkourRules.MaxHorizontalSpeed )
-					.WithZ( Titanfall2PilotParkourRules.JumpSpeedForHeight( settings.JumpHeight, settings.WorldGravity ) );
+			var jumpDt = MathF.Min( totalDt, MaxMotionSubstepSeconds );
+			var preJump = _beforeEngineJumpVelocity.WithZ( _beforeEngineJumpVelocity.z - settings.Gravity * jumpDt * 0.5f );
+			var jumped = _engineJumpWasSliding
+				? Titanfall2PilotParkourRules.ComputeSlideJumpVelocity( preJump,
+					_engineJumpSlideBoosted, _engineJumpSlideBoostDelta, _engineJumpSlideElapsed, settings,
+					_engineJumpFullyDucked, _engineJumpIsSkipping, _engineJumpGroundNormal )
+				: Titanfall2PilotParkourRules.ComputeGroundJumpVelocity( preJump, _engineJumpGroundNormal,
+					settings.JumpHeight, _engineJumpIsSkipping, settings );
 			RecordJumpForSteering();
-			body.Velocity = ApplyWindowHint( ApplyJumpSteering( body.Velocity ) );
+			body.Velocity = FinishJumpTickVelocity( jumped, settings, jumpDt );
+			_wasGrounded = false;
+			_lastWalkOffTime = double.NegativeInfinity;
 			Controller.PreventGrounding( 0.15f );
 			RecordJetUse();
 			Parkour?.NotifyMovementEvent( Titanfall2PilotMovementEventKind.Jump );
@@ -318,7 +412,7 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		var grounded = Controller.IsOnGround;
 		var duckHeld = Controller.UseInputControls && Input.Down( Controller.DuckButton );
 
-		if ( _jumpBuffered && TryExecuteBufferedJump( body, settings, grounded ) )
+		if ( _jumpBuffered && TryExecuteBufferedJump( body, settings, grounded, dt ) )
 			return true;
 
 		if ( Slide.StepVelocity( this, body, grounded, duckHeld, dt ) )
@@ -342,15 +436,18 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		if ( Wallrun.IsActive )
 		{
 			Wallrun.TryGlideObstacle( this );
+			StaticMove.Prepare( this, Time.Delta );
 			return;
 		}
 		if ( Controller.IsOnGround )
 			TrySteppingUp( Settings.StepHeight );
+		StaticMove.Prepare( this, Time.Delta );
 	}
 
 	public override void PostPhysicsStep()
 	{
 		if ( !Controller.IsValid() || Mantle.IsActive || Wallhang.IsActive || IsZiplining ) return;
+		StaticMove.Finish( this );
 		if ( Wallrun.IsActive )
 			Wallrun.StickToWall( this );
 		else if ( !IsGrapplingActive && Controller.IsOnGround )
@@ -361,40 +458,71 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	public override void OnJump()
 	{
 		if ( _applyingPilotJump ) return;
+		var settings = Settings;
+		var isGrounded = Controller.IsValid() && Controller.IsOnGround;
 		// InputJump can fire immediately after CategorizeGround, before our landing-state update runs.
-		// Replenish the airborne jump here too so a landing-frame hop cannot retain an exhausted charge.
-		if ( Controller.IsValid() && Controller.IsOnGround )
+		// Replenish the airborne jump here and run landing slide acquisition so a landing-frame slide-hop
+		// receives retail slide entry/boost instead of falling back to an ordinary standing jump.
+		if ( isGrounded )
 		{
+			if ( !_wasGrounded )
+			{
+				_lastLandTime = Time.NowDouble;
+				var duckHeld = Controller.UseInputControls && Input.Down( Controller.DuckButton );
+				if ( duckHeld && !Slide.IsActive )
+				{
+					var landingRelative = UnprojectFromGroundPlane( Controller.Body.Velocity - Controller.GroundVelocity );
+					if ( Titanfall2PilotParkourRules.CanStartSlide( landingRelative, EyeForwardFlat(), _wishDir, isLanding: true, settings ) )
+						Slide.Start( this );
+				}
+			}
 			GetComponent<Titanfall2PilotHoverKit>()?.ResetMotor( resetEnergy: true );
 			_doubleJumpsRemaining = 1;
 			_hasPreviousWall = false;
 			_peakFallSpeed = 0f;
 		}
+		_lastWalkOffTime = double.NegativeInfinity;
 		_engineGroundJumpFired = true;
 		_engineJumpWasSliding = Slide.IsActive;
 		_engineJumpSlideBoosted = Slide.HasActiveBoost;
 		_engineJumpSlideBoostDelta = Slide.BoostDelta;
 		_engineJumpSlideElapsed = Slide.ElapsedSinceStart;
+		_engineJumpFullyDucked = _duckState.IsFullyDucked;
+		_engineJumpIsSkipping = isGrounded && (Time.NowDouble - _lastLandTime) < Titanfall2PilotParkourRules.SkipTime;
+		_engineJumpGroundNormal = isGrounded ? Controller.GroundNormal : Vector3.Up;
 		_engineJumpWasWall = Wallrun.IsActive || Wallhang.IsActive;
-		_beforeEngineJumpVelocity = Controller.Body.Velocity;
+		_beforeEngineJumpVelocity = isGrounded
+			? UnprojectFromGroundPlane( Controller.Body.Velocity - Controller.GroundVelocity ) + Controller.GroundVelocity
+			: Controller.Body.Velocity;
 		_jumpHeld = true; // The host and frame/fixed input paths must share this press.
 		Slide.End( this, playStopSound: false );
 		ConsumeJumpBuffer();
 		_canCoyoteJump = false;
 	}
 
+	Vector3 FinishJumpTickVelocity( Vector3 velocity, in Titanfall2PilotSettings settings, float dt )
+	{
+		var v = Titanfall2PilotParkourRules.ApplyAirAcceleration(
+			velocity, _wishDir, settings.AirSpeed, settings.AirAcceleration, dt );
+		v = ApplyWindowHint( ApplyJumpSteering( v ) );
+		return v.WithZ( v.z - settings.Gravity * dt * 0.5f );
+	}
+
 	internal void ApplyPilotJump( Vector3 velocity, float preventGrounding,
-		Titanfall2PilotMovementEventKind movementEvent = Titanfall2PilotMovementEventKind.Jump )
+		Titanfall2PilotMovementEventKind movementEvent = Titanfall2PilotMovementEventKind.Jump, float dt = 0f )
 	{
 		// Public Jump consumes the host's coyote allowance. Guard its OnJump callback, then
 		// restore our exact velocity so host jump boost/clamping cannot change retail momentum.
+		var stepDt = dt > 0f ? dt : Math.Clamp( Time.Delta, 0.0001f, MaxMotionSubstepSeconds );
 		_applyingPilotJump = true;
 		try { Controller.Jump( Vector3.Up ); }
 		finally { _applyingPilotJump = false; }
 		Controller.Body.Velocity = velocity;
 		RecordJumpForSteering();
-		Controller.Body.Velocity = ApplyWindowHint( ApplyJumpSteering( Controller.Body.Velocity ) );
+		Controller.Body.Velocity = FinishJumpTickVelocity( velocity, Settings, stepDt );
+		_wasGrounded = false;
 		_canCoyoteJump = false;
+		_lastWalkOffTime = double.NegativeInfinity;
 		// Jump's generic 0.2s lock must not override this Pilot action's own landing window.
 		Controller.RestoreGrounding();
 		Controller.PreventGrounding( preventGrounding );
@@ -449,18 +577,25 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		return true;
 	}
 
-	bool TryExecuteBufferedJump( Rigidbody body, in Titanfall2PilotSettings settings, bool grounded )
+	bool TryExecuteBufferedJump( Rigidbody body, in Titanfall2PilotSettings settings, bool grounded, float dt )
 	{
 		var canGroundJump = grounded || (_canCoyoteJump && _sinceGrounded <= settings.JumpGracePeriod);
 		if ( Slide.IsActive && canGroundJump )
 		{
 			ConsumeJumpBuffer();
 			_canCoyoteJump = false;
+			var isSkipping = grounded && (Time.NowDouble - _lastLandTime) < Titanfall2PilotParkourRules.SkipTime;
+			var groundNormal = grounded ? Controller.GroundNormal : Vector3.Up;
+			var baseVel = grounded
+				? UnprojectFromGroundPlane( body.Velocity - Controller.GroundVelocity ) + Controller.GroundVelocity
+				: body.Velocity;
+			baseVel.z -= settings.Gravity * dt * 0.5f;
 			var hop = Titanfall2PilotParkourRules.ComputeSlideJumpVelocity(
-				body.Velocity, Slide.HasActiveBoost, Slide.BoostDelta, Slide.ElapsedSinceStart, settings );
+				baseVel, Slide.HasActiveBoost, Slide.BoostDelta, Slide.ElapsedSinceStart, settings,
+				_duckState.IsFullyDucked, isSkipping, groundNormal );
 			Slide.ConsumeBoost();
 			Slide.End( this, playStopSound: false );
-			ApplyPilotJump( hop, 0.15f );
+			ApplyPilotJump( hop, 0.15f, dt: dt );
 			Parkour?.PlayMovementSound( "human_jump_default" );
 			Parkour?.PlayJumpJetBurst();
 			SyncParkourState();
@@ -471,8 +606,15 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		{
 			ConsumeJumpBuffer();
 			_canCoyoteJump = false;
-			var jumpZ = Titanfall2PilotParkourRules.JumpSpeedForHeight( settings.JumpHeight, settings.WorldGravity );
-			ApplyPilotJump( body.Velocity.WithZ( MathF.Max( jumpZ, body.Velocity.z ) ), 0.15f );
+			var isSkipping = grounded && (Time.NowDouble - _lastLandTime) < Titanfall2PilotParkourRules.SkipTime;
+			var groundNormal = grounded ? Controller.GroundNormal : Vector3.Up;
+			var baseVel = grounded
+				? UnprojectFromGroundPlane( body.Velocity - Controller.GroundVelocity ) + Controller.GroundVelocity
+				: body.Velocity;
+			baseVel.z -= settings.Gravity * dt * 0.5f;
+			var jumped = Titanfall2PilotParkourRules.ComputeGroundJumpVelocity(
+				baseVel, groundNormal, settings.JumpHeight, isSkipping, settings );
+			ApplyPilotJump( jumped, 0.15f, dt: dt );
 			_sinceGrounded = settings.JumpGracePeriod + 1f;
 			Parkour?.PlayMovementSound( "human_jump_default" );
 			Parkour?.PlayJumpJetBurst();
@@ -485,8 +627,9 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 			ConsumeJumpBuffer();
 			_doubleJumpsRemaining--;
 			_canCoyoteJump = false;
-			ApplyPilotJump( Titanfall2PilotParkourRules.ComputeDoubleJumpVelocity( body.Velocity, _wishDir, settings ), 0.12f,
-				Titanfall2PilotMovementEventKind.DoubleJump );
+			var preVel = body.Velocity.WithZ( body.Velocity.z - settings.Gravity * dt * 0.5f );
+			ApplyPilotJump( Titanfall2PilotParkourRules.ComputeDoubleJumpVelocity( preVel, _wishDir, settings ), 0.12f,
+				Titanfall2PilotMovementEventKind.DoubleJump, dt );
 			Parkour?.TriggerThrusterBurst( 1.2f );
 			Parkour?.PlayJumpJetBurst( doubleJump: true );
 			SyncParkourState();
@@ -498,15 +641,23 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 
 	void UpdateParkourState( float dt )
 	{
+		if ( !_pilotHullApplied )
+			TryApplyPilotHullDimensions();
+
 		var settings = Settings;
 		if ( _jumpBuffered && _sinceJumpPressed > JumpBufferSeconds ) _jumpBuffered = false;
 		if ( _duckBuffered && _sinceDuckPressed > JumpBufferSeconds ) _duckBuffered = false;
 
 		var grounded = Controller.IsOnGround && !Wallrun.IsActive && !Wallhang.IsActive && !Mantle.IsActive && !IsGrapplingActive;
 		var duckHeld = Controller.UseInputControls && Input.Down( Controller.DuckButton );
+		var forcedSlideDuck = Slide.IsActive
+			&& Controller.Body.Velocity.WithZ( 0 ).LengthSquared > settings.SlideMaxStopSpeed * settings.SlideMaxStopSpeed;
+		_duckState.Step( duckHeld || forcedSlideDuck, Slide.IsActive, dt );
 
 		if ( grounded && !_wasGrounded )
 		{
+			_lastLandTime = Time.NowDouble;
+			_lastWalkOffTime = double.NegativeInfinity;
 			Parkour?.NotifyMovementEvent( Titanfall2PilotMovementEventKind.Land );
 			_doubleJumpsRemaining = 1;
 			_canCoyoteJump = true;
@@ -520,9 +671,15 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 			}
 			_peakFallSpeed = 0f;
 
+			var landingRelative = UnprojectFromGroundPlane( Controller.Body.Velocity - Controller.GroundVelocity );
 			if ( duckHeld && !Slide.IsActive && Titanfall2PilotParkourRules.CanStartSlide(
-				Controller.Body.Velocity - Controller.GroundVelocity, EyeForwardFlat(), _wishDir, isLanding: true, settings ) )
+				landingRelative, EyeForwardFlat(), _wishDir, isLanding: true, settings ) )
 				Slide.Start( this );
+		}
+		else if ( !grounded && _wasGrounded )
+		{
+			// Stepped off a ledge without jumping (jumps clear _wasGrounded and _lastWalkOffTime).
+			_lastWalkOffTime = Time.NowDouble;
 		}
 
 		if ( grounded )
@@ -542,11 +699,14 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		{
 			Controller.UpdateDucking( true );
 		}
-		else if ( grounded && (_duckBuffered || duckHeld)
-			&& Titanfall2PilotParkourRules.CanStartSlide( Controller.Body.Velocity - Controller.GroundVelocity, EyeForwardFlat(), _wishDir, isLanding: false, settings ) )
+		else if ( grounded && (_duckBuffered || duckHeld) )
 		{
-			Slide.Start( this );
-			Controller.UpdateDucking( true );
+			var groundRelative = UnprojectFromGroundPlane( Controller.Body.Velocity - Controller.GroundVelocity );
+			if ( Titanfall2PilotParkourRules.CanStartSlide( groundRelative, EyeForwardFlat(), _wishDir, isLanding: false, settings ) )
+			{
+				Slide.Start( this );
+				Controller.UpdateDucking( true );
+			}
 		}
 
 		// Compatibility cushion for hosts without Sandbox's separable fall-damage component.
@@ -563,16 +723,39 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		}
 
 		// State transitions: Mantle -> Wallhang -> Wallrun -> Ground/Air.
+		// Same-wall repel is enforced per wall plane in IsSameWallBlocked, allowing instant dual-wall kicks.
 		if ( Mantle.IsActive )
+		{
+			Wallrun.ClearPrediction();
 			Mantle.Step( this, dt );
+		}
 		else if ( Wallhang.IsActive )
+		{
+			Wallrun.ClearPrediction();
 			Wallhang.UpdateAttachment( this, dt );
+		}
 		else if ( Wallrun.IsActive )
+		{
+			Wallrun.ClearPrediction();
 			Wallrun.UpdateAttachment( this, dt );
-		else if ( !grounded && _wallRepelUntil <= 0f && !IsGrapplingActive )
+		}
+		else if ( !grounded && !IsGrapplingActive )
 		{
 			if ( !Mantle.TryStart( this ) && !Wallhang.TryStart( this ) )
-				Wallrun.TryStart( this );
+			{
+				if ( Wallrun.TryStart( this ) )
+					Wallrun.ClearPrediction();
+				else
+					Wallrun.UpdateTiltPrediction( this );
+			}
+			else
+			{
+				Wallrun.ClearPrediction();
+			}
+		}
+		else
+		{
+			Wallrun.ClearPrediction();
 		}
 
 		Slide.UpdateBlend( dt );
@@ -641,16 +824,18 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	internal Vector3 ProjectToGroundPlane( Vector3 velocity )
 	{
 		if ( Controller.GroundIsDynamic ) return velocity + Controller.GroundVelocity;
-		var normal = Controller.GroundNormal;
-		if ( normal.z <= 0.001f ) return velocity + Controller.GroundVelocity;
-		var flat = velocity.WithZ( 0 );
-		var z = -Vector3.Dot( flat, normal ) / normal.z;
-		return flat.WithZ( z ) + Controller.GroundVelocity;
+		return Titanfall2PilotParkourRules.ProjectVelocityToGroundPlane( velocity, Controller.GroundNormal ) + Controller.GroundVelocity;
+	}
+
+	internal Vector3 UnprojectFromGroundPlane( Vector3 relativeVelocity )
+	{
+		if ( !Controller.IsOnGround || Controller.GroundIsDynamic ) return relativeVelocity;
+		return Titanfall2PilotParkourRules.UnprojectVelocityFromGroundPlane( relativeVelocity, Controller.GroundNormal );
 	}
 
 	void StepGroundVelocity( Rigidbody body, float dt )
 	{
-		var relative = body.Velocity - Controller.GroundVelocity;
+		var relative = UnprojectFromGroundPlane( body.Velocity - Controller.GroundVelocity );
 		var next = Titanfall2PilotParkourRules.StepGroundVelocity( relative, Controller.WishVelocity, GroundAccel, GroundDecel, dt );
 		body.Velocity = ProjectToGroundPlane( next );
 	}
@@ -658,6 +843,7 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	void ExecuteWallkick()
 	{
 		var settings = Settings;
+		var dt = Math.Clamp( Time.Delta, 0.0001f, MaxMotionSubstepSeconds );
 		var wasHanging = Wallhang.IsActive;
 		var wallNormal = Wallhang.IsActive ? Wallhang.WallNormal : Wallrun.WallNormal;
 		RecordPreviousWall( wallNormal );
@@ -670,9 +856,10 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 		var kickBaseVelocity = wasHanging
 			? Controller.Body.Velocity
 			: Titanfall2PilotParkourRules.StripOutwardWallVelocity( Controller.Body.Velocity, wallNormal );
+		kickBaseVelocity.z -= settings.Gravity * dt * 0.5f;
 		ApplyPilotJump( Titanfall2PilotParkourRules.ComputeWallkickVelocity(
 			kickBaseVelocity, wallNormal, _wishDir, Controller.EyeTransform.Forward, settings, wasHanging ), 0.16f,
-			Titanfall2PilotMovementEventKind.WallJump );
+			Titanfall2PilotMovementEventKind.WallJump, dt );
 		Parkour?.TriggerThrusterBurst( 1.25f );
 		Parkour?.PlayJumpJetBurst();
 		SyncParkourState();
@@ -695,6 +882,9 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	void EndSlide( bool playStopSound ) => Slide.End( this, playStopSound );
 	bool TryStartMantle() => Mantle.TryStart( this );
 
+	internal bool IsWallrunBlockedByWalkOff =>
+		(Time.NowDouble - _lastWalkOffTime) < Titanfall2PilotParkourRules.WalkOffWallrunBlockTime;
+	internal void OnSlideStarted() => _duckState.OnSlideStarted();
 	internal void OnWallAttached() { _doubleJumpsRemaining = 1; _canCoyoteJump = false; RecordJetUse(); }
 	internal void OnMantleStarted()
 	{
@@ -707,7 +897,9 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 	internal void ClearDuckBuffer() => _duckBuffered = false;
 	internal void SetWallRepel( float seconds ) => _wallRepelUntil = seconds;
 	internal bool IsSameWallBlocked( Vector3 normal ) =>
-		Titanfall2PilotParkourRules.IsSameWallBlocked( _hasPreviousWall, _prevWallNormal, _prevWallPos, normal, WorldPosition, Settings );
+		Titanfall2PilotParkourRules.IsSameWallBlocked(
+			_hasPreviousWall, _prevWallNormal, _prevWallPos, normal, WorldPosition, Settings,
+			sameWallRepelActive: _wallRepelUntil > 0f );
 
 	internal void RecordPreviousWall( Vector3 normal )
 	{
@@ -738,11 +930,32 @@ public sealed partial class Titanfall2PilotMoveMode : MoveMode
 			.IgnoreGameObjectHierarchy( GameObject )
 			.WithoutTags( "trigger", "projectile", "player" ), Titanfall2TraceMask.PlayerSolid );
 
+	internal SceneTraceResult TraceWallBox( Vector3 start, Vector3 end, float halfWidth, float halfHeight )
+	{
+		var box = new BBox( new Vector3( -halfWidth, -halfWidth, -halfHeight ), new Vector3( halfWidth, halfWidth, halfHeight ) );
+		return Titanfall2CollisionQueries.Run( Scene.Trace.Box( box, start, end )
+			.IgnoreGameObjectHierarchy( GameObject )
+			.WithoutTags( "trigger", "projectile", "player" ), Titanfall2TraceMask.PlayerSolid );
+	}
+
 	internal SceneTraceResult TracePilotHull( Vector3 start, Vector3 end ) =>
 		TraceBoxHull( start, end, PilotHullHalfWidth, Math.Clamp( Controller.CurrentHeight - 2f, 28f, 96f ) );
 
 	internal SceneTraceResult TracePhysicalHull( Vector3 start, Vector3 end ) =>
 		TraceBoxHull( start, end, BodyHalfWidth, Math.Clamp( Controller.CurrentHeight, 28f, 96f ) );
+
+	internal SceneTraceResult TraceStaticMoveHull( Vector3 start, Vector3 end, bool includeGroundClearance )
+	{
+		var height = Math.Clamp( Controller.CurrentHeight, 28f, 96f );
+		var minZ = includeGroundClearance ? Titanfall2PilotStaticMoveRules.GroundClearance : 0f;
+		var box = new BBox( new Vector3( -BodyHalfWidth, -BodyHalfWidth, minZ ), new Vector3( BodyHalfWidth, BodyHalfWidth, height ) );
+		var phased = Parkour.IsValid() && Parkour.Tactical is { IsValid: true, IsPhaseActive: true };
+		var query = Scene.Trace.Box( box, start, end ).IgnoreGameObjectHierarchy( GameObject );
+		query = phased
+			? query.WithoutTags( "trigger", "projectile", "player", "npc", "titan", Titanfall2PhaseDimension.RealspaceTag )
+			: query.WithoutTags( "trigger", "projectile", "player" );
+		return Titanfall2CollisionQueries.Run( query, Titanfall2TraceMask.PlayerSolid );
+	}
 
 	SceneTraceResult TraceBoxHull( Vector3 start, Vector3 end, float halfWidth, float height )
 	{

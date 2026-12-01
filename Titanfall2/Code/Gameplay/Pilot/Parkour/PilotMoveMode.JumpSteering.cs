@@ -95,11 +95,11 @@ public sealed partial class Titanfall2PilotMoveMode
 				var passTrace = TracePilotHull( candidateOrigin, throughTarget );
 				if ( passTrace.StartedSolid || passTrace.Hit ) continue;
 
-				// Confirm this is a framed opening (solid sill below or lintel above the passage).
+				// Confirm this is a framed window opening (both solid sill below and lintel above).
 				var midPass = (candidateOrigin + throughTarget) * 0.5f;
 				var hasSill = TraceWallRay( midPass + Vector3.Up * 8f, midPass - Vector3.Up * 28f ).Hit;
 				var hasLintel = TraceWallRay( midPass + Vector3.Up * (Settings.CrouchHeight + 4f), midPass + Vector3.Up * (Settings.StandHeight + 28f) ).Hit;
-				if ( !hasSill && !hasLintel ) continue;
+				if ( !hasSill || !hasLintel ) continue;
 
 				if ( Titanfall2PilotWindowHintRules.TryComputeAdjustedVelocity(
 					origin, velocity, throughTarget, eyeFlat, Settings.Gravity, out var adjusted ) )

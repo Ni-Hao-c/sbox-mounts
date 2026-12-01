@@ -4,13 +4,24 @@
 /// </summary>
 internal static class Titanfall2PilotParkourRules
 {
-	// Retail 0x180202090 wall normal Z acceptance bounds.
+	// Retail 0x180202090 wall normal Z acceptance bounds and 0x1801F4370 sv_maxvelocity.
 	internal const float WallNormalMinZ = -0.35f;
 	internal const float WallNormalMaxZ = 0.7f;
 	internal const float WalkableNormalZ = 0.7f;
-	internal const float MaxHorizontalSpeed = 1200f;
+	internal const float MaxHorizontalSpeed = 12100f;
 	internal const float FallCushionTriggerSpeed = 480f;
 	internal const float FallCushionMaxLandingSpeed = 440f;
+
+	// Retail 0x180200200 skip_* landing-rejump ConVars.
+	internal const float SkipTime = 0.1f;
+	internal const float SkipJumpHeightFraction = 0.75f;
+	internal const float SkipSpeedRetain = 450f;
+	internal const float SkipSpeedReduce = 12f;
+
+	// Retail 0x18020E7E0 / 0x180202090 / 0x180201E50 wallrun ConVars.
+	internal const float WallrunAvoidWallTopDecel = 3000f;
+	internal const float WalkOffWallrunBlockTime = 0.5f;
+	internal const float AutoMantleMaxAngleCos = 0.6427876f; // cos(50 deg): automantle_maxangle_push / view.
 
 	/// <summary>Initial vertical speed to reach <paramref name="height"/> under <paramref name="gravity"/>.</summary>
 	internal static float JumpSpeedForHeight( float height, float gravity ) =>
@@ -131,15 +142,19 @@ internal static class Titanfall2PilotParkourRules
 		return tangent;
 	}
 
-	/// <summary>Prevents reattaching higher onto the same wall plane right after jumping off (retail 0x180202090).</summary>
+	/// <summary>
+	/// Prevents reattaching onto the same wall plane right after jumping off (retail 0x180202090 + 0x1801F0C60).
+	/// Active same-wall repel blocks the matching wall plane at any height without blocking other walls.
+	/// </summary>
 	internal static bool IsSameWallBlocked( bool hasPreviousWall, Vector3 prevNormal, Vector3 prevPos,
-		Vector3 candidateNormal, Vector3 candidatePos, in Titanfall2PilotSettings settings )
+		Vector3 candidateNormal, Vector3 candidatePos, in Titanfall2PilotSettings settings, bool sameWallRepelActive = false )
 	{
 		if ( !hasPreviousWall ) return false;
 		var prevFlat = prevNormal.WithZ( 0 );
 		var candFlat = candidateNormal.WithZ( 0 );
 		if ( prevFlat.LengthSquared < 0.0001f || candFlat.LengthSquared < 0.0001f ) return false;
 		if ( Vector3.Dot( prevFlat.Normal, candFlat.Normal ) <= settings.WallrunSameWallDot ) return false;
+		if ( sameWallRepelActive ) return true;
 
 		var distSq = (candidatePos - prevPos).WithZ( 0 ).LengthSquared;
 		if ( distSq <= settings.WallrunSameWallDist * settings.WallrunSameWallDist )
@@ -293,12 +308,12 @@ internal static class Titanfall2PilotParkourRules
 
 	/// <summary>
 	/// Retail 0x18020E7E0 top-edge check: when ascending with no runnable wall at origin.z + 32,
-	/// bleed upward velocity at 3 * gravity so the pilot levels off instead of snagging on the ledge.
+	/// bleed upward velocity at 3 * wallrun_avoid_wall_top_decel (3000) so the pilot levels off.
 	/// </summary>
-	internal static Vector3 ClampWallrunTopEdgeVelocity( Vector3 velocity, float gravity, float dt )
+	internal static Vector3 ClampWallrunTopEdgeVelocity( Vector3 velocity, float decel, float dt )
 	{
-		if ( velocity.z <= 0f || gravity <= 0f || dt <= 0f ) return velocity;
-		return velocity.WithZ( MathF.Max( velocity.z - 3f * gravity * dt, 0f ) );
+		if ( velocity.z <= 0f || decel <= 0f || dt <= 0f ) return velocity;
+		return velocity.WithZ( MathF.Max( velocity.z - 3f * decel * dt, 0f ) );
 	}
 
 	/// <summary>
@@ -441,11 +456,39 @@ internal static class Titanfall2PilotParkourRules
 		ComputeSlideJumpVelocity( velocity, hasActiveBoost: false, boostDelta: 0f, elapsedSinceSlideStart: SlideEarlyJumpCancelWindow, settings );
 
 	/// <summary>
-	/// Retail 0x180200200 slide-jump: when jumping with an active slide boost within 0.4s of slide entry,
-	/// cancel the recorded boost delta; if pre-cancel horizontal speed was in (0.85 * max, max), restore to max.
+	/// Retail 0x180200200 ground/slide jump impulse: applies skip_* height/speed adjustments when jumping
+	/// within skip_time (0.1s) of landing, then adds sqrt(2 * sv_gravity * jumpHeight) along groundNormal.
+	/// </summary>
+	internal static Vector3 ComputeGroundJumpVelocity( Vector3 velocity, Vector3 groundNormal, float jumpHeight,
+		bool isSkipping, in Titanfall2PilotSettings settings )
+	{
+		var next = velocity;
+		var effectiveHeight = MathF.Max( jumpHeight, 0f );
+		if ( isSkipping )
+		{
+			effectiveHeight *= SkipJumpHeightFraction;
+			var flatSq = next.x * next.x + next.y * next.y;
+			if ( flatSq > SkipSpeedRetain * SkipSpeedRetain )
+			{
+				var flatSpeed = MathF.Sqrt( flatSq );
+				var scale = MathF.Max( SkipSpeedRetain, flatSpeed - SkipSpeedReduce ) / flatSpeed;
+				next = new Vector3( next.x * scale, next.y * scale, next.z );
+			}
+		}
+
+		var normal = groundNormal.LengthSquared > 0.5f ? groundNormal.Normal : Vector3.Up;
+		var jumpSpeed = JumpSpeedForHeight( effectiveHeight, settings.WorldGravity );
+		next += normal * jumpSpeed;
+		return ClampHorizontal( next, MaxHorizontalSpeed );
+	}
+
+	/// <summary>
+	/// Retail 0x180200200 slide-jump: cancels the recorded slide boost within 0.4s only when not fully ducked
+	/// (m_duckState != 2); restores speeds inside (0.85 * slideMaxJumpSpeed, slideMaxJumpSpeed) to slideMaxJumpSpeed.
 	/// </summary>
 	internal static Vector3 ComputeSlideJumpVelocity( Vector3 velocity, bool hasActiveBoost, float boostDelta,
-		float elapsedSinceSlideStart, in Titanfall2PilotSettings settings )
+		float elapsedSinceSlideStart, in Titanfall2PilotSettings settings, bool fullyDucked = false,
+		bool isSkipping = false, Vector3 groundNormal = default )
 	{
 		var next = velocity;
 		var flat = next.WithZ( 0 );
@@ -454,7 +497,7 @@ internal static class Titanfall2PilotParkourRules
 		{
 			var preSpeed = MathF.Sqrt( speedSq );
 			var currentSpeed = preSpeed;
-			if ( elapsedSinceSlideStart < SlideEarlyJumpCancelWindow && boostDelta > 0f )
+			if ( !fullyDucked && elapsedSinceSlideStart < SlideEarlyJumpCancelWindow && boostDelta > 0f )
 			{
 				var cancelled = MathF.Max( preSpeed - boostDelta, 0f );
 				var scale = cancelled / preSpeed;
@@ -468,8 +511,43 @@ internal static class Titanfall2PilotParkourRules
 				next *= jumpMax / currentSpeed;
 		}
 
-		var jumpZ = JumpSpeedForHeight( settings.SlideJumpHeight, settings.WorldGravity );
-		return ClampHorizontal( next.WithZ( 0 ), MaxHorizontalSpeed ).WithZ( MathF.Max( jumpZ, next.z ) );
+		return ComputeGroundJumpVelocity( next, groundNormal, settings.SlideJumpHeight, isSkipping, settings );
+	}
+
+	/// <summary>
+	/// Retail 0x18020CC30 ground-plane projection: maps horizontal movement velocity onto groundNormal
+	/// while preserving 3D speed magnitude so slopes do not inflate travel distance.
+	/// </summary>
+	internal static Vector3 ProjectVelocityToGroundPlane( Vector3 velocity, Vector3 groundNormal )
+	{
+		var flat = velocity.WithZ( 0 );
+		var speedSq = flat.LengthSquared;
+		if ( speedSq < 0.0001f || groundNormal.LengthSquared < 0.5f ) return flat;
+		var n = groundNormal.Normal;
+		if ( n.z <= 0.001f || n.z >= 0.9999f ) return flat;
+
+		var projected = new Vector3( flat.x * n.z, flat.y * n.z, -(flat.x * n.x + flat.y * n.y) );
+		var projSq = projected.LengthSquared;
+		if ( projSq < 0.0001f ) return flat;
+		return projected * MathF.Sqrt( speedSq / projSq );
+	}
+
+	/// <summary>
+	/// Lossless inverse of <see cref="ProjectVelocityToGroundPlane"/>: recovers the horizontal
+	/// movement-plane velocity whose slope projection equals the body's in-plane velocity.
+	/// </summary>
+	internal static Vector3 UnprojectVelocityFromGroundPlane( Vector3 velocity, Vector3 groundNormal )
+	{
+		var flat = velocity.WithZ( 0 );
+		var flatSq = flat.LengthSquared;
+		if ( flatSq < 0.0001f || groundNormal.LengthSquared < 0.5f ) return flat;
+		var n = groundNormal.Normal;
+		if ( n.z <= 0.001f || n.z >= 0.9999f ) return flat;
+
+		var inPlane = velocity - n * Vector3.Dot( velocity, n );
+		var inPlaneSq = inPlane.LengthSquared;
+		if ( inPlaneSq < 0.0001f ) return Vector3.Zero;
+		return flat * MathF.Sqrt( inPlaneSq / flatSq );
 	}
 
 	// Measured in retail pov_pete_core.mdl at 30 fps. Level's root rises 58.1112u;
@@ -603,9 +681,8 @@ internal static class Titanfall2PilotParkourRules
 	}
 
 	/// <summary>
-	/// Adapted slide camera roll, not a verified reproduction of the full native camera pipeline:
-	/// Tilts up to slide_viewTiltSide (15 deg) when looking across the slide direction, scaled by speed/400,
-	/// plus a subtle -2.5 deg tactical lean when sliding straight forward so the slide feels immediately grounded.
+	/// Retail 0x1802C1970 slide camera roll: tilts up to slide_viewTiltSide (15 deg) when looking across
+	/// the slide direction, scaled by speed / slide_viewTiltPlayerSpeed (400), with zero roll straight ahead.
 	/// </summary>
 	internal static float ComputeSlideCameraRoll( Vector3 cameraRight, Vector3 slideDir, float speed, float adsBlend, in Titanfall2PilotSettings settings )
 	{
@@ -618,9 +695,7 @@ internal static class Titanfall2PilotParkourRules
 			: 1f;
 		var adsScale = 1f - Math.Clamp( adsBlend, 0f, 1f ) * 0.85f;
 		var sideDot = Vector3.Dot( rightFlat.Normal, slideFlat.Normal );
-		var sideTilt = -sideDot * settings.SlideViewTiltSide * speedFactor;
-		var forwardBias = -2.5f * (1f - MathF.Abs( sideDot )) * speedFactor;
-		return (sideTilt + forwardBias) * adsScale;
+		return -sideDot * settings.SlideViewTiltSide * speedFactor * adsScale;
 	}
 
 	/// <summary>
@@ -660,26 +735,11 @@ internal static class Titanfall2PilotParkourRules
 		return combined * settings.SprintTiltMaxRoll * blend * adsScale;
 	}
 
-	/// <summary>Computes dynamic FOV multiplier for sliding (pilot_mp slideFOVScale = 1.1) and high-speed parkour.</summary>
+	/// <summary>Retail pilot_mp.set dynamic FOV multiplier: applies slideFOVScale (1.1) while sliding only, suppressed in ADS.</summary>
 	internal static float ComputeTargetFovScale( bool isSliding, bool isWallrunning, float horizontalSpeed, float adsBlend, in Titanfall2PilotSettings settings )
 	{
 		var adsScale = 1f - Math.Clamp( adsBlend, 0f, 1f );
-		var target = 1f;
-		if ( isSliding )
-		{
-			var speedT = Math.Clamp( horizontalSpeed / MathF.Max( 1f, settings.SlideSpeedBoostCap ), 0.4f, 1f );
-			target = float.Lerp( 1f, settings.SlideFovScale, speedT );
-		}
-		else if ( isWallrunning )
-		{
-			var speedT = Math.Clamp( (horizontalSpeed - settings.SprintSpeed) / MathF.Max( 1f, settings.WallrunMaxSpeedHorizontal - settings.SprintSpeed ), 0f, 1f );
-			target = 1f + 0.06f * speedT;
-		}
-		else if ( horizontalSpeed > settings.SprintSpeed + 40f )
-		{
-			var speedT = Math.Clamp( (horizontalSpeed - settings.SprintSpeed - 40f) / 300f, 0f, 1f );
-			target = 1f + 0.05f * speedT;
-		}
+		var target = isSliding ? settings.SlideFovScale : 1f;
 		return float.Lerp( 1f, target, adsScale );
 	}
 
@@ -783,3 +843,100 @@ internal readonly record struct Titanfall2ThirdPersonBodyPose(
 	float PitchDegrees,
 	float RollDegrees,
 	Vector3? FacingDirection );
+
+/// <summary>
+/// Retail client.dll 0x1801F5500 m_duckState machine (0=Standing, 1=Ducking, 2=Ducked, 3=Unducking).
+/// Normal duck takes 400ms, slide duck takes 200ms, unduck takes 200ms.
+/// </summary>
+internal struct Titanfall2PilotDuckState
+{
+	internal const int Standing = 0;
+	internal const int Ducking = 1;
+	internal const int Ducked = 2;
+	internal const int Unducking = 3;
+
+	internal const float NormalDuckDuration = 0.4f;
+	internal const float SlideDuckDuration = 0.2f;
+	internal const float UnduckDuration = 0.2f;
+
+	float _duration;
+	float _remaining;
+
+	internal int State { get; private set; }
+	internal bool IsFullyDucked => State == Ducked;
+	internal bool IsDuckingOrDucked => State is Ducking or Ducked;
+
+	internal void Reset( bool alreadyDucked = false )
+	{
+		State = alreadyDucked ? Ducked : Standing;
+		_duration = 0f;
+		_remaining = 0f;
+	}
+
+	internal void OnSlideStarted()
+	{
+		if ( State == Ducked ) return;
+		if ( State == Ducking )
+		{
+			_duration = SlideDuckDuration;
+			_remaining = MathF.Min( _remaining, SlideDuckDuration );
+			return;
+		}
+		var progress = State == Unducking
+			? Math.Clamp( (UnduckDuration - _remaining) / UnduckDuration, 0f, 1f )
+			: 1f;
+		State = Ducking;
+		_duration = SlideDuckDuration;
+		_remaining = progress * SlideDuckDuration;
+	}
+
+	internal void Step( bool wantsDuck, bool isSliding, float dt )
+	{
+		var step = MathF.Max( dt, 0f );
+		if ( wantsDuck )
+		{
+			if ( State == Standing )
+			{
+				State = Ducking;
+				_duration = isSliding ? SlideDuckDuration : NormalDuckDuration;
+				_remaining = _duration;
+			}
+			else if ( State == Unducking )
+			{
+				var progress = Math.Clamp( (UnduckDuration - _remaining) / UnduckDuration, 0f, 1f );
+				State = Ducking;
+				_duration = isSliding ? SlideDuckDuration : NormalDuckDuration;
+				_remaining = progress * _duration;
+			}
+
+			if ( State == Ducking )
+			{
+				_remaining = MathF.Max( 0f, _remaining - step );
+				if ( _remaining <= 0f )
+					State = Ducked;
+			}
+			return;
+		}
+
+		if ( State == Ducked )
+		{
+			State = Unducking;
+			_duration = UnduckDuration;
+			_remaining = UnduckDuration;
+		}
+		else if ( State == Ducking )
+		{
+			var duckedFraction = _duration > 0.001f ? Math.Clamp( 1f - _remaining / _duration, 0f, 1f ) : 1f;
+			State = Unducking;
+			_duration = UnduckDuration;
+			_remaining = duckedFraction * UnduckDuration;
+		}
+
+		if ( State == Unducking )
+		{
+			_remaining = MathF.Max( 0f, _remaining - step );
+			if ( _remaining <= 0f )
+				State = Standing;
+		}
+	}
+}

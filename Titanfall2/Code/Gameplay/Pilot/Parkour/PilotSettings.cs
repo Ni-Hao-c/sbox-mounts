@@ -19,6 +19,7 @@ public readonly record struct Titanfall2PilotSettings
 	public float WalkSpeed { get; init; }
 	public float SprintSpeed { get; init; }
 	public float CrouchSpeed { get; init; }
+	public float HullWidth { get; init; }
 	public float StandHeight { get; init; }
 	public float StandViewHeight { get; init; }
 	public float CrouchHeight { get; init; }
@@ -69,6 +70,7 @@ public readonly record struct Titanfall2PilotSettings
 	public float WallrunRepelTime { get; init; }
 	public float WallrunMaxViewTilt { get; init; }
 	public float WallrunViewTiltSpeed { get; init; }
+	public float WallrunViewTiltPredictTime { get; init; }
 
 	// Slide & slide-hop (pilot_base.set / pilot_mp.set + client.dll slide* defaults).
 	public float SlideRequiredStartSpeed { get; init; }
@@ -145,6 +147,7 @@ public readonly record struct Titanfall2PilotSettings
 		WalkSpeed = 173.5f,
 		SprintSpeed = 260f,
 		CrouchSpeed = 80f,
+		HullWidth = 32f,
 		StandHeight = 72f,
 		StandViewHeight = 60f,
 		CrouchHeight = 47f,
@@ -191,6 +194,7 @@ public readonly record struct Titanfall2PilotSettings
 		WallrunRepelTime = 0.22f,
 		WallrunMaxViewTilt = 15f,
 		WallrunViewTiltSpeed = 6.0f,
+		WallrunViewTiltPredictTime = 0.25f,
 		SlideRequiredStartSpeed = 200f,
 		SlideMaxAngleDot = 0.6f,
 		SlideBoostCooldown = 2.0f,
@@ -202,7 +206,7 @@ public readonly record struct Titanfall2PilotSettings
 		SlideVelocityDecay = 0.7f,
 		SlideStopSpeed = 125f,
 		SlideMaxStopSpeed = 350f,
-		SlideJumpMaxSpeed = 400f,
+		SlideJumpMaxSpeed = 350f,
 		SlideJumpHeight = 50f,
 		SlideFovScale = 1.1f,
 		SlideFovLerpInTime = 0.25f,
@@ -286,10 +290,11 @@ public readonly record struct Titanfall2PilotSettings
 			CrouchSpeed = CrouchFloat( "speed", settings.CrouchSpeed, 30f, 300f ),
 			AirSpeed = GlobalFloat( "airSpeed", settings.AirSpeed, 10f, 300f ),
 			AirAcceleration = GlobalFloat( "airAcceleration", settings.AirAcceleration, 50f, 2500f ),
-			StandHeight = TryParseVectorZ( stand, "hull_max", out var sh ) ? Math.Clamp( sh, 40f, 120f ) : settings.StandHeight,
-			StandViewHeight = TryParseVectorZ( stand, "viewheight", out var svh ) ? Math.Clamp( svh, 30f, 100f ) : settings.StandViewHeight,
-			CrouchHeight = TryParseVectorZ( crouch, "hull_max", out var ch ) ? Math.Clamp( ch, 24f, 70f ) : settings.CrouchHeight,
-			CrouchViewHeight = TryParseVectorZ( crouch, "viewheight", out var cvh ) ? Math.Clamp( cvh, 16f, 60f ) : settings.CrouchViewHeight,
+			HullWidth = TryParseVectorComponent( stand, "hull_max", 0, out var hw ) ? Math.Clamp( hw * 2f, 16f, 48f ) : settings.HullWidth,
+			StandHeight = TryParseVectorComponent( stand, "hull_max", 2, out var sh ) ? Math.Clamp( sh, 40f, 120f ) : settings.StandHeight,
+			StandViewHeight = TryParseVectorComponent( stand, "viewheight", 2, out var svh ) ? Math.Clamp( svh, 30f, 100f ) : settings.StandViewHeight,
+			CrouchHeight = TryParseVectorComponent( crouch, "hull_max", 2, out var ch ) ? Math.Clamp( ch, 24f, 70f ) : settings.CrouchHeight,
+			CrouchViewHeight = TryParseVectorComponent( crouch, "viewheight", 2, out var cvh ) ? Math.Clamp( cvh, 16f, 60f ) : settings.CrouchViewHeight,
 			ViewModelDuckOffset = GlobalFloat( "viewmodelDuckOffset", settings.ViewModelDuckOffset, -16f, 16f ),
 			SprintViewOffset = GlobalFloat( "sprintViewOffset", settings.SprintViewOffset, -16f, 8f ),
 			SprintStartFastDuration = GlobalFloat( "sprintStartFastDuration", settings.SprintStartFastDuration, 0.05f, 1.5f ),
@@ -319,7 +324,7 @@ public readonly record struct Titanfall2PilotSettings
 			WallrunJumpInputDirSpeed = GlobalFloat( "wallrunJumpInputDirSpeed", settings.WallrunJumpInputDirSpeed, 0f, 300f ),
 			SlideDecel = GlobalFloat( "slidedecel", settings.SlideDecel, 5f, 600f ),
 			SlideVelocityDecay = GlobalFloat( "slidevelocitydecay", settings.SlideVelocityDecay, 0.1f, 0.99f ),
-			SlideJumpMaxSpeed = GlobalFloat( "slideJumpMaxSpeed", settings.SlideJumpMaxSpeed, 150f, 800f ),
+			SlideJumpMaxSpeed = GlobalFloat( "slideMaxJumpSpeed", settings.SlideJumpMaxSpeed, 150f, 800f ),
 			SlideFovScale = GlobalFloat( "slideFOVScale", settings.SlideFovScale, 1f, 1.35f ),
 			SlideFovLerpInTime = GlobalFloat( "slideFOVLerpInTime", settings.SlideFovLerpInTime, 0.05f, 1f ),
 			SlideFovLerpOutTime = GlobalFloat( "slideFOVLerpOutTime", settings.SlideFovLerpOutTime, 0.05f, 1f ),
@@ -464,13 +469,13 @@ public readonly record struct Titanfall2PilotSettings
 			&& float.IsFinite( value );
 	}
 
-	static bool TryParseVectorZ( Dictionary<string, string> table, string key, out float z )
+	static bool TryParseVectorComponent( Dictionary<string, string> table, string key, int axis, out float value )
 	{
-		z = 0f;
+		value = 0f;
 		if ( !table.TryGetValue( key, out var raw ) ) return false;
 		var parts = raw.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
 		return parts.Length == 3
-			&& float.TryParse( parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out z )
-			&& float.IsFinite( z );
+			&& float.TryParse( parts[axis], NumberStyles.Float, CultureInfo.InvariantCulture, out value )
+			&& float.IsFinite( value );
 	}
 }

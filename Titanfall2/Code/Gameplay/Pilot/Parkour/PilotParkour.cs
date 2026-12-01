@@ -603,12 +603,17 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 			_sprintCameraBlend = MathX.Lerp( _sprintCameraBlend, targetSprint, Math.Clamp( sprintStep, 0f, 1f ), true );
 		}
 
-		// 1. Target camera roll from wallrun, wallhang, slide, or sprint (retail 0x1802c1970 + sprinttiltMaxRoll).
+		// 1. Target camera roll from wallrun (active or 0.25s predicted), wallhang, slide, or sprint (retail 0x1802c1970).
 		var targetRoll = 0f;
 		var rollRate = Settings.WallrunViewTiltSpeed * 2.2f;
-		if ( IsWallrunning && WallNormal.LengthSquared > 0.25f )
+		var wallTiltNormal = IsWallrunning && WallNormal.LengthSquared > 0.25f
+			? WallNormal
+			: !IsWallhanging && !IsMantling && mode.Wallrun.PredictedWallNormal.LengthSquared > 0.25f
+				? mode.Wallrun.PredictedWallNormal
+				: Vector3.Zero;
+		if ( wallTiltNormal.LengthSquared > 0.25f )
 		{
-			targetRoll = Titanfall2PilotParkourRules.ComputeWallrunCameraRoll( view.Rotation.Right, WallNormal, adsBlend, Settings );
+			targetRoll = Titanfall2PilotParkourRules.ComputeWallrunCameraRoll( view.Rotation.Right, wallTiltNormal, adsBlend, Settings );
 			rollRate = Settings.WallrunViewTiltSpeed * 2.2f;
 		}
 		else if ( IsWallhanging && WallNormal.LengthSquared > 0.25f )
@@ -698,7 +703,10 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		}
 		var crouched = _controller.IsDucking;
 		var fraction = _cameraDuck.Sample( Time.NowDouble, crouched, fastDown: mode.Slide.IsActive );
-		var heightGap = _controller.BodyHeight - _controller.DuckedHeight - (_controller.HideBodyInFirstPerson ? 0 : 8f);
+		var standEye = _controller.BodyHeight - _controller.EyeDistanceFromTop;
+		var duckEyeFromTop = _controller.DuckedEyeDistanceFromTop ?? (_controller.EyeDistanceFromTop - (_controller.HideBodyInFirstPerson ? 0f : 8f));
+		var duckEye = _controller.DuckedHeight - duckEyeFromTop;
+		var heightGap = standEye - duckEye;
 		var offset = heightGap * ((crouched ? 1f : 0f) - fraction);
 		if ( MathF.Abs( offset ) < 0.01f ) return fraction;
 		var desired = view.Position + Vector3.Up * offset;

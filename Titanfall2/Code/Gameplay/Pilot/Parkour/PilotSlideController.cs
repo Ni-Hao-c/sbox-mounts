@@ -33,7 +33,7 @@ internal sealed class Titanfall2PilotSlideController
 		var body = host.Controller.Body;
 		var canBoost = _sinceStart > settings.SlideBoostCooldown;
 		var support = host.Controller.IsOnGround ? host.Controller.GroundVelocity : Vector3.Zero;
-		var relative = body.Velocity - support;
+		var relative = host.UnprojectFromGroundPlane( body.Velocity - support );
 		var priorSpeed = relative.WithZ( 0 ).Length;
 		var (nextVel, boosted) = Titanfall2PilotParkourRules.ApplySlideBoost( relative, canBoost, settings );
 		// Retail 0x18020af70 records the active boost flag whenever off cooldown and stores the actual speed delta.
@@ -41,8 +41,9 @@ internal sealed class Titanfall2PilotSlideController
 		BoostDelta = boosted ? MathF.Max( 0f, nextVel.WithZ( 0 ).Length - priorSpeed ) : 0f;
 		// Retail starts the cooldown on every successful slide entry, including unboosted landings.
 		_sinceStart = 0f;
-		body.Velocity = nextVel + support;
+		body.Velocity = host.Controller.IsOnGround ? host.ProjectToGroundPlane( nextVel ) : nextVel + support;
 		IsActive = true;
+		host.OnSlideStarted();
 		host.ClearDuckBuffer();
 		Direction = nextVel.WithZ( 0 ).LengthSquared > 1f ? nextVel.WithZ( 0 ).Normal : host.EyeForwardFlat();
 		if ( boosted )
@@ -76,8 +77,9 @@ internal sealed class Titanfall2PilotSlideController
 		var wishMagnitude = host.WishDir.Length;
 		var maxWishSpeed = wishMagnitude > 0.0001f
 			? host.Controller.WishVelocity.WithZ( 0 ).Length / wishMagnitude : host.Settings.CrouchSpeed;
+		var relative = host.UnprojectFromGroundPlane( body.Velocity - host.Controller.GroundVelocity );
 		var (nextVel, keepSliding) = Titanfall2PilotParkourRules.StepSlideVelocity(
-			body.Velocity - host.Controller.GroundVelocity, host.Controller.GroundNormal, host.WishDir, wantsStop, host.Settings, dt, maxWishSpeed );
+			relative, host.Controller.GroundNormal, host.WishDir, wantsStop, host.Settings, dt, maxWishSpeed );
 		body.Velocity = host.ProjectToGroundPlane( nextVel );
 		if ( nextVel.WithZ( 0 ).LengthSquared > 1f )
 			Direction = nextVel.WithZ( 0 ).Normal;
