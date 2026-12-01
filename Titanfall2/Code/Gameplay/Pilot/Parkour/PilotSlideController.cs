@@ -6,6 +6,9 @@ internal sealed class Titanfall2PilotSlideController
 	internal bool IsActive { get; private set; }
 	internal Vector3 Direction { get; private set; }
 	internal float Blend { get; set; }
+	internal bool HasActiveBoost { get; private set; }
+	internal float BoostDelta { get; private set; }
+	internal float ElapsedSinceStart => _sinceStart;
 
 	TimeSince _sinceStart = 10f;
 
@@ -14,6 +17,14 @@ internal sealed class Titanfall2PilotSlideController
 		IsActive = false;
 		Direction = Vector3.Zero;
 		Blend = 0f;
+		HasActiveBoost = false;
+		BoostDelta = 0f;
+	}
+
+	internal void ConsumeBoost()
+	{
+		HasActiveBoost = false;
+		BoostDelta = 0f;
 	}
 
 	internal void Start( Titanfall2PilotMoveMode host )
@@ -22,7 +33,12 @@ internal sealed class Titanfall2PilotSlideController
 		var body = host.Controller.Body;
 		var canBoost = _sinceStart > settings.SlideBoostCooldown;
 		var support = host.Controller.IsOnGround ? host.Controller.GroundVelocity : Vector3.Zero;
-		var (nextVel, boosted) = Titanfall2PilotParkourRules.ApplySlideBoost( body.Velocity - support, canBoost, settings );
+		var relative = body.Velocity - support;
+		var priorSpeed = relative.WithZ( 0 ).Length;
+		var (nextVel, boosted) = Titanfall2PilotParkourRules.ApplySlideBoost( relative, canBoost, settings );
+		// Retail 0x18020af70 records the active boost flag whenever off cooldown and stores the actual speed delta.
+		HasActiveBoost = canBoost;
+		BoostDelta = boosted ? MathF.Max( 0f, nextVel.WithZ( 0 ).Length - priorSpeed ) : 0f;
 		// Retail starts the cooldown on every successful slide entry, including unboosted landings.
 		_sinceStart = 0f;
 		body.Velocity = nextVel + support;
@@ -41,6 +57,8 @@ internal sealed class Titanfall2PilotSlideController
 	{
 		if ( !IsActive ) return;
 		IsActive = false;
+		HasActiveBoost = false;
+		BoostDelta = 0f;
 		if ( playStopSound ) host.Parkour?.PlayMovementSound( host.Settings.SoundSlideStop1P );
 	}
 

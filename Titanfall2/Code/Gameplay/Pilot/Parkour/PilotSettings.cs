@@ -24,6 +24,10 @@ public readonly record struct Titanfall2PilotSettings
 	public float CrouchHeight { get; init; }
 	public float CrouchViewHeight { get; init; }
 	public float ViewModelDuckOffset { get; init; }
+	public float SprintViewOffset { get; init; }
+	public float SprintStartFastDuration { get; init; }
+	public float SprintEndDuration { get; init; }
+	public float SprintTiltMaxRoll { get; init; }
 	public float StepHeight { get; init; }
 
 	// Jump, coyote grace, air strafing & double jump.
@@ -78,6 +82,7 @@ public readonly record struct Titanfall2PilotSettings
 	public float SlideVelocityDecay { get; init; }
 	public float SlideStopSpeed { get; init; }
 	public float SlideMaxStopSpeed { get; init; }
+	public float SlideJumpMaxSpeed { get; init; }
 	public float SlideJumpHeight { get; init; }
 	public float SlideFovScale { get; init; }
 	public float SlideFovLerpInTime { get; init; }
@@ -145,6 +150,10 @@ public readonly record struct Titanfall2PilotSettings
 		CrouchHeight = 47f,
 		CrouchViewHeight = 32f,
 		ViewModelDuckOffset = -0.75f,
+		SprintViewOffset = -6f,
+		SprintStartFastDuration = 0.2f,
+		SprintEndDuration = 0.15f,
+		SprintTiltMaxRoll = 2f,
 		StepHeight = 18f,
 		JumpHeight = 60f,
 		JumpGracePeriod = 0.2f,
@@ -193,6 +202,7 @@ public readonly record struct Titanfall2PilotSettings
 		SlideVelocityDecay = 0.7f,
 		SlideStopSpeed = 125f,
 		SlideMaxStopSpeed = 350f,
+		SlideJumpMaxSpeed = 400f,
 		SlideJumpHeight = 50f,
 		SlideFovScale = 1.1f,
 		SlideFovLerpInTime = 0.25f,
@@ -274,11 +284,17 @@ public readonly record struct Titanfall2PilotSettings
 			WalkSpeed = StandFloat( "speed", settings.WalkSpeed, 60f, 600f ),
 			SprintSpeed = StandFloat( "sprintspeed", settings.SprintSpeed, 100f, 800f ),
 			CrouchSpeed = CrouchFloat( "speed", settings.CrouchSpeed, 30f, 300f ),
+			AirSpeed = GlobalFloat( "airSpeed", settings.AirSpeed, 10f, 300f ),
+			AirAcceleration = GlobalFloat( "airAcceleration", settings.AirAcceleration, 50f, 2500f ),
 			StandHeight = TryParseVectorZ( stand, "hull_max", out var sh ) ? Math.Clamp( sh, 40f, 120f ) : settings.StandHeight,
 			StandViewHeight = TryParseVectorZ( stand, "viewheight", out var svh ) ? Math.Clamp( svh, 30f, 100f ) : settings.StandViewHeight,
 			CrouchHeight = TryParseVectorZ( crouch, "hull_max", out var ch ) ? Math.Clamp( ch, 24f, 70f ) : settings.CrouchHeight,
 			CrouchViewHeight = TryParseVectorZ( crouch, "viewheight", out var cvh ) ? Math.Clamp( cvh, 16f, 60f ) : settings.CrouchViewHeight,
 			ViewModelDuckOffset = GlobalFloat( "viewmodelDuckOffset", settings.ViewModelDuckOffset, -16f, 16f ),
+			SprintViewOffset = GlobalFloat( "sprintViewOffset", settings.SprintViewOffset, -16f, 8f ),
+			SprintStartFastDuration = GlobalFloat( "sprintStartFastDuration", settings.SprintStartFastDuration, 0.05f, 1.5f ),
+			SprintEndDuration = GlobalFloat( "sprintEndDuration", settings.SprintEndDuration, 0.05f, 1.5f ),
+			SprintTiltMaxRoll = GlobalFloat( "sprinttiltMaxRoll", settings.SprintTiltMaxRoll, 0f, 15f ),
 			StepHeight = GlobalFloat( "stepheight", settings.StepHeight, 4f, 36f ),
 			ZiplineSpeed = GlobalFloat( "ziplineSpeed", settings.ZiplineSpeed, 50f, 1600f ),
 			HoverTightnessVertical = GlobalFloat( "hoverTightnessVertical", settings.HoverTightnessVertical, 0.001f, 1f ),
@@ -303,6 +319,7 @@ public readonly record struct Titanfall2PilotSettings
 			WallrunJumpInputDirSpeed = GlobalFloat( "wallrunJumpInputDirSpeed", settings.WallrunJumpInputDirSpeed, 0f, 300f ),
 			SlideDecel = GlobalFloat( "slidedecel", settings.SlideDecel, 5f, 600f ),
 			SlideVelocityDecay = GlobalFloat( "slidevelocitydecay", settings.SlideVelocityDecay, 0.1f, 0.99f ),
+			SlideJumpMaxSpeed = GlobalFloat( "slideJumpMaxSpeed", settings.SlideJumpMaxSpeed, 150f, 800f ),
 			SlideFovScale = GlobalFloat( "slideFOVScale", settings.SlideFovScale, 1f, 1.35f ),
 			SlideFovLerpInTime = GlobalFloat( "slideFOVLerpInTime", settings.SlideFovLerpInTime, 0.05f, 1f ),
 			SlideFovLerpOutTime = GlobalFloat( "slideFOVLerpOutTime", settings.SlideFovLerpOutTime, 0.05f, 1f ),

@@ -63,6 +63,11 @@ public partial class Titanfall2Mount
 			hoverLoader.Tags.Add( "item" ); hoverLoader.Tags.Add( "equipment" );
 			hoverLoader.Tags.Add( "pilot" ); hoverLoader.Tags.Add( "passive" );
 			catalog.Add( new( ResourceType.PrefabFile, "entities/items/pilot_hover_kit", hoverLoader ) );
+
+			var wallhangLoader = new Titanfall2PilotWallhangPrefabLoader( packModel );
+			wallhangLoader.Tags.Add( "item" ); wallhangLoader.Tags.Add( "equipment" );
+			wallhangLoader.Tags.Add( "pilot" ); wallhangLoader.Tags.Add( "passive" );
+			catalog.Add( new( ResourceType.PrefabFile, "entities/items/pilot_wallhang_kit", wallhangLoader ) );
 		}
 		var ziplineLoader = new Titanfall2PilotZiplinePrefabLoader();
 		ziplineLoader.Tags.Add( "pilot" ); ziplineLoader.Tags.Add( "zipline" );

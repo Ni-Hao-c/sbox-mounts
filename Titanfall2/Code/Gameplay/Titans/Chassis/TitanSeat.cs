@@ -118,17 +118,9 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	public string StatusMessage => _messageTime > 0 ? _message : null;
 	internal PlayerController LocalPilot => GetOccupant() is { IsProxy: false } pilot ? pilot
 		: BoardingPilot is { IsProxy: false } boarding ? boarding : null;
-	BaseInventoryComponent _pausedInventory;
-	BaseCombatWeapon _pausedWeapon;
-	bool _previousPumping;
-	bool _previousViewEnabled;
-	bool _capturedView;
 	[Sync( SyncFlags.FromHost )] PlayerController BoardingPilot { get; set; }
-	PlayerController _seatedPilot;
 	GameObject _hud;
 	GameObject _cockpitView;
-	PlayerController _viewPilot;
-	bool _previousThirdPerson;
 	TimeUntil _dashTime;
 	bool _phaseDashActive;
 	float _hoverOriginZ;
@@ -138,7 +130,6 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	string _message;
 	Vector3 _dashDirection;
 	float _verticalVelocity;
-	bool _pausedAiNavigation;
 	bool _hasInterceptedInput;
 	bool _cockpitInputYielded;
 	Titanfall2TitanCockpitInput _interceptedInput;
@@ -173,8 +164,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		BoardingPilot = pilot;
 		SeatSerial++;
 		EmbarkRemaining = TransitionDuration;
-		PauseInventory( pilot );
-		PauseAiNavigation();
+		EnsureSession( pilot );
 		SetMessage( "正在登乘 · 建立神经连接", 3 );
 		return true;
 	}
@@ -194,7 +184,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		if ( !Networking.IsHost || IsProxy ) return;
 		if ( !BoardingPilot.IsValid() )
 		{
-			if ( EmbarkRemaining > 0 ) { SeatSerial++; EndBoardingAnimation(); RestoreInventory(); RestoreAiNavigation(); }
+			if ( EmbarkRemaining > 0 ) { SeatSerial++; EndSession( stopLocomotion: false ); }
 			BoardingPilot = null;
 			EmbarkRemaining = 0;
 			return;
@@ -211,8 +201,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		EndBoardingAnimation();
 		BoardingPilot = null;
 		SeatSerial++;
-		_seatedPilot = pilot;
-		PauseAiNavigation();
+		EnsureSession( pilot );
 		SeatPosition.GetOrAddComponent<Titanfall2TitanSeatEscape>().Seat = this;
 		// SitMoveMode owns physics transitions. Do not disable a body while Walk still ticks.
 		pilot.GameObject.GetOrAddComponent<Sandbox.Movement.SitMoveMode>().Enabled = true;
@@ -222,25 +211,6 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_verticalVelocity = 0;
 		if ( AlignWithPilot ) Actor.Leader = pilot.GameObject;
 		SetMessage( "神经连接完成 · 使用键离舱 · U 弹射", 4 );
-	}
-
-	void PauseAiNavigation()
-	{
-		if ( !Actor.IsValid() ) return;
-		if ( Actor.Movement.IsValid() ) { Actor.Movement.Stop(); Actor.Movement.Enabled = false; }
-		if ( Actor.Agent.IsValid() ) { Actor.Agent.Stop(); Actor.Agent.Enabled = false; }
-		_pausedAiNavigation = true;
-	}
-
-	void RestoreAiNavigation()
-	{
-		if ( !_pausedAiNavigation ) return;
-		_pausedAiNavigation = false;
-		if ( !Actor.IsValid() || Actor.Dead ) return;
-		if ( Actor.Agent.IsValid() && Actor.NavigationMode == Titanfall2Npc.Navigation.Ground && Actor.MoveSpeed > 0 )
-			Actor.Agent.Enabled = true;
-		if ( Actor.Movement.IsValid() && Actor.UsesEngineSchedules )
-			Actor.Movement.Enabled = true;
 	}
 
 	internal void BeginFlightCoreHover()
@@ -288,11 +258,10 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		{
 			_hasInterceptedInput = false;
 			_cockpitInputYielded = false;
-			if ( !BoardingPilot.IsValid() ) RestoreInventory();
+			if ( !BoardingPilot.IsValid() && _session is not null ) EndSession( stopLocomotion: false );
 			return;
 		}
-		_seatedPilot = pilot;
-		PauseInventory( pilot );
+		EnsureSession( pilot );
 		if ( pilot.Mode is not Sandbox.Movement.SitMoveMode ) return;
 		if ( Actor.IsInTermination )
 		{
@@ -446,7 +415,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		}
 		IsDriving = false;
 		DriveVelocity = Vector3.Zero;
-		PauseAiNavigation();
+		EnsureSession( pilot );
 		var kit = Actor.GetComponent<Titanfall2TitanKit>();
 		var turnScale = kit.IsValid() ? kit.CurrentTurnRateMultiplier : 1f;
 		var angles = pilot.EyeAngles;
@@ -675,16 +644,10 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		pilot.GameObject.SetParent( null, true );
 		pilot.WorldPosition = exit;
 		pilot.EyeAngles = look;
-		RestoreInventory();
-		_seatedPilot = null;
 		SeatSerial++;
 		_reentryDelay = 1.65f;
-		StopDriveLocomotion( releaseStance: true );
 		Actor?.GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
-		_dashTime = 0;
-		_phaseDashActive = false;
-		_verticalVelocity = 0;
-		RestoreAiNavigation();
+		EndSession( stopLocomotion: true );
 		return true;
 	}
 
@@ -710,14 +673,8 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		pilot.GameObject.SetParent( null, true );
 		pilot.WorldPosition = exit;
 		pilot.EyeAngles = look;
-		RestoreInventory();
-		_seatedPilot = null;
 		SeatSerial++;
-		StopDriveLocomotion( releaseStance: true );
-		_dashTime = 0;
-		_phaseDashActive = false;
-		_verticalVelocity = 0;
-		RestoreAiNavigation();
+		EndSession( stopLocomotion: true );
 		var speed = 1500f + Random.Shared.NextSingle() * 200f;
 		if ( Actor.Role == Titanfall2Npc.FrontierRole.NukeTitan ) speed += 400;
 		var gravityScale = pilot.Body.IsValid() && float.IsFinite( pilot.Body.GravityScale ) ? MathF.Max( 0, pilot.Body.GravityScale ) : 1;
@@ -740,38 +697,6 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	void Sandbox.Movement.ISitTarget.AskToLeave( PlayerController player ) { if ( _entryGrace <= 0 ) TryDisembark( player ); }
 	public override bool CanLeave( PlayerController player ) => TryFindExit( player, out _ );
 	public new void Eject( PlayerController player ) => TryDisembark( player, emergency: true );
-
-	void PauseInventory( PlayerController pilot )
-	{
-		var inventory = pilot.GetComponent<BaseInventoryComponent>();
-		if ( inventory == _pausedInventory && pilot == _viewPilot ) return;
-		RestoreInventory();
-		_viewPilot = pilot;
-		_previousThirdPerson = pilot.ThirdPerson;
-		pilot.ThirdPerson = false;
-		_pausedInventory = inventory;
-		if ( !inventory.IsValid() ) return;
-		_previousPumping = inventory.ManualPumping;
-		inventory.ManualPumping = true;
-		_pausedWeapon = inventory.ActiveItem as BaseCombatWeapon;
-		if ( _pausedWeapon?.ViewModel.IsValid() == true ) { _capturedView = true; _previousViewEnabled = _pausedWeapon.ViewModel.Enabled; _pausedWeapon.ViewModel.Enabled = false; }
-		pilot.GetComponentInChildren<Titanfall2WeaponSoundEmitter>()?.StopFiring();
-	}
-	void RestoreInventory()
-	{
-		var kit = Actor?.GetComponent<Titanfall2TitanKit>();
-		kit?.ClearIonInput();
-		kit?.ClearPrimaryAdsInput();
-		kit?.ClearHoldDefenseInput();
-		_dashTime = 0;
-		if ( _viewPilot.IsValid() ) _viewPilot.ThirdPerson = _previousThirdPerson;
-		_viewPilot = null;
-		if ( _pausedInventory.IsValid() ) _pausedInventory.ManualPumping = _previousPumping;
-		if ( _capturedView && _pausedWeapon?.ViewModel.IsValid() == true ) _pausedWeapon.ViewModel.Enabled = _previousViewEnabled;
-		_capturedView = false;
-		_pausedInventory = null;
-		_pausedWeapon = null;
-	}
 
 	internal Titanfall2TitanCockpitView CockpitView => _cockpitView.IsValid() ? _cockpitView.GetComponent<Titanfall2TitanCockpitView>() : null;
 	void SetMessage( string message, float seconds ) { _message = message; _messageTime = seconds; }
@@ -802,27 +727,12 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 	}
 	internal void ReleaseSeat()
 	{
-		EndBoardingAnimation();
 		// Default component queries omit disabled children. Keep the actual pilot
 		// so disabling a Titan root cannot hide the passenger before we unparent it.
-		var pilot = _seatedPilot.IsValid() ? _seatedPilot : GetComponentInChildren<PlayerController>( true );
+		var pilot = _session?.Pilot is { IsValid: true } seated ? seated : GetComponentInChildren<PlayerController>( true );
 		if ( Networking.IsHost && pilot.IsValid() ) TryDisembark( pilot, emergency: true );
-		_seatedPilot = null;
-		if ( Networking.IsHost && !IsProxy )
-		{
-			if ( BoardingPilot.IsValid() || EmbarkRemaining > 0 ) SeatSerial++;
-			BoardingPilot = null;
-			EmbarkRemaining = 0;
-		}
-		RestoreInventory();
-		if ( Networking.IsHost && !IsProxy ) StopDriveLocomotion( releaseStance: true );
-		else SyncDriveColliderStance( false );
-		_dashTime = 0;
-		_phaseDashActive = false;
-		_verticalVelocity = 0;
-		RestoreAiNavigation();
-		if ( _hud.IsValid() ) _hud.Destroy();
-		if ( _cockpitView.IsValid() ) _cockpitView.Destroy();
+		if ( Networking.IsHost && !IsProxy && (BoardingPilot.IsValid() || EmbarkRemaining > 0) ) SeatSerial++;
+		EndSession( stopLocomotion: true, destroyUi: true );
 	}
 	protected override void OnEnabled() => Scene?.GetSystem<Titanfall2PilotInputInterceptor>()?.RegisterSeat( this );
 	protected override void OnDisabled()

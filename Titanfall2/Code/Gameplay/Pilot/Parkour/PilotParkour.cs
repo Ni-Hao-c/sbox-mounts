@@ -59,6 +59,10 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 	Rotation _mantleCameraOffset = Rotation.Identity;
 	Titanfall2DuckViewState _cameraDuck;
 	float _fovScale = 1f;
+	float _sprintCameraBlend;
+	float _cachedHostStandEyeHeight = 64f;
+	float _lastCameraYaw;
+	bool _hasLastCameraYaw;
 	float _landingDip;
 	float _landingDipVelocity;
 	float _airborneBlend;
@@ -112,6 +116,7 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		if ( player.GameObject.GetComponent<Titanfall2PilotTactical>() is { } tactical )
 			tactical.ResetOnUnequip();
 		player.GameObject.Components.Get<Titanfall2PilotHoverKit>( FindMode.EverythingInSelf )?.ResetOnUnequip();
+		player.GameObject.Components.Get<Titanfall2PilotWallhangKit>( FindMode.EverythingInSelf )?.ResetOnUnequip();
 		if ( player.GameObject.GetComponent<Titanfall2PilotMoveMode>() is { } mode )
 			mode.Enabled = false;
 		return true;
@@ -552,6 +557,8 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		_mantleCameraOffset = Rotation.Identity;
 		_cameraDuck.Reset();
 		_fovScale = 1f;
+		_sprintCameraBlend = 0f;
+		_hasLastCameraYaw = false;
 		_landingDip = 0f;
 		_landingDipVelocity = 0f;
 		_airborneBlend = 0f;
@@ -573,6 +580,8 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 			_mantleCameraOffset = Rotation.Identity;
 			_cameraDuck.Reset();
 			_fovScale = 1f;
+			_sprintCameraBlend = 0f;
+			_hasLastCameraYaw = false;
 			return;
 		}
 
@@ -580,7 +589,21 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		var dt = _lastCameraTime != Time.NowDouble ? Math.Clamp( Time.Delta, 0f, 0.05f ) : 0f;
 		_lastCameraTime = Time.NowDouble;
 
-		// 1. Target camera roll from wallrun, wallhang & slide (retail 0x1802c1970 projection).
+		var currentYaw = view.Rotation.Yaw();
+		var yawRate = dt > 0.0001f && _hasLastCameraYaw ? Angles.NormalizeAngle( currentYaw - _lastCameraYaw ) / dt : 0f;
+		_lastCameraYaw = currentYaw;
+		_hasLastCameraYaw = true;
+
+		var sprintingForCamera = IsSprinting && !IsSliding && !IsWallrunning && !IsWallhanging && !IsMantling && !_controller.IsDucking;
+		if ( dt > 0f )
+		{
+			var targetSprint = sprintingForCamera ? 1f : 0f;
+			var sprintDuration = targetSprint > _sprintCameraBlend ? Settings.SprintStartFastDuration : Settings.SprintEndDuration;
+			var sprintStep = sprintDuration > 0.01f ? dt / sprintDuration : 1f;
+			_sprintCameraBlend = MathX.Lerp( _sprintCameraBlend, targetSprint, Math.Clamp( sprintStep, 0f, 1f ), true );
+		}
+
+		// 1. Target camera roll from wallrun, wallhang, slide, or sprint (retail 0x1802c1970 + sprinttiltMaxRoll).
 		var targetRoll = 0f;
 		var rollRate = Settings.WallrunViewTiltSpeed * 2.2f;
 		if ( IsWallrunning && WallNormal.LengthSquared > 0.25f )
@@ -597,6 +620,11 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		{
 			targetRoll = Titanfall2PilotParkourRules.ComputeSlideCameraRoll( view.Rotation.Right, SlideDirection, HorizontalSpeed, adsBlend, Settings ) * SlideBlend;
 			rollRate = IsSliding ? Settings.SlideViewTiltIncreaseSpeed * 2.4f : Settings.SlideViewTiltDecreaseSpeed * 3.2f;
+		}
+		else if ( _sprintCameraBlend > 0.001f )
+		{
+			targetRoll = Titanfall2PilotParkourRules.ComputeSprintCameraRoll( mode.RawInput.y, yawRate, _sprintCameraBlend, adsBlend, Settings );
+			rollRate = 10f;
 		}
 
 		targetRoll = Math.Clamp( targetRoll, -MaxCameraRollDegrees, MaxCameraRollDegrees );
@@ -631,7 +659,8 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 
 		if ( !_controller.ThirdPerson )
 		{
-			SmoothGroundCameraStance( mode, ref view );
+			var crouchFraction = SmoothGroundCameraStance( mode, ref view );
+			ApplyPilotEyeHeightAndSprintOffset( mode, crouchFraction, adsBlend, ref view );
 			var traversal = GameObject.GetComponent<Titanfall2PilotTraversalPresentation>();
 			var authored = mode.Mantle.IsActive && traversal.IsValid() ? traversal.SampleCameraRotation() : Rotation.Identity;
 			if ( dt > 0f )
@@ -651,33 +680,65 @@ public sealed class Titanfall2PilotParkour : Component, ICameraModifier, ITitanf
 		{
 			_cameraDuck.Reset();
 			_mantleCameraOffset = Rotation.Identity;
+			_sprintCameraBlend = 0f;
 		}
 
 		if ( MathF.Abs( _fovScale - 1f ) > 0.001f )
 			view.FieldOfView = Math.Clamp( view.FieldOfView * _fovScale, 35f, 120f );
 	}
 
-	void SmoothGroundCameraStance( Titanfall2PilotMoveMode mode, ref CameraView view )
+	float SmoothGroundCameraStance( Titanfall2PilotMoveMode mode, ref CameraView view )
 	{
 		// Host airborne duck shifts the body to preserve eye height. That must not
 		// get a second camera displacement. Ground smoothing is entirely view-only.
 		if ( !_controller.IsOnGround || mode.Mantle.IsActive || mode.Wallhang.IsActive || mode.Wallrun.IsActive )
 		{
 			_cameraDuck.Reset();
-			return;
+			return _controller.IsDucking ? 1f : 0f;
 		}
 		var crouched = _controller.IsDucking;
 		var fraction = _cameraDuck.Sample( Time.NowDouble, crouched, fastDown: mode.Slide.IsActive );
 		var heightGap = _controller.BodyHeight - _controller.DuckedHeight - (_controller.HideBodyInFirstPerson ? 0 : 8f);
 		var offset = heightGap * ((crouched ? 1f : 0f) - fraction);
-		if ( MathF.Abs( offset ) < 0.01f ) return;
+		if ( MathF.Abs( offset ) < 0.01f ) return fraction;
 		var desired = view.Position + Vector3.Up * offset;
 		if ( offset > 0f )
 		{
 			// The capsule may already be ducked under an overhang; never smooth the eye through it.
 			var hit = mode.TraceWallRay( view.Position, desired );
+			if ( hit.StartedSolid ) return fraction;
+			if ( hit.Hit ) desired = hit.EndPosition - Vector3.Up * MathF.Min( 0.5f, hit.Distance );
+		}
+		view.Position = desired;
+		return fraction;
+	}
+
+	void ApplyPilotEyeHeightAndSprintOffset( Titanfall2PilotMoveMode mode, float crouchFraction, float adsBlend, ref CameraView view )
+	{
+		if ( mode.Mantle.IsActive ) return;
+		if ( !_controller.IsDucking && !IsSliding && crouchFraction < 0.05f )
+		{
+			var measured = _controller.EyePosition.z - WorldPosition.z;
+			if ( float.IsFinite( measured ) && measured >= 40f && measured <= 84f )
+				_cachedHostStandEyeHeight = measured;
+		}
+
+		var standOffset = Titanfall2PilotParkourRules.ComputeStandEyeHeightOffset( _cachedHostStandEyeHeight, crouchFraction, Settings );
+		var sprintOffset = Titanfall2PilotParkourRules.ComputeSprintViewOffset( _sprintCameraBlend, adsBlend, Settings );
+		var totalOffset = standOffset + sprintOffset;
+		if ( MathF.Abs( totalOffset ) < 0.01f ) return;
+
+		var desired = view.Position + Vector3.Up * totalOffset;
+		if ( totalOffset > 0f )
+		{
+			var hit = mode.TraceWallRay( view.Position, desired );
 			if ( hit.StartedSolid ) return;
 			if ( hit.Hit ) desired = hit.EndPosition - Vector3.Up * MathF.Min( 0.5f, hit.Distance );
+		}
+		else
+		{
+			var minEyeZ = WorldPosition.z + 16f;
+			if ( desired.z < minEyeZ ) desired.z = minEyeZ;
 		}
 		view.Position = desired;
 	}

@@ -97,7 +97,7 @@ public sealed partial class Titanfall2TitanSeat
 			_hasInterceptedInput = false;
 			_interceptedInput = default;
 		}
-		PauseAiNavigation();
+		EnsureSession( pilot );
 		if ( disembarking ) { SeatSerial++; SetMessage( "正在离舱", TransitionDuration + 1 ); }
 		return true;
 	}
@@ -147,26 +147,15 @@ public sealed partial class Titanfall2TitanSeat
 
 	void CancelBoarding()
 	{
-		EndBoardingAnimation();
-		BoardingPilot = null;
-		EmbarkRemaining = 0;
 		SeatSerial++;
-		RestoreInventory();
-		RestoreAiNavigation();
+		EndSession( stopLocomotion: false );
 		SetMessage( "登乘已取消", 2 );
 	}
 
 	void AbandonDisembark()
 	{
-		EndBoardingAnimation();
-		_seatedPilot = null;
 		SeatSerial++;
-		RestoreInventory();
-		StopDriveLocomotion( releaseStance: true );
-		_dashTime = 0;
-		_phaseDashActive = false;
-		_verticalVelocity = 0;
-		RestoreAiNavigation();
+		EndSession( stopLocomotion: true );
 	}
 
 	void EndBoardingAnimation()

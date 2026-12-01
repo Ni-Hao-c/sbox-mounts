@@ -1,6 +1,6 @@
 /// <summary>Spawnable TF2 gun using the engine inventory; projectile shots are simulated by the host.</summary>
 [Title( "Titanfall 2 Weapon" ), Group( "Titanfall 2" )]
-public sealed partial class Titanfall2Weapon : BaseCombatWeapon
+public sealed partial class Titanfall2Weapon : BaseCombatWeapon, ITitanfall2WeaponMovementModifier
 {
 	[Property] public string MountIdent { get; set; }
 	[Property] public string WorldModelPath { get; set; }
@@ -11,6 +11,10 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 	[Property] public Titanfall2WeaponPresentation Presentation { get; set; }
 	[Property] public Titanfall2WeaponAudio Audio { get; set; }
 	[Property] public float AdsFov { get; set; } = 55f;
+	[Property] public float AdsMoveSpeedScale { get; set; } = 1f;
+	[Property] public bool PrimaryFireDoesNotBlockSprint { get; set; }
+	[Property] public bool CrosshairForceSprintFadeDisabled { get; set; }
+	[Property] public float SprintRaiseDelay { get; set; } = 0.135f;
 	[Property] public SkinnedModelRenderer DroppedModel { get; set; }
 	[Property] public Titanfall2ProjectileSettings Projectile { get; set; }
 	[Property] public float TitanDamage { get; set; }
@@ -20,9 +24,20 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 	int _burstRemaining;
 	TimeUntil _burstStep;
 	TimeUntil _nextProjectileRequest;
+	TimeUntil _sprintRaiseUntil;
+	TimeUntil _sprintFireHoldUntil;
+	bool _wasSprintingForFire;
 	float _adsBlend;
 	internal float AdsBlend => _adsBlend;
 	internal bool IsFullyAds => _adsBlend >= 1f;
+
+	float ITitanfall2WeaponMovementModifier.MoveSpeedScale =>
+		IsHeld && IsActive ? Titanfall2PilotParkourRules.ComputeWeaponMoveSpeedScale( AdsMoveSpeedScale, _adsBlend ) : 1f;
+
+	bool ITitanfall2WeaponMovementModifier.BlocksSprint =>
+		IsHeld && IsActive && (IsAiming || IsReloading
+			|| (!PrimaryFireDoesNotBlockSprint && (_sprintFireHoldUntil > 0f || _burstRemaining > 0 || TimeSinceShoot < 0.25f
+				|| (!IsProxy && Owner is { UseInputControls: true } && Input.Down( "attack1" ) && HasRoundAmmo()))));
 
 	public bool IsAiming => !IsProxy && IsHeld && IsActive && !IsReloading
 		&& (!(IsRechambering && NeedsRechamber) || string.IsNullOrEmpty( Presentation.ScopeReticle ))
@@ -32,7 +47,7 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 
 	public bool IsSprinting => !IsProxy && IsHeld && IsActive && !IsReloading && !IsAiming
 		&& _parkourState is not { Equipped: true, CombatBusy: true }
-		&& TimeSinceShoot > 0.25f && Owner.IsValid()
+		&& (PrimaryFireDoesNotBlockSprint || (_sprintFireHoldUntil <= 0f && TimeSinceShoot > 0.25f)) && Owner.IsValid()
 		&& (_parkourPose.IsWallrunning || _parkourPose.IsWallhanging || _parkourPose.IsSliding || _parkourPose.IsMantling ? false
 			: _parkourState is { Equipped: true } ? _parkourPose.IsSprinting
 			: Owner.IsOnGround && Input.Down( "run" ) && Owner.Velocity.WithZ( 0 ).Length > 180f);
@@ -183,8 +198,30 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 		}
 	}
 
+	void TickSprintToFire()
+	{
+		if ( IsProxy || !IsHeld || !IsActive || !Owner.IsValid() || !Owner.UseInputControls )
+		{
+			_wasSprintingForFire = false;
+			return;
+		}
+		var wantsFire = Input.Down( "attack1" ) && HasRoundAmmo() && !IsReloading && !IsAiming;
+		if ( !PrimaryFireDoesNotBlockSprint && _wasSprintingForFire && wantsFire )
+		{
+			var delay = Math.Clamp( SprintRaiseDelay, 0.05f, 0.35f );
+			if ( _sprintRaiseUntil <= 0f ) _sprintRaiseUntil = delay;
+			_sprintFireHoldUntil = delay + 0.1f;
+		}
+		else if ( !PrimaryFireDoesNotBlockSprint && wantsFire && _sprintFireHoldUntil > 0f )
+		{
+			_sprintFireHoldUntil = MathF.Max( _sprintFireHoldUntil, 0.1f );
+		}
+		_wasSprintingForFire = IsSprinting;
+	}
+
 	public override bool CanPrimaryAttack() => _burstRemaining == 0
 		&& !NeedsRechamber
+		&& (PrimaryFireDoesNotBlockSprint || _sprintRaiseUntil <= 0f)
 		&& _parkourState is not { Equipped: true, CombatBusy: true }
 		&& (!UsesOrdnance || CanBeginOrdnance)
 		&& !HeatVenting && (!UsesRetailCharge || CanBeginCharge)
@@ -200,6 +237,9 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 		GetComponent<Titanfall2WeaponSoundEmitter>()?.StopFiring();
 		_burstRemaining = 0;
 		_adsBlend = 0;
+		_wasSprintingForFire = false;
+		_sprintRaiseUntil = 0f;
+		_sprintFireHoldUntil = 0f;
 		base.OnHolstered();
 	}
 
@@ -230,6 +270,7 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon
 	{
 		TickRechamber();
 		TickSpreadRun();
+		TickSprintToFire();
 		UpdateAttachments();
 		TickWeaponPrewarm();
 		var stored = Inventory.IsValid();

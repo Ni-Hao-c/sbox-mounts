@@ -61,6 +61,22 @@ internal static class Titanfall2PilotParkourRules
 	}
 
 	/// <summary>
+	/// Retail 0x1801f93c0 -> 0x1801f19a0 -> 0x1801f1bd0 -> 0x1801f7410:
+	/// half gravity before air acceleration/jump steering, then the second half gravity.
+	/// </summary>
+	internal static Vector3 StepAirVelocity( Vector3 velocity, Vector3 wishDir, float airSpeed, float airAccel,
+		float gravity, float dt, Func<Vector3, Vector3> applyJumpSteering = null )
+	{
+		if ( dt <= 0f ) return velocity;
+		var halfGravity = gravity * dt * 0.5f;
+		var v = velocity.WithZ( velocity.z - halfGravity );
+		v = ApplyAirAcceleration( v, wishDir, airSpeed, airAccel, dt );
+		if ( applyJumpSteering is not null )
+			v = applyJumpSteering( v );
+		return v.WithZ( v.z - halfGravity );
+	}
+
+	/// <summary>
 	/// Retail 0x180200200 ordinary superjump, before gravity/collision integration and special surface modifiers.
 	/// Jump energy uses world gravity, while the airborne motor applies the separate character gravity scale.
 	/// </summary>
@@ -276,6 +292,23 @@ internal static class Titanfall2PilotParkourRules
 		previouslyPushing ? elapsed + MathF.Max( 0f, dt ) : 0f;
 
 	/// <summary>
+	/// Retail 0x1801F3160 StayOnWall pull distance: when wallrunning without outward jump velocity,
+	/// pull the hull flush along -wallNormal if a runnable wall is found within StepHeight and angle bounds.
+	/// </summary>
+	internal static float ComputeWallStickPullDistance( float hitDistance, float hitFraction, bool startedSolid,
+		Vector3 currentNormal, Vector3 hitNormal, Vector3 velocity, in Titanfall2PilotSettings settings, float standoff = 0.25f )
+	{
+		if ( startedSolid || hitFraction <= 0f || hitFraction >= 1f ) return 0f;
+		if ( currentNormal.LengthSquared < 0.5f || hitNormal.LengthSquared < 0.5f ) return 0f;
+		var cur = currentNormal.Normal;
+		var tgt = hitNormal.Normal;
+		if ( Vector3.Dot( velocity, cur ) > 1f ) return 0f;
+		if ( Vector3.Dot( cur, tgt ) < settings.WallrunAngleChangeMinCos ) return 0f;
+		var pull = hitDistance - MathF.Max( 0f, standoff );
+		return pull > 0.05f ? pull : 0f;
+	}
+
+	/// <summary>
 	/// Retail 0x180201170: add outward/input impulse, then supplement upward speed.
 	/// Hanging fills missing input from full eye forward before computing the impulse.
 	/// </summary>
@@ -366,12 +399,42 @@ internal static class Titanfall2PilotParkourRules
 		return (nextFlat.WithZ( velocity.z ), keepSliding);
 	}
 
-	/// <summary>Current slide-hop adapter; retail early boost cancellation and max-jump-speed branches remain unmodeled.</summary>
-	internal static Vector3 ComputeSlideJumpVelocity( Vector3 velocity, in Titanfall2PilotSettings settings )
+	internal const float SlideEarlyJumpCancelWindow = 0.4f;
+	internal const float SlideJumpFloorSpeedFraction = 0.85f;
+
+	internal static Vector3 ComputeSlideJumpVelocity( Vector3 velocity, in Titanfall2PilotSettings settings ) =>
+		ComputeSlideJumpVelocity( velocity, hasActiveBoost: false, boostDelta: 0f, elapsedSinceSlideStart: SlideEarlyJumpCancelWindow, settings );
+
+	/// <summary>
+	/// Retail 0x180200200 slide-jump: when jumping with an active slide boost within 0.4s of slide entry,
+	/// cancel the recorded boost delta; if pre-cancel horizontal speed was in (0.85 * max, max), restore to max.
+	/// </summary>
+	internal static Vector3 ComputeSlideJumpVelocity( Vector3 velocity, bool hasActiveBoost, float boostDelta,
+		float elapsedSinceSlideStart, in Titanfall2PilotSettings settings )
 	{
+		var next = velocity;
+		var flat = next.WithZ( 0 );
+		var speedSq = flat.LengthSquared;
+		if ( hasActiveBoost && speedSq > 0.0001f )
+		{
+			var preSpeed = MathF.Sqrt( speedSq );
+			var currentSpeed = preSpeed;
+			if ( elapsedSinceSlideStart < SlideEarlyJumpCancelWindow && boostDelta > 0f )
+			{
+				var cancelled = MathF.Max( preSpeed - boostDelta, 0f );
+				var scale = cancelled / preSpeed;
+				next *= scale;
+				currentSpeed = cancelled;
+			}
+
+			var jumpMax = MathF.Max( settings.SlideJumpMaxSpeed, 0f );
+			var minFloor = jumpMax * SlideJumpFloorSpeedFraction;
+			if ( jumpMax > 0f && speedSq > minFloor * minFloor && speedSq < jumpMax * jumpMax && currentSpeed > 0.0001f )
+				next *= jumpMax / currentSpeed;
+		}
+
 		var jumpZ = JumpSpeedForHeight( settings.SlideJumpHeight, settings.WorldGravity );
-		// Keep the existing adapter's momentum until the retail conditional boost cancellation is mapped.
-		return ClampHorizontal( velocity.WithZ( 0 ), MaxHorizontalSpeed ).WithZ( MathF.Max( jumpZ, velocity.z ) );
+		return ClampHorizontal( next.WithZ( 0 ), MaxHorizontalSpeed ).WithZ( MathF.Max( jumpZ, next.z ) );
 	}
 
 	// Measured in retail pov_pete_core.mdl at 30 fps. Level's root rises 58.1112u;
@@ -426,7 +489,49 @@ internal static class Titanfall2PilotParkourRules
 
 	internal static bool WantsEquippedSprint( Vector3 localInput, bool ducked, bool busy ) => !ducked && !busy && localInput.x > 0.5f;
 
+	internal static float ComputeWeaponMoveSpeedScale( float adsMoveSpeedScale, float adsBlend )
+	{
+		var clampedScale = float.IsFinite( adsMoveSpeedScale ) ? Math.Clamp( adsMoveSpeedScale, 0.2f, 1f ) : 1f;
+		var blend = float.IsFinite( adsBlend ) ? Math.Clamp( adsBlend, 0f, 1f ) : 0f;
+		return float.Lerp( 1f, clampedScale, blend );
+	}
+
 	/// <summary>Two-phase ledge climb curve: clear the vertical lip first, then pull horizontally onto the platform.</summary>
+	internal const float MantleStartBlendDuration = 0.2f;
+
+	/// <summary>
+	/// Maps an authored pov_pete_core.mdl root-motion displacement curve onto the swept [start, end]
+	/// mantle span and applies retail 0x180208bf0's 0.2s start-offset decay.
+	/// </summary>
+	internal static Vector3 SampleRootDrivenMantlePosition( Vector3 start, Vector3 end,
+		Vector3 authoredOffset, Vector3 totalAuthoredOffset, float fallbackProgress,
+		float elapsedSinceStart = MantleStartBlendDuration, Vector3 startBlendError = default )
+	{
+		var fallback = EvaluateMantlePosition( start, end, fallbackProgress );
+		var totalZ = totalAuthoredOffset.z;
+		var totalFlat = totalAuthoredOffset.WithZ( 0f );
+		var totalFlatLen = totalFlat.Length;
+		var hasZ = MathF.Abs( totalZ ) > 1f;
+		var hasFlat = totalFlatLen > 1f;
+		if ( !hasZ && !hasFlat ) return fallback;
+
+		var zFrac = hasZ ? Math.Clamp( authoredOffset.z / totalZ, 0f, 1f )
+			: Math.Clamp( fallbackProgress, 0f, 1f );
+		var flatFrac = hasFlat ? Math.Clamp( Vector3.Dot( authoredOffset.WithZ( 0f ), totalFlat / totalFlatLen ) / totalFlatLen, 0f, 1f )
+			: Math.Clamp( fallbackProgress, 0f, 1f );
+
+		var xy = Vector3.Lerp( start.WithZ( 0f ), end.WithZ( 0f ), flatFrac, true );
+		var z = float.Lerp( start.z, end.z, zFrac );
+		var pos = xy.WithZ( z );
+
+		if ( startBlendError.LengthSquared > 0.0001f )
+		{
+			var decay = 1f - Math.Clamp( elapsedSinceStart / MantleStartBlendDuration, 0f, 1f );
+			pos += startBlendError * decay;
+		}
+		return pos;
+	}
+
 	internal static Vector3 EvaluateMantlePosition( Vector3 startPos, Vector3 endPos, float progress )
 	{
 		var t = Math.Clamp( progress, 0f, 1f );
@@ -481,6 +586,43 @@ internal static class Titanfall2PilotParkourRules
 		var sideTilt = -sideDot * settings.SlideViewTiltSide * speedFactor;
 		var forwardBias = -2.5f * (1f - MathF.Abs( sideDot )) * speedFactor;
 		return (sideTilt + forwardBias) * adsScale;
+	}
+
+	/// <summary>
+	/// Presentation-only first-person eye height correction aligning host standing eye height to retail StandViewHeight (60u).
+	/// Fades out linearly as the player crouches so crouch/slide eye height remains governed by the duck transition.
+	/// </summary>
+	internal static float ComputeStandEyeHeightOffset( float hostStandEyeHeight, float crouchFraction, in Titanfall2PilotSettings settings )
+	{
+		if ( !float.IsFinite( hostStandEyeHeight ) || hostStandEyeHeight <= 0f ) return 0f;
+		var delta = Math.Clamp( settings.StandViewHeight - hostStandEyeHeight, -12f, 6f );
+		return delta * (1f - Math.Clamp( crouchFraction, 0f, 1f ));
+	}
+
+	/// <summary>
+	/// Retail pilot_base.set sprintViewOffset (-6u): lowers eye height from 60u to 54u while sprinting,
+	/// suppressed smoothly during ADS so aiming sightlines stay level.
+	/// </summary>
+	internal static float ComputeSprintViewOffset( float sprintBlend, float adsBlend, in Titanfall2PilotSettings settings )
+	{
+		var blend = Math.Clamp( sprintBlend, 0f, 1f );
+		var adsScale = 1f - Math.Clamp( adsBlend, 0f, 1f );
+		return settings.SprintViewOffset * blend * adsScale;
+	}
+
+	/// <summary>
+	/// Retail pilot_base.set sprinttiltMaxRoll (2 deg): subtle camera roll while sprinting into lateral strafe or turns.
+	/// Positive rawSideInput is left in s&amp;box; strafing left or turning left tilts slightly into the turn.
+	/// </summary>
+	internal static float ComputeSprintCameraRoll( float rawSideInput, float yawRateDegPerSec, float sprintBlend, float adsBlend, in Titanfall2PilotSettings settings )
+	{
+		var blend = Math.Clamp( sprintBlend, 0f, 1f );
+		if ( blend <= 0.001f || settings.SprintTiltMaxRoll <= 0f ) return 0f;
+		var adsScale = 1f - Math.Clamp( adsBlend, 0f, 1f ) * 0.9f;
+		var strafeFactor = Math.Clamp( -rawSideInput, -1f, 1f ) * 0.65f;
+		var turnFactor = Math.Clamp( -yawRateDegPerSec / 180f, -1f, 1f ) * 0.65f;
+		var combined = Math.Clamp( strafeFactor + turnFactor, -1f, 1f );
+		return combined * settings.SprintTiltMaxRoll * blend * adsScale;
 	}
 
 	/// <summary>Computes dynamic FOV multiplier for sliding (pilot_mp slideFOVScale = 1.1) and high-speed parkour.</summary>

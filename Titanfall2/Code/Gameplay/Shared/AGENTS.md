@@ -14,7 +14,7 @@ Shared combat mechanics, audio emitters/aliases, animation players, and prewarm 
   - `SoundEventEmitter.cs`, `DelayedWeaponSound.cs`, `OrdnanceSounds.cs`.
 - `Animation/`:
   - `PilotAnimationPlayer.cs` — 1P weapon/arms sequence player (supports `idle_weight` scaling to suppress hipfire sway in ADS).
-  - `ActorAnimationPlayer.cs` — 3P NPC/Titan layered locomotion + aim-grid + fire/reload/flinch sequence player.
+  - `ActorAnimationPlayer.cs` / `ActorAnimationPlayer.Events.cs` / `ActorAnimationPlayer.Grunt.cs` — 3P NPC/Titan layered locomotion + aim-grid + fire/reload/flinch sequence player and multi-channel presentation event pump (`_body`, `_reload`, `_action`, `_actionAdditive`).
 - `Prewarm/`:
   - `WeaponParticleCatalog.cs` — Maps named weapon/NPC PCF systems (e.g., `P_sup_spectre_death`, `P_plasma_proj_MD_DLight`) to `.pcf` files.
   - `WeaponPrewarm.cs`, `WeaponPrewarm.Resources.cs`, `WeaponFont.cs`.
@@ -24,6 +24,7 @@ Shared combat mechanics, audio emitters/aliases, animation players, and prewarm 
 - **No upward dependency bloat**: Keep `Shared/` utilities decoupled from specific prefab loaders or UI layouts where possible.
 - **AG2 state budget**: A state machine has at most 64 states; the actor selector uses two slots per clip. Keep upper-body Titan actions out of the body selector on rigs where the action overlay already owns them.
 - **Actor graph lifetime**: AG2 ticks only while its renderer is bound to that graph and `UseAnimGraph` is enabled. A native sequence takeover retains the graph; resume clears residual overlay weights before normal composition. Only the actor player disposes its graph.
-- **Grunt graph depth**: `ActorAnimationPlayer.Grunt.cs` samples verified locomotion grids at a shared normalized phase. Its event cursor follows only the active body slot; seeks and ownership changes must not replay events. `GruntRig.cs` composes R-201 grip and static foot support after weapon overlays. Never run those corrections on foreign graphs or make phase events advance gameplay.
+- **Actor presentation events**: `ActorAnimationPlayer.Events.cs` drives 3P foot contacts, `AE_CL_PLAYSOUND*`, and reload `AE_WPN_CLIPBODYGROUP_HIDE/SHOW` per active channel (`_body`, `_reload`, `_action`, `_actionAdditive`) with independent cycle cursors; regular firing (`_upper` / `FireRole`) stays synchronized to host `Fire()`/`PlayShotSound`, and `MortarAttackRole` / `IsTitanActionRole` keep their dedicated owners. Always restore hidden reload clip bodygroups when reload ends, cancels, or the player disposes.
+- **Grunt graph depth**: `ActorAnimationPlayer.Grunt.cs` samples verified locomotion grids at a shared normalized phase. Its movement/turn event registrations retain the verified Grunt contact filter; seeks and ownership changes must not replay events. `GruntRig.cs` composes R-201 grip and static foot support after weapon overlays. Never run those corrections on foreign graphs or make phase events advance gameplay.
 - **Bounded scene FX**: Maintain strict caps on decals (`<= 128`) and impact bursts (`<= 64`) in `CombatEffects.cs`.
 - **EMP self-hit**: Arc Grenade splash applies `EmpStatus` to self as well as hostile players/NPCs, and must cleanse cleanly on Phase Shift or death.

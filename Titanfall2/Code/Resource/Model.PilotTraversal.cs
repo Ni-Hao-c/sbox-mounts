@@ -2,7 +2,8 @@ using System.Collections.Concurrent;
 using Titanfall2.Formats;
 
 /// <summary>CPU-only metadata published alongside a warmed traversal clip. No native handles are retained.</summary>
-internal sealed class Titanfall2PilotTraversalClip( string sequence, float frameRate, Rotation[] camera, Titanfall2Mdl53Reader.EventInfo[] events, int? handContactFrame )
+internal sealed class Titanfall2PilotTraversalClip( string sequence, float frameRate, Rotation[] camera,
+	Titanfall2Mdl53Reader.EventInfo[] events, int? handContactFrame, Vector3[] rootOffsets = null )
 {
 	internal string Sequence => sequence;
 	internal int FrameCount => camera.Length;
@@ -11,6 +12,8 @@ internal sealed class Titanfall2PilotTraversalClip( string sequence, float frame
 	internal IReadOnlyList<Titanfall2Mdl53Reader.EventInfo> Events => events;
 	// Inferred from the first frame where both retail wrists settle, not an authored event.
 	internal int? HandContactFrame => handContactFrame;
+	internal bool HasRootMotion => rootOffsets is { Length: > 1 };
+	internal Vector3 TotalRootOffset => HasRootMotion ? rootOffsets[^1] : Vector3.Zero;
 
 	internal Rotation SampleCamera( float progress )
 	{
@@ -19,6 +22,15 @@ internal sealed class Titanfall2PilotTraversalClip( string sequence, float frame
 		var frame = (float.IsFinite( progress ) ? Math.Clamp( progress, 0f, 1f ) : 0f) * (FrameCount - 1);
 		var left = (int)frame;
 		return Rotation.Slerp( camera[left], camera[Math.Min( left + 1, FrameCount - 1 )], frame - left );
+	}
+
+	internal Vector3 SampleRootOffset( float progress )
+	{
+		if ( !HasRootMotion ) return Vector3.Zero;
+		var frame = (float.IsFinite( progress ) ? Math.Clamp( progress, 0f, 1f ) : 0f) * (rootOffsets.Length - 1);
+		var left = (int)frame;
+		var right = Math.Min( left + 1, rootOffsets.Length - 1 );
+		return Vector3.Lerp( rootOffsets[left], rootOffsets[right], frame - left, true );
 	}
 }
 
@@ -88,11 +100,15 @@ partial class ModelLoader
 			builder.FrameRate = decoded.FramesPerSecond;
 			builder.IsAdditive = false;
 			var cameraTrack = new Rotation[decoded.Frames.Length];
+			var rootTrack = new Vector3[decoded.Frames.Length];
+			Vector3 rootOrigin = default;
 			for ( var frame = 0; frame < decoded.Frames.Length; ++frame )
 			{
 				var locals = decoded.Frames[frame].Select( pose => new Transform( ToSandbox( pose.Position ), ToSandbox( pose.Rotation ), ToSandbox( pose.Scale ) ) ).ToArray();
 				var pose = RemapPilotTraversalFrame( locals, sourceParents, camera, mapping, targetParents, targetBind.LocalTransforms, cameraOffset, out var authoredCamera );
 				cameraTrack[frame] = authoredCamera.Rotation;
+				if ( frame == 0 ) rootOrigin = authoredCamera.Position;
+				rootTrack[frame] = authoredCamera.Position - rootOrigin;
 				for ( var bone = 0; bone < pose.Length; ++bone ) pose[bone] = NormalizeAnimationScale( pose[bone], targetBind.Names[bone] );
 				builder.AddFrame( pose );
 			}
@@ -101,7 +117,7 @@ partial class ModelLoader
 			{
 				var events = sequence.Events.Where( evt => float.IsFinite( evt.Cycle ) && evt.Cycle is >= 0 and <= 1 ).ToArray();
 				int? contact = (role is "tall" or "tall_crouch") && decoded.Frames.Length == 41 && decoded.FramesPerSecond == 30f ? 13 : null;
-				owner._pilotTraversalClips[role] = new( sequence.Label, decoded.FramesPerSecond, cameraTrack, events, contact );
+				owner._pilotTraversalClips[role] = new( sequence.Label, decoded.FramesPerSecond, cameraTrack, events, contact, rootTrack );
 			}
 			return clip;
 		}
