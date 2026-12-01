@@ -79,7 +79,7 @@ static class RpakTextureDecoder
 	{
 		var upload = TextureMipUpload.Prepare( decoded.Width, decoded.Height, decoded.Format,
 			decoded.MipCount, decoded.ArraySize, decoded.Data );
-		return decoded with { MipCount = upload.MipCount, Data = upload.Data };
+		return decoded with { Format = upload.Format, MipCount = upload.MipCount, Data = upload.Data };
 	}
 
 	internal static RpakTextureStatistics GetStatistics() => new(

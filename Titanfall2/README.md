@@ -301,6 +301,10 @@ Historical CPU-batch measurements on Angel City recorded 2,840 render objects, 3
 - Fog/environment choose one camera per scene rather than coordinating several cameras/maps. Retail script/network fog transitions and entity exposure controls are not imported. Local grading and Bloom require map-by-map visual comparison.
 
 - There is no cross-map GPU LRU or VRAM budget. Texture quality affects future imports and does not upgrade existing textures in place. Do not transfer old GPU MDI performance conclusions to the current native-batch backend.
+
+- **Borealis renderer status**:
+  - Legacy VTF/RPAK formats that Borealis maps to `Format.Unknown` or unswizzled `R8Unorm`/`RG8Unorm` (`A8`, `I8`, `IA88`, `RGB888`, `BGR888`, 16-bit formats, `ABGR8888`, `ARGB8888`) are expanded to `RGBA8888` at upload in [TextureMipUpload.cs](Code/Resource/TextureMipUpload.cs).
+  - **Engine bug — runtime `ModelBuilder` GPU skinning** ([Facepunch/sbox-public#12500](https://github.com/Facepunch/sbox-public/issues/12500)): runtime `ModelBuilder` skinned models do not emit `m_remappingTable`, so `Borealis.Source2.Models.ModelFile.MeshBoneToModelBone` throws and `BackendModel.Skin` returns `null` (`RenderMesh.IsSkinned == false`). CPU animation and AG2 graphs still update bone transforms and bounds, but GPU skinning (`skinning_cs` / `D_CS_VERTEX_ANIMATION=1`) never runs, leaving mounted Titans, NPCs, viewmodels and arms frozen in bind pose until fixed upstream in Borealis.
 <a id="en-references"></a>
 ## References and acknowledgements
 
@@ -1260,6 +1264,10 @@ LOD、PVS、距离和阴影处理回到既有原生批次路径；不能沿用�
 - **材质**：VMT 代理只实现了一部分，不支持任意 2D 纹理变换和由实体驱动的输入。
 
 - **显存**：没有跨地图的 GPU 资源 LRU 或显存预算。纹理上限跟随公开玩家画质设置，可用 `SBOX_TITANFALL2_TEXTURE_MAX` 覆盖；无法取得设置时回退为 1024，运行中不会升级到更高的 mip。
+
+- **Borealis 新渲染器适配状态与已知问题**：
+  - Borealis 将 `A8` / `I8` / `IA88` 映射为不带 Source 通道 swizzle 的 `R8Unorm` / `RG8Unorm`（导致 `A8` / `IA88` 粒子贴图 Alpha 恒为 1.0 而呈白块），并将 `RGB888` / `BGR888` / 16 位格式 / `ABGR8888` / `ARGB8888` 映射为 `Format.Unknown`（导致粒子透明消失）。挂载已在 [TextureMipUpload.cs](Code/Resource/TextureMipUpload.cs) 上传阶段将上述格式展开为 `RGBA8888`。
+  - **引擎侧已知缺陷 — 运行时 `ModelBuilder` 蒙皮模型无法 GPU 蒙皮**（[Facepunch/sbox-public#12500](https://github.com/Facepunch/sbox-public/issues/12500)）：运行时通过 `ModelBuilder` 构建的蒙皮模型未生成 `m_remappingTable`，`Borealis.Source2.Models.ModelFile.MeshBoneToModelBone` 会抛出异常导致 `BackendModel.Skin` 返回 `null`（`RenderMesh.IsSkinned == false`）。CPU 动画图与包围盒正常更新，但 `skinning_cs` / `D_CS_VERTEX_ANIMATION=1` 不会执行，泰坦、步兵、第一人称武器与手臂渲染会停留在未蒙皮的 Bind Pose，需等待 Borealis 引擎侧修复。
 
 <a id="zh-references"></a>
 ## 参考项目与致谢

@@ -162,10 +162,11 @@ static class VtfTextureDecoder
 				// validated to fit the buffer, but the per-frame product must not wrap int.
 				var frameOffset = largestMipOffset + (long)frameIndex * frameBytes;
 				var frameData = atlas.Data.AsSpan( checked((int)frameOffset), frameBytes ).ToArray();
-				var texture = Texture.Create( atlas.Width, frameHeight, atlas.Format )
-					.WithMips( 1 )
+				var upload = TextureMipUpload.Prepare( atlas.Width, frameHeight, atlas.Format, 1, 1, frameData );
+				var texture = Texture.Create( atlas.Width, frameHeight, upload.Format )
+					.WithMips( upload.MipCount )
 					.WithStaticUsage()
-					.WithData( frameData )
+					.WithData( upload.Data )
 					.Finish();
 				if ( texture is null || !texture.IsValid() ) throw new InvalidOperationException( $"Frame {frameIndex} texture creation failed." );
 				created.Add( texture );
@@ -218,10 +219,11 @@ static class VtfTextureDecoder
 			{
 				if ( !TryCropFrame( surface, decoded, coordinate, out var width, out var height, out var frameData, out error ) )
 					throw new InvalidDataException( error );
-				var texture = Texture.Create( width, height, decoded.Format )
-					.WithMips( 1 )
+				var upload = TextureMipUpload.Prepare( width, height, decoded.Format, 1, 1, frameData );
+				var texture = Texture.Create( width, height, upload.Format )
+					.WithMips( upload.MipCount )
 					.WithStaticUsage()
-					.WithData( frameData )
+					.WithData( upload.Data )
 					.Finish();
 				if ( texture is null || !texture.IsValid() ) throw new InvalidOperationException( "Particle sheet frame texture creation failed." );
 				created.Add( texture );
@@ -511,14 +513,14 @@ static class VtfTextureDecoder
 	{
 		var upload = TextureMipUpload.Prepare( decoded.Width, decoded.Height, decoded.Format,
 			decoded.MipCount, 1, decoded.Data );
-		return decoded with { MipCount = upload.MipCount, Data = upload.Data };
+		return decoded with { Format = upload.Format, MipCount = upload.MipCount, Data = upload.Data };
 	}
 
 	internal static VtfCubeTextureData PrepareUpload( VtfCubeTextureData decoded )
 	{
 		var upload = TextureMipUpload.Prepare( decoded.Width, decoded.Height, decoded.Format,
 			decoded.MipCount, 6, decoded.Data );
-		return decoded with { MipCount = upload.MipCount, Data = upload.Data };
+		return decoded with { Format = upload.Format, MipCount = upload.MipCount, Data = upload.Data };
 	}
 
 	internal static bool TryReadCubeFrame( byte[] bytes, int frameIndex, out VtfCubeTextureData texture, out string error, int? maximumDimension = null )
