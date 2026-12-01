@@ -28,6 +28,7 @@ static class Titanfall2ProcessedCache
 		NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
 	};
 	static long _mapHits, _mapMisses, _modelHits, _modelMisses, _textureHits, _textureMisses, _materialHits, _materialMisses, _writes, _rejected, _writeFailures;
+	static int _rejectionWarnings;
 
 	internal static string Root => Titanfall2Storage.Normalize( Path.Combine( Titanfall2Storage.DataRoot, "cache/titanfall2/processed" ) );
 
@@ -58,7 +59,12 @@ static class Titanfall2ProcessedCache
 					hit = true;
 				}
 			}
-			catch ( Exception ) { Interlocked.Increment( ref _rejected ); }
+			catch ( Exception error )
+			{
+				Interlocked.Increment( ref _rejected );
+				if ( Interlocked.Increment( ref _rejectionWarnings ) <= 4 )
+					Titanfall2Log.Warning( $"Titanfall 2 processed cache rejected ({kind}): {error.Message}" );
+			}
 			if ( hit )
 			{
 				if ( Touched.TryAdd( path, 0 ) )
