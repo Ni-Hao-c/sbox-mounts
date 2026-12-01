@@ -161,8 +161,23 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 		var refPos = victim.WorldPosition;
 		if ( victim.Renderer.IsValid() && victim.Renderer.GetAttachment( "ref" ) is { } refAttach )
 		{
-			attacker.WorldPosition = refAttach.Position;
-			attacker.WorldRotation = refAttach.Rotation;
+			// Retail _melee_synced_titan.gnut IsAttackerRef fallback: if victim's ref clips into a wall, anchor on attacker.
+			var r = MathF.Max( 12f, attacker.BodyRadius - 2f );
+			var hull = new BBox( new Vector3( -r, -r, 8f ), new Vector3( r, r, MathF.Max( 32f, attacker.BodyHeight - 8f ) ) );
+			const Titanfall2TraceMask mask = (Titanfall2TraceMask)((uint)Titanfall2TraceMask.NpcSolid | (uint)Titanfall2Contents.TitanClip);
+			var refCheck = Titanfall2CollisionQueries.Run( attacker.Scene.Trace.Box( hull, refAttach.Position, refAttach.Position )
+				.IgnoreGameObjectHierarchy( attacker.GameObject ).IgnoreGameObjectHierarchy( victim.GameObject )
+				.WithoutTags( "trigger", "projectile" ), mask );
+			if ( !refCheck.StartedSolid && !refCheck.Hit )
+			{
+				attacker.WorldPosition = refAttach.Position;
+				attacker.WorldRotation = refAttach.Rotation;
+			}
+			else
+			{
+				refPos = attackerStart;
+				attacker.WorldRotation = refRot;
+			}
 		}
 		else
 		{
@@ -256,7 +271,8 @@ public sealed class Titanfall2TitanTermination : Component, ICameraModifier
 					if ( killedVictim )
 					{
 						Attacker.NotifyHitMarker( kill: true );
-						if ( AttackerChassis == Chassis.Monarch )
+						if ( AttackerChassis == Chassis.Monarch
+							&& Attacker.GetComponent<Titanfall2TitanKit>() is { HasMonarchEnergyThief: true } )
 						{
 							// Retail Monarch Battery Thief: full Rodeo_GiveExecutingTitanABattery (+50% bar HP, full shield, +20% core).
 							Attacker.ApplyRodeoBattery();

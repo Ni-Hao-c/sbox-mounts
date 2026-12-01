@@ -55,8 +55,8 @@ public sealed partial class Titanfall2TitanKit : Component
 		cycle = Math.Clamp( (float)(elapsed / PlayerBurstActionDuration), 0f, 1f );
 		return true;
 	}
-	public int MaxDashCharges => Actor?.ModelPath?.Contains( "/buddy/", StringComparison.OrdinalIgnoreCase ) == true
-		? 2 : MaxDashChargesForChassis( Kit );
+	public int MaxDashCharges => (Actor?.ModelPath?.Contains( "/buddy/", StringComparison.OrdinalIgnoreCase ) == true
+		? 2 : MaxDashChargesForChassis( Kit )) + (HasTurboEngine ? 1 : 0);
 	internal static int MaxDashChargesForChassis( Chassis kit ) => Titanfall2TitanChassisCatalog.Get( kit ).MaxDashCharges;
 	Chassis _initializedDashKit = (Chassis)(-1);
 	float _dashChargeTimer;
@@ -110,6 +110,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		UpdateRearmPresentation();
 		UpdateUtilityPresentation();
 		if ( !Networking.IsHost || IsProxy ) return;
+		EnsurePassiveKitInitialized();
 		EnsureDashInitialized();
 		if ( !Ready ) { CancelAiActions( "actor-unavailable" ); CancelTransientActions(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); return; }
 		TickChargeSafety();

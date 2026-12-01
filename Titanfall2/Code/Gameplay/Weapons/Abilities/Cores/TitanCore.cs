@@ -142,6 +142,12 @@ public sealed class Titanfall2TitanCore : Component
 	bool ValidAim( Ray aim ) => aim.Position.IsFinite && aim.Forward.IsFinite
 		&& aim.Forward.LengthSquared is > 0.25f and < 4 && aim.Position.Distance( Eye ) < 180;
 
+	internal void ApplyOvercoreFloor()
+	{
+		if ( !Networking.IsHost || IsProxy || !Active || !Supported ) return;
+		Charge = MathF.Max( Charge, 0.20f );
+	}
+
 	internal void GrantTerminationCharge( float bonus )
 	{
 		if ( !HostReady || IsActive || IsCharging || !float.IsFinite( bonus ) || bonus <= 0 ) return;
@@ -198,6 +204,12 @@ public sealed class Titanfall2TitanCore : Component
 			UpgradeLevel = Math.Min( 3, UpgradeLevel + 1 );
 			Actor.RestoreTitanShield( Actor.MaxShield );
 			if ( previous == 0 && ArcRoundsActive ) Actor.AddCoreMagazineRounds( 10, MagazineCapacity );
+			if ( previous < 3 && UpgradeLevel >= 3
+				&& Actor.GetComponent<Titanfall2TitanKit>() is { MonarchTier3: Titanfall2MonarchTier3.SuperiorChassis } )
+			{
+				Actor.MaxHealth += 5000f;
+				if ( !Actor.IsDoomed ) Actor.Health = MathF.Min( Actor.MaxHealth, Actor.Health + 5000f );
+			}
 			ApplyPrimaryPresentation();
 		}
 		else if ( Kit == Chassis.Legion ) Actor.PrepareSmartCore( MagazineCapacity );
@@ -283,6 +295,8 @@ public sealed class Titanfall2TitanCore : Component
 		_attacker = null;
 		if ( naturalEnd && wasActive && endedKit is Chassis.Ronin or Chassis.Legion )
 			PlayCoreDeactivatedRpc( endedKit );
+		if ( naturalEnd && wasActive && Actor.IsValid() && Actor.GetComponent<Titanfall2TitanKit>() is { HasOvercore: true } )
+			ApplyOvercoreFloor();
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
@@ -532,8 +546,13 @@ public sealed class Titanfall2TitanCore : Component
 				break;
 			}
 			if ( !IsHostileObject( root ) ) continue;
+			var wasDead = npc is { Dead: true };
 			var tags = new TagSet(); tags.Add( "melee" ); tags.Add( "titan-core" );
 			Titanfall2HostDamage.ShootBullet( hit, 2200, 100, _swingAttacker, Actor.GameObject, tags );
+			// Retail mp_titancore_shift_core.nut:31-45: Highlander extends Sword Core by +8s per Titan kill.
+			if ( !wasDead && npc is { IsTitan: true, Dead: true }
+				&& Actor.GetComponent<Titanfall2TitanKit>() is { HasHighlander: true } )
+				ActiveRemaining += 8f;
 			if ( npc is { IsTitan: true } )
 				npc.ApplyTitanKnockback( _swingDirection * 100f + Vector3.Up * 60f );
 			if ( !impactShown )

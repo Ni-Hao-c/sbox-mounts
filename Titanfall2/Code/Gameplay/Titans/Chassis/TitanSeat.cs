@@ -213,7 +213,17 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_entryGrace = 0.6f;
 		_verticalVelocity = 0;
 		if ( AlignWithPilot ) Actor.Leader = pilot.GameObject;
-		SetMessage( "神经连接完成 · 使用键离舱 · U 弹射", 4 );
+		// Retail _rodeo_titan.gnut:1591: embarking while carrying a battery automatically inserts it into the Titan.
+		if ( pilot.GameObject.GetComponent<Titanfall2PilotBattery>() is { HasBattery: true } carriedBattery
+			&& Actor.ApplyRodeoBattery() )
+		{
+			carriedBattery.Consume();
+			SetMessage( "神经连接完成 · 电池已自动注入", 4 );
+		}
+		else
+		{
+			SetMessage( "神经连接完成 · 使用键离舱 · U 弹射", 4 );
+		}
 	}
 
 	internal void BeginFlightCoreHover()
@@ -634,7 +644,8 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 				SetMessage( "滞空、相位或核心/蓄力期间无法离舱", 2 );
 				return false;
 			}
-			if ( !TryFindExit( pilot, out _ ) || !TryStandForInteraction() ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }
+			// Retail sh_titan_embark.gnut:1519-1522: allow crouch disembark under low ceilings instead of refusing exit.
+			if ( !TryFindExit( pilot, out _ ) ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }
 			return BeginBoardingAnimation( pilot, disembarking: true );
 		}
 		Angles? exitLook = IsDisembarking ? _disembarkLook : null;
@@ -644,7 +655,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 
 	bool FinishDisembark( PlayerController pilot, bool emergency, Angles? exitLook = null )
 	{
-		if ( !TryFindExit( pilot, out var exit, emergency ) )
+		if ( !TryFindExit( pilot, out var exit, emergency ) && !TryFindExit( pilot, out exit, emergency: true ) )
 		{
 			if ( !emergency ) { SetMessage( "出口受阻 · 请移动泰坦后重试", 3 ); return false; }
 			// Destruction must not delete a child pilot, even inside a sealed room.
@@ -658,6 +669,12 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		_reentryDelay = 1.65f;
 		Actor?.GetComponent<Titanfall2TitanCore>()?.CancelForTitanLife();
 		EndSession( stopLocomotion: true );
+		if ( !emergency && !pilot.GameObject.IsDestroyed )
+		{
+			// Retail sh_titan_embark.gnut:1773-1785: forward+up leap velocity on normal disembark.
+			var leap = WorldRotation.Forward.WithZ( 0f ).Normal * 250f + Vector3.Up * 200f;
+			pilot.GameObject.GetOrAddComponent<Titanfall2EjectionImpulse>().Launch( pilot, leap );
+		}
 		return true;
 	}
 
@@ -677,9 +694,11 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			// Retail indoor eject fallback: eject from upper cockpit center rather than refusing self-destruct.
 			exit = WorldPosition + Vector3.Up * (Actor.BodyHeight * 0.65f);
 		}
-		if ( !Actor.BeginTitanEjection() ) return false;
+		var isNuclear = Actor.Role == Titanfall2Npc.FrontierRole.NukeTitan
+			|| (Actor.IsDoomed && Actor.GetComponent<Titanfall2TitanKit>() is { HasNuclearEject: true });
+		if ( !Actor.BeginTitanEjection( nuclear: isNuclear ) ) return false;
 		var speed = 1500f + Random.Shared.NextSingle() * 200f;
-		if ( Actor.Role == Titanfall2Npc.FrontierRole.NukeTitan ) speed += 400;
+		if ( isNuclear ) speed += 400;
 		var gravityScale = pilot.Body.IsValid() && float.IsFinite( pilot.Body.GravityScale ) ? MathF.Max( 0, pilot.Body.GravityScale ) : 1;
 		// sh_titan.gnut: 270 degrees pitch, then -5 degrees, speed * sqrt(gravityscale).
 		var velocity = (Vector3.Up * MathF.Cos( 5 * MathF.PI / 180 ) - WorldRotation.Forward * MathF.Sin( 5 * MathF.PI / 180 ))

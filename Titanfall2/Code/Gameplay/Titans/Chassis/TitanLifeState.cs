@@ -193,7 +193,16 @@ public sealed partial class Titanfall2Npc
 			DoomedHealth = state == Titanfall2TitanLifeState.Doomed || state == Titanfall2TitanLifeState.Ejecting && LifeState == Titanfall2TitanLifeState.Doomed ? Health : 0,
 			ChangedAt = Time.NowDouble };
 		if ( state == Titanfall2TitanLifeState.Doomed )
+		{
 			_doomedDecayAccumulator = 0f;
+			// Retail _titan_health.gnut:463-486: PAS_AUTO_EJECT immediately ejects seated pilot (or self-destructs AI Titan).
+			if ( GetComponent<Titanfall2TitanKit>() is { HasStealthAutoEject: true } )
+			{
+				if ( Seat?.GetOccupant() is { IsValid: true } pilot ) Seat.TryEjectPilot( pilot );
+				else { DetonateEjectExplosion(); ForceKillTitan( LastVerifiedTitanAttacker, LastVerifiedTitanWeapon ); }
+				return;
+			}
+		}
 		if ( state is Titanfall2TitanLifeState.Ejecting or Titanfall2TitanLifeState.Dead )
 		{
 			CancelTitanTransientSystems( releaseRodeo: true );
@@ -207,11 +216,13 @@ public sealed partial class Titanfall2Npc
 	}
 
 	/// <summary>Commit only after the seat has found a safe launch point; it then detaches its pilot.</summary>
-	internal bool BeginTitanEjection()
+	internal bool BeginTitanEjection( bool nuclear = false )
 	{
 		if ( !Networking.IsHost || IsProxy || !Active || !IsTitan || !TitanCanAct ) return false;
+		var armNuclear = nuclear || Role == FrontierRole.NukeTitan
+			|| (IsDoomed && GetComponent<Titanfall2TitanKit>() is { HasNuclearEject: true });
 		SetTitanLifeState( Titanfall2TitanLifeState.Ejecting );
-		if ( Role == FrontierRole.NukeTitan ) ArmNuke();
+		if ( armNuclear ) ArmNuke();
 		return true;
 	}
 

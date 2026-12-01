@@ -742,6 +742,13 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		_shieldDelay = 4;
 		if ( !_forceTitanDeath && GetComponent<Titanfall2TitanKit>() is { } kit )
 		{
+			// Retail mp_titanweapon_meteor.nut:136-137: Scorch Tempered Plating negates self-thermite burn.
+			if ( kit.HasTemperedPlating && e.DamageInfo.Tags.Has( "burn" )
+				&& (e.DamageInfo.Attacker == GameObject || e.DamageInfo.Attacker == Seat?.GetOccupant()?.GameObject) )
+			{
+				e.Cancelled = true;
+				return;
+			}
 			e.AcceptedDamage *= kit.GuardDamage( e.DamageInfo ) / e.DamageInfo.Damage;
 			if ( e.AcceptedDamage <= 0 ) { e.Cancelled = true; return; }
 		}
