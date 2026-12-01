@@ -11,6 +11,7 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 {
 	static readonly Sandbox.Diagnostics.Logger Log = new( "Titanfall2Prefetch" );
 	readonly Titanfall2Mount _host;
+	readonly int _mountGeneration;
 	readonly Queue<string> _pending;
 	readonly Dictionary<string, Task> _jobs = new( StringComparer.OrdinalIgnoreCase );
 	readonly ConcurrentBag<Titanfall2TextureLoader> _textures = new();
@@ -26,6 +27,7 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 	internal Titanfall2MaterialPrefetch( Titanfall2Mount host, IEnumerable<string> materials, long? budgetBytes = null, int? window = null )
 	{
 		_host = host;
+		_mountGeneration = host.MountGeneration;
 		_budget = new( budgetBytes ?? Titanfall2StreamingSettings.TexturePrefetchMb * 1024L * 1024 );
 		var slots = window ?? Titanfall2StreamingSettings.MaterialPrefetchWindow;
 		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( slots );
@@ -41,6 +43,7 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 			try
 			{
 				_workers.TryAdd( Environment.CurrentManagedThreadId, 0 );
+				if ( !_host.IsCurrentMountGeneration( _mountGeneration ) ) return;
 				_host.PrepareMaterialTextures( name, _cancel.Token, PrepareTexture );
 				Interlocked.Increment( ref _preparedMaterials );
 			}

@@ -6,6 +6,9 @@ public partial class Titanfall2Mount : BaseGameMount
 	const long AppId = 1237970;
 
 	string _root;
+	int _mountGeneration;
+	internal int MountGeneration => _mountGeneration;
+	internal bool IsCurrentMountGeneration( int generation ) => generation == _mountGeneration;
 	// Background material/model prefetch workers read these while Mount/Shutdown may
 	// populate or clear them, so they use ConcurrentDictionary.
 	readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, string> _texturePaths = new();
@@ -73,6 +76,7 @@ public partial class Titanfall2Mount : BaseGameMount
 
 	protected override Task Mount( MountContext context )
 	{
+		_mountGeneration++;
 		Titanfall2GraphicsSettings.Connect();
 		ResetMapSceneLeases();
 		_contentFingerprint = null;
@@ -150,6 +154,7 @@ public partial class Titanfall2Mount : BaseGameMount
 
 	protected override void Shutdown()
 	{
+		_mountGeneration++;
 		ClearUiAtlasCache();
 		ClearWeaponUiLayouts();
 		ResetWeaponFonts();
