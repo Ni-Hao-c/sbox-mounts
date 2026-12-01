@@ -18,6 +18,7 @@ static class Titanfall2ProcessedCache
 	// Per-session access times feed Trim()'s LRU. One touch per file is enough,
 	// and it keeps a map load from issuing thousands of metadata writes.
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Touched = new( StringComparer.OrdinalIgnoreCase );
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> WriteGates = new( StringComparer.OrdinalIgnoreCase );
 	internal static readonly JsonSerializerOptions JsonOptions = new()
 	{
 		IncludeFields = true,
@@ -100,8 +101,11 @@ static class Titanfall2ProcessedCache
 	{
 		if ( !Titanfall2StreamingSettings.ProcessedCache ) return false;
 		string temporary = null;
+		var gate = WriteGates.GetOrAdd( $"{kind}:{Key( identity )}", static _ => new object() );
 		try
 		{
+			lock ( gate )
+			{
 			var path = GetPath( kind, identity );
 			Titanfall2Storage.CreateDirectory( Root );
 			temporary = path + $".{Guid.NewGuid():N}.tmp";
@@ -117,6 +121,7 @@ static class Titanfall2ProcessedCache
 			temporary = null;
 			if ( Interlocked.Increment( ref _writes ) % 64 == 1 || kind == "map" ) Trim();
 			return true;
+			}
 		}
 		catch ( Exception exception )
 		{
