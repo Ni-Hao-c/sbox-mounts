@@ -1,3 +1,4 @@
+using System.Threading;
 using Sandbox.Rendering;
 using Sandbox.UI;
 using Sandbox.UI.Construct;
@@ -71,6 +72,7 @@ public sealed class Titanfall2WeaponScopeHud : Titanfall2MountPanelComponent
 	string _requested;
 	string _reticlePath;
 	string _reticleMount;
+	CancellationTokenSource _reticleLoadCancellation;
 	protected override void OnEnabled()
 	{
 		base.OnEnabled();
@@ -101,15 +103,28 @@ titanfall2weaponscopehud {
 		{
 			_reticlePath = path;
 			_reticleMount = mount;
-			_ = LoadReticleAsync( $"mount://{mount}/{path}.vtex" );
+			_reticleLoadCancellation?.Cancel();
+			_reticleLoadCancellation?.Dispose();
+			_reticleLoadCancellation = new CancellationTokenSource();
+			_ = LoadReticleAsync( $"mount://{mount}/{path}.vtex", _reticleLoadCancellation.Token );
 		}
 	}
-	async Task LoadReticleAsync( string uri )
+	protected override void OnDisabled()
+	{
+		_reticleLoadCancellation?.Cancel();
+		_reticleLoadCancellation?.Dispose();
+		_reticleLoadCancellation = null;
+		_requested = null;
+		base.OnDisabled();
+	}
+
+	async Task LoadReticleAsync( string uri, CancellationToken cancellation )
 	{
 		_requested = uri;
 		try
 		{
 			var texture = await Texture.LoadAsync( uri );
+			if ( cancellation.IsCancellationRequested ) return;
 			if ( _reticle.IsValid() && _requested == uri && texture.IsValid() && !texture.IsError ) _reticle.Texture = texture;
 		}
 		catch ( Exception exception ) { Titanfall2Log.Warning( $"Cannot load scoped sight '{uri}': {exception.Message}" ); }

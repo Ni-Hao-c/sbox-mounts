@@ -1,3 +1,4 @@
+using System.Threading;
 using Sandbox.UI;
 using Sandbox.UI.Construct;
 
@@ -21,6 +22,7 @@ public sealed class Titanfall2PilotCombatHud : Titanfall2MountPanelComponent
 	readonly List<GameObject> _sonarTargets = [];
 	string _requestedArt;
 	int _artGeneration;
+	CancellationTokenSource _artLoadCancellation;
 	int _lastHitSerial;
 	TimeUntil _hitFlash;
 	TimeUntil _layoutRefresh;
@@ -144,6 +146,9 @@ titanfall2pilotcombathud {
 	protected override void OnDisabled()
 	{
 		_artGeneration++;
+		_artLoadCancellation?.Cancel();
+		_artLoadCancellation?.Dispose();
+		_artLoadCancellation = null;
 		base.OnDisabled();
 	}
 
@@ -215,6 +220,9 @@ titanfall2pilotcombathud {
 		var uri = $"mount://{Tactical.MountIdent}/rui/pilot_loadout/tactical/pilot_tactical_{suffix}.vtex";
 		if ( _requestedArt == uri ) return;
 		_requestedArt = uri;
+		_artLoadCancellation?.Cancel();
+		_artLoadCancellation?.Dispose();
+		_artLoadCancellation = new CancellationTokenSource();
 		_fallback.Text = Tactical.SelectedKind switch
 		{
 			Titanfall2PilotTacticalKind.Grapple => "HOOK",
@@ -222,10 +230,10 @@ titanfall2pilotcombathud {
 			Titanfall2PilotTacticalKind.PulseBlade => "PULSE",
 			_ => "STIM"
 		};
-		_ = LoadTacticalArtworkAsync( uri, ++_artGeneration );
+		_ = LoadTacticalArtworkAsync( uri, ++_artGeneration, _artLoadCancellation.Token );
 	}
 
-	async Task LoadTacticalArtworkAsync( string uri, int generation )
+	async Task LoadTacticalArtworkAsync( string uri, int generation, CancellationToken cancellation )
 	{
 		_tacticalIcon.Style.Display = DisplayMode.None;
 		_fallback.Style.Display = DisplayMode.Flex;
@@ -237,7 +245,7 @@ titanfall2pilotcombathud {
 		try
 		{
 			var texture = await Texture.LoadAsync( uri );
-			if ( generation != _artGeneration || !_tacticalIcon.IsValid() || !_fallback.IsValid() ) return;
+			if ( cancellation.IsCancellationRequested || generation != _artGeneration || !_tacticalIcon.IsValid() || !_fallback.IsValid() ) return;
 			if ( !texture.IsValid() || texture == Texture.Invalid || texture == Texture.White || texture == Texture.Transparent ) return;
 			_tacticalIcon.Texture = texture;
 			_tacticalIcon.Style.Display = DisplayMode.Flex;
