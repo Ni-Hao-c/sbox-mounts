@@ -5,7 +5,7 @@ public sealed class ProjectileTrail : Component
 {
 	TrailRenderer _trail;
 
-	internal static void Attach( GameObject projectile, HalfLifeMount mount, string name, string sprite, float life, float halfWidth, Color tint )
+	internal static void Attach( GameObject projectile, GameMount mount, string name, string sprite, float life, float halfWidth, Color tint )
 	{
 		var go = new GameObject( projectile, false, name ) { NetworkMode = NetworkMode.Never };
 		var trail = go.AddComponent<TrailRenderer>();

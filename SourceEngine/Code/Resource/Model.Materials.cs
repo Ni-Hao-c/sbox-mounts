@@ -153,7 +153,9 @@ internal sealed partial class SourceModelBuilder
 
 			string Find( string path )
 			{
-				path = VmtFile.NormalizePath( path, ".vmt" );
+				// An invalid search directory doesn't invalidate the model's other material locations.
+				try { path = VmtFile.NormalizePath( path, ".vmt" ); }
+				catch ( InvalidDataException ) { return null; }
 				var resource = loader.Host.GetContentPath( path, lighting?.ContentRoot ?? loader.ContentRoot );
 				return resource is null ? null : path;
 			}

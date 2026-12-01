@@ -10,6 +10,8 @@ public abstract partial class SourceGameMount
 		return Material.Load( GetRegisteredContentPath( path, ResourceType.Material, ".vmat", contentRoot ) );
 	}
 
+	internal virtual string SpeechCaption( string path ) => null;
+
 	internal SoundFile LoadContentSound( string path, string contentRoot = "", int? channel = null )
 	{
 		var resource = GetRegisteredContentPath( path, ResourceType.Sound, ".vsnd", contentRoot );
@@ -17,9 +19,9 @@ public abstract partial class SourceGameMount
 		var file = FindContentFile( index, path, contentRoot ) ?? path;
 		var name = $"{resource}.channel{channel}.vsnd";
 		var options = new SoundFile.LoadOptions { Channel = channel };
-		return file.EndsWith( ".mp3", StringComparison.OrdinalIgnoreCase )
-			? SoundFile.FromMp3( name, GetFileBytes( file ), options )
-			: WavSoundLoader.FromWav( name, GetFileBytes( file ), channel );
+		if ( file.EndsWith( ".mp3", StringComparison.OrdinalIgnoreCase ) ) return SoundFile.FromMp3( name, GetFileBytes( file ), options );
+		if ( file.EndsWith( ".ogg", StringComparison.OrdinalIgnoreCase ) ) return SoundFile.FromOgg( name, GetFileBytes( file ), options );
+		return WavSoundLoader.FromWav( name, this, file, channel );
 	}
 
 	internal string GetBreakModelPath( string path )
@@ -62,10 +64,25 @@ public abstract partial class SourceGameMount
 	internal SourceModel ReadSourceModel( string path, string contentRoot = "", bool readLighting = false, bool animated = false )
 	{
 		using var files = AcquireIndex();
-		return SourceModel.Read( this, ResolveContentFile( files, path, contentRoot ), readLighting,
-			file => OpenContentFile( files, file ),
-			file => FindContentFile( files, file ) is { } filename ? files.Files[filename].Open() : null,
-			animated ? files.AnimationFiles : null );
+		return ReadSourceModel( files, path, contentRoot, readLighting, animated );
+	}
+
+	internal async Task<SourceModel> PrepareSourceModel( string path )
+	{
+		using var files = AcquireIndex();
+		await GameTask.WorkerThread();
+		return ReadSourceModel( files, path, "", false, true );
+	}
+
+	private SourceModel ReadSourceModel( FileIndex files, string path, string contentRoot, bool readLighting, bool animated )
+	{
+		var filename = ResolveContentFile( files, path, contentRoot );
+		var root = GetContentRoot( filename, "models" );
+		// Maps can ship different animation includes under the same model path.
+		var cache = animated ? files.AnimationFiles.GetOrAdd( root, _ => new( StringComparer.OrdinalIgnoreCase ) ) : null;
+		return SourceModel.Read( this, filename, readLighting,
+			file => OpenContentFile( files, file, root ),
+			file => FindContentFile( files, file, root ) is { } found ? files.Files[found].Open() : null, cache );
 	}
 
 	internal SourceTexture GetSourceTexture( string path, string contentRoot = "" )

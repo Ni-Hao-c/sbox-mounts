@@ -7,8 +7,7 @@ namespace Source1;
 public enum VoiceLine { Alert, AlertNpc, Pain, Death, Kill, Reload, Cover, Grenade, Idle, Greet, Fear, Follow, Unfollow, Announce, Assault, Kick, BatonOn, BatonOff }
 
 /// <summary>
-/// What a mounted NPC says in a situation. HL2's soldiers and metrocops speak sentence groups (!NAME) as their m_Sentences.Speak
-/// calls do, and player allies speak response concepts (TLK_*) chosen by the talker rules, as CAI_PlayerAlly does. Other classes
+/// HL2 soldiers and metrocops use sentence groups (!NAME). Player allies use response concepts (TLK_*) chosen by the talker rules. Other classes
 /// emit the sound scripts their NPC code names ({0} is the class's prefix, such as NPC_Strider, numbered variants included);
 /// Counter-Strike's bots speak their chatter, or call on the radio where it has none. A line the mount lacks stays silent.
 /// </summary>
@@ -75,7 +74,7 @@ public static class NpcVoice
 		["npc_citizen"] = new( PlayerAlly ) { [VoiceLine.Death] = ["NPC_Citizen.Die"] },
 		["npc_alyx"] = PlayerAlly,
 		["npc_barney"] = PlayerAlly,
-		["npc_monk"] = PlayerAlly,
+		["npc_monk"] = new( PlayerAlly ) { [VoiceLine.Death] = ["TLK_DEATH"] },
 		["npc_vortigaunt"] = PlayerAlly,
 	};
 
@@ -129,7 +128,7 @@ public static class NpcVoice
 		[VoiceLine.Idle] = (500, 20),
 	};
 
-	/// <summary>The sound script each class's CAI_SentenceBase::Init reads its sentence volume, pitch and sound level from.</summary>
+	/// <summary>The sound script that sets each class's sentence volume, pitch and sound level.</summary>
 	static readonly Dictionary<string, string> SentenceParameters = new()
 	{
 		["npc_combine_s"] = "NPC_Combine.SentenceParameters",
@@ -137,7 +136,7 @@ public static class NpcVoice
 	};
 
 	/// <summary>A line ready to speak: waves (mount paths) played back to back, and the path of the sound script whose sound level they carry at.</summary>
-	sealed record Utterance( string Name, string[] Waves, float[] Pitch, float[] Volume, string Level );
+	sealed record Utterance( string Name, string[] Waves, float[] Pitch, float[] Volume, string Level, string Scene = null );
 
 	static readonly Dictionary<(string, string, VoiceLine), string[]> Resolved = new();
 
@@ -147,7 +146,7 @@ public static class NpcVoice
 		if ( Resolved.TryGetValue( (mount, prefix, line), out var names ) )
 			return names;
 
-		var patterns = (Sandbox.Mounting.Directory.Get( mount ) as SourceGameMount)?.VoicePatterns( line ) ?? [];
+		var patterns = (Sandbox.Mounting.Directory.Get( mount ) as SourceGameMount)?.VoicePatterns( prefix, line ) ?? [];
 		var events = Sounds.EventNames( mount );
 		names = patterns.Where( x => !x.Contains( "{0}" ) || !string.IsNullOrEmpty( prefix ) )
 			.Select( x => string.Format( x, prefix ).ToLowerInvariant() )
@@ -175,7 +174,7 @@ public static class NpcVoice
 			return false;
 
 		var tag = line.ToString().ToLowerInvariant();
-		if ( !SentencePlayer.TrySay( npc, utterance.Name, utterance.Waves, utterance.Pitch, utterance.Volume, utterance.Level, lookAt, tag, rule.Priority ) )
+		if ( !SentencePlayer.TrySay( npc, utterance.Name, utterance.Waves, utterance.Pitch, utterance.Volume, utterance.Level, lookAt, tag, rule.Priority, utterance.Scene ) )
 			return false;
 
 		npc.Scene.GetSystem<NpcSystem>().SetTagCooldown( npc.WorldPosition, tag, rule.Cooldown, priority: rule.Priority );
@@ -240,6 +239,12 @@ public static class NpcVoice
 
 	static bool IsFemale( string mount, string model ) => (Sandbox.Mounting.Directory.Get( mount ) as SourceGameMount)?.IsFemaleActor( model ) == true;
 
+	internal static void PlaySoundScript( BaseNpc npc, string name )
+	{
+		if ( SoundScript( MountContent.Of( npc.GameObject ), name, ModelOf( npc.GameObject ) ) is { } line )
+			SentencePlayer.Play( npc.GameObject, line.Waves, line.Pitch, line.Volume, line.Level );
+	}
+
 	/// <summary>One of the sound script's waves, picked on the host so every client speaks the same one.</summary>
 	static Utterance SoundScript( string mount, string name, string model )
 	{
@@ -267,6 +272,15 @@ public static class NpcVoice
 	/// One alternative of a sentence group; a virtual word picks one of its waves, the same one for the same speaker. The words
 	/// take the speaker's sentence volume and sound level, and a voice pitch fixed per speaker as Init picks it once per NPC.
 	/// </summary>
+	// Source's unconditional pain sentences bypass squad speech arbitration.
+	internal static void PlaySentence( BaseNpc npc, string group )
+	{
+		var mount = MountContent.Of( npc.GameObject );
+		var parameters = SentenceParameters.GetValueOrDefault( ClassOf( ModelOf( npc.GameObject ) ) ?? "" );
+		if ( Sentence( npc, mount, group, Sounds.Sound( parameters, mount ) ) is { } line )
+			SentencePlayer.Play( npc.GameObject, line.Waves, line.Pitch, line.Volume, line.Level );
+	}
+
 	static Utterance Sentence( BaseNpc npc, string mount, string group, SoundEvent voice )
 	{
 		if ( !Speech.Sentences( mount ).TryGetValue( group, out var alternatives ) || alternatives.Count == 0 )
@@ -317,16 +331,16 @@ public static class NpcVoice
 			return Sentence( npc, mount, response.Sentence, null );
 
 		if ( !string.IsNullOrEmpty( response.Sound ) )
-			return SoundScript( mount, response.Sound, ModelOf( npc.GameObject ) );
+			return SoundScript( mount, response.Sound, ModelOf( npc.GameObject ) ) is { } choice ? choice with { Scene = response.Scene?.Replace( "$gender", gender ) } : null;
 
 		if ( string.IsNullOrEmpty( response.Wave ) )
 			return null;
 
 		var wave = $"mount://{mount}/{response.Wave.Replace( "$gender", gender )}.vsnd";
-		return Sandbox.Mounting.Directory.Get( mount )?.GetByPath( wave ) is not null ? new Utterance( response.Wave, [wave], [1], [1], null ) : null;
+		return Sandbox.Mounting.Directory.Get( mount )?.GetByPath( wave ) is not null ? new Utterance( response.Wave, [wave], [1], [1], null, response.Scene?.Replace( "$gender", gender ) ) : null;
 	}
 
-	/// <summary>The criteria the sandbox can answer, named as CAI_BaseNPC and the player ally fill them in.</summary>
+	/// <summary>The response-rule criteria available for this speaker and its surroundings.</summary>
 	static Dictionary<string, string> Facts( BaseNpc npc, string npcClass, GameObject lookAt )
 	{
 		var combat = npc.Senses.IsValid() && npc.Senses.FindBestTarget().IsValid();

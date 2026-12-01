@@ -304,6 +304,8 @@ public class BulletWeapon : Weapon
 		base.OnDisabled();
 	}
 
+	protected virtual bool TimeNpcReloadFromAnimation => true;
+
 	protected override void OnReloadStarted()
 	{
 		if ( Setup.MagazineReloadTimes is { } times ) ReloadTime = Clip1 == 0 ? times.Empty : times.Partial;
@@ -317,7 +319,7 @@ public class BulletWeapon : Weapon
 		CancelBurst();
 		var animator = GetComponentInParent<NpcAnimator>();
 		if ( !Application.IsDedicatedServer && HasOwner && CylinderEjection is { } cylinder ) _ejectCylinderAt = (TimeUntil)cylinder.Delay;
-		if ( Networking.IsHost && NpcControlled )
+		if ( Networking.IsHost && NpcControlled && TimeNpcReloadFromAnimation )
 		{
 			// The engine reads these settings after this callback. NPCs fill the magazine
 			// when their animation ends, including when the animation loops for each shell.
@@ -329,6 +331,13 @@ public class BulletWeapon : Weapon
 		if ( Secondary == SecondaryFires.DoubleShot && !NpcControlled ) SetNextFire( ReloadStartTime );
 		base.OnReloadStarted();
 		if ( !IncrementalReloading && !animator.IsValid() && WeaponModel is not Source1.ViewModel ) Sounds.PlayWeaponSound( this, "reload" );
+	}
+
+	internal void FillNpcMagazine()
+	{
+		var missing = ReloadFillTarget - Clip1;
+		if ( missing > 0 )
+			Clip1 += TakeReserveAmmo( PrimaryAmmoType, missing );
 	}
 
 	protected override void OnReloadFinished()
@@ -821,6 +830,6 @@ public class BulletWeapon : Weapon
 		if ( Setup.Data?.ClassName == "weapon_ar2" && !(shot.HitObject.IsValid() && shot.HitObject.Tags.Has( "source1_sky" )) )
 			FlatQuad.Create( "effects/combinemuzzle2", shot.HitPosition + shot.Normal, shot.Normal, Game.Random.Float( 24, 32 ), 0, 0.25f, mount );
 
-		SurfaceImpact( shot, mount );
+		base.OnShootImpact( shot );
 	}
 }

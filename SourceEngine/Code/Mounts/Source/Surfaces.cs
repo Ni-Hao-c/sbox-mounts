@@ -77,7 +77,7 @@ public abstract partial class SourceGameMount
 				SourceSoundDefinition definition;
 				if ( scripts.TryGetValue( name, out var script ) )
 					definition = SourceSoundDefinition.Parse( script.Root, script.Path );
-				else if ( name.EndsWith( ".wav", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".mp3", StringComparison.OrdinalIgnoreCase ) )
+				else if ( name.EndsWith( ".wav", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".mp3", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".ogg", StringComparison.OrdinalIgnoreCase ) )
 					definition = SourceSoundDefinition.Parse(
 						new VmtNode( name, null, [new VmtNode( "wave", name, null )] ), manifest );
 				else
@@ -85,7 +85,8 @@ public abstract partial class SourceGameMount
 					Log.Trace( $"{Title}: surface sound '{name}' has no sound-script definition; that sound slot will be empty." );
 					continue;
 				}
-				if ( ResolveSurfaceSound( definition ) is { } sound )
+				// A Surface has one step sound per foot and no speaker model. Use the default actor.
+				if ( ResolveSurfaceSound( definition.ForGender( "male" ) ) is { } sound )
 					files.SurfaceSounds[name] = sound;
 			}
 			catch ( Exception e ) when ( e is InvalidDataException or NotSupportedException )
@@ -97,6 +98,8 @@ public abstract partial class SourceGameMount
 		foreach ( var sound in files.SurfaceSounds.Values )
 			context.Add( ResourceType.GameResource, $"sounds/surfaces/{SurfaceResourceName( sound.Name )}.sound", new SurfaceSoundLoader( sound ) );
 		var footsteps = new HashSet<string>( StringComparer.Ordinal );
+		foreach ( var material in files.Surfaces.Values.Select( s => SourceSurfaceImpact.FromMaterial( s.GameMaterial ) ).OfType<SourceSurfaceImpact.Kind>().Distinct() )
+			context.Add( ResourceType.PrefabFile, SourceSurfaceImpactLoader.PrefabPath( material ), new SourceSurfaceImpactLoader( material ) );
 		foreach ( var surface in files.Surfaces.Values )
 		{
 			context.Add( ResourceType.GameResource, $"surfaces/{SurfaceResourceName( surface.Name )}.surface", new SourceSurfaceLoader( surface ) );
@@ -117,9 +120,14 @@ public abstract partial class SourceGameMount
 
 	internal SourceSoundDefinition ResolveSurfaceSound( SourceSoundDefinition definition )
 	{
-		var missing = definition.Waves.Where( wave => GetContentPath( wave ) is null )
-			.ToHashSet( StringComparer.OrdinalIgnoreCase );
-		if ( missing.Count == 0 )
+		HashSet<string> missing = null;
+		for ( var i = 0; i < definition.Waves.Count; ++i )
+		{
+			var wave = definition.Waves[i];
+			if ( FindContentFile( index, wave ) is null )
+				(missing ??= new( StringComparer.OrdinalIgnoreCase )).Add( wave );
+		}
+		if ( missing is null )
 			return definition;
 		var available = definition.Waves.Where( wave => !missing.Contains( wave ) ).ToArray();
 		var outcome = available.Length > 0 ? "Only available variants will be used." : "That sound slot will be empty.";

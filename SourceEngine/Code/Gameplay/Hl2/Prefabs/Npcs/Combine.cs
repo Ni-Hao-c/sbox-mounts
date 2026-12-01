@@ -13,7 +13,7 @@ public static class Combine
 			RequiredPrefabs = ["entities/weapons/ar2.prefab"],
 			Build = p =>
 			{
-				var npc = p.Npc<CombatNpc>();
+				var npc = p.Npc<CombineSoldier>();
 				p.Navigation( run: 180, walk: 85, opensDoors: true );
 				p.Skill( "sk_combine_guard_health" );
 
@@ -25,7 +25,7 @@ public static class Combine
 				npc.Elite = true;
 				npc.Grenades = 5;
 				npc.EyeHeight = 57.6f;
-				p.Root.AddComponent<NpcAnimator>();
+				p.Root.AddComponent<NpcAnimator>().ReloadEvent = 2;
 				p.Box( 26, 72 );
 				npc.Weapon = p.Equip( "ar2" );
 			}
@@ -36,7 +36,7 @@ public static class Combine
 			RequiredPrefabs = ["entities/weapons/smg.prefab"],
 			Build = p =>
 			{
-				var npc = p.Npc<CombatNpc>();
+				var npc = p.Npc<CombineSoldier>();
 				p.Navigation( acceleration: 150, height: 64, radius: 16, run: 180, walk: 85, opensDoors: true );
 				var sensesLayer = p.Root.GetComponent<SensesLayer>( true );
 				sensesLayer.FieldOfView = 200;
@@ -50,7 +50,7 @@ public static class Combine
 				npc.PatrolRadius = 2048;
 				npc.SearchTimeout = 20;
 				npc.Grenades = 5;
-				p.Root.AddComponent<NpcAnimator>();
+				p.Root.AddComponent<NpcAnimator>().ReloadEvent = 2;
 				p.Box( 25, 75 );
 				npc.Weapon = p.Equip( "smg" );
 			}
@@ -61,7 +61,7 @@ public static class Combine
 			RequiredPrefabs = ["entities/weapons/pistol.prefab"],
 			Build = p =>
 			{
-				var npc = p.Npc<CombatNpc>();
+				var npc = p.Npc<Metrocop>();
 				p.Navigation( run: 180, walk: 85, opensDoors: true );
 				p.Skill( "sk_metropolice_health" );
 
@@ -82,7 +82,7 @@ public static class Combine
 			RequiredPrefabs = ["entities/weapons/stunstick.prefab"],
 			Build = p =>
 			{
-				var npc = p.Npc<CombatNpc>();
+				var npc = p.Npc<Metrocop>();
 				p.Navigation( run: 180, walk: 85, opensDoors: true );
 				p.Skill( "sk_metropolice_health" );
 
@@ -103,7 +103,7 @@ public static class Combine
 			RequiredPrefabs = ["entities/weapons/shotgun.prefab"],
 			Build = p =>
 			{
-				var npc = p.Npc<CombatNpc>();
+				var npc = p.Npc<CombineSoldier>();
 				p.Navigation( run: 180, walk: 85, opensDoors: true );
 				p.Skill( "sk_combine_s_health" );
 
@@ -115,7 +115,7 @@ public static class Combine
 				npc.SearchTimeout = 20;
 				npc.Grenades = 5;
 				npc.EyeHeight = 57.6f;
-				p.Root.AddComponent<NpcAnimator>();
+				p.Root.AddComponent<NpcAnimator>().ReloadEvent = 2;
 				p.Box( 26, 72 );
 				npc.Weapon = p.Equip( "shotgun" );
 			}
@@ -139,10 +139,12 @@ public static class Combine
 				npc.HatesCombine = false;
 				npc.AttackHeight = 50;
 				npc.Voice = "NPC_Stalker";
+				npc.PainSound = "NPC_Stalker.Pain";
 				npc.EyeHeight = 50;
 				var npcRangedEffects = p.Root.AddComponent<NpcRangedEffects>();
 				npcRangedEffects.MuzzleAttachment = "eyes";
 				npcRangedEffects.FireSound = "NPC_Stalker.BurnFlesh";
+				npcRangedEffects.WorldHitSound = "NPC_Stalker.BurnWall";
 				npcRangedEffects.ContinuousSound = true;
 				npcRangedEffects.Beam = true;
 				npcRangedEffects.ContinuousBeam = true;

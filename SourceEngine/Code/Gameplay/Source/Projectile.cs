@@ -94,6 +94,7 @@ public abstract partial class Projectile : Component
 		{
 			projectile.CreateCollider( extent );
 			var body = go.AddComponent<Rigidbody>();
+			body.EnhancedCcd = true;
 			body.Velocity = velocity;
 			body.AngularVelocity = spin ?? projectile.Spin;
 			if ( weapon.IsValid() ) go.AddComponent<PhysicsFilter>().Body = weapon.GameObject;
@@ -224,8 +225,7 @@ public abstract partial class Projectile : Component
 
 	protected bool DamageVictim( SceneTraceResult tr, TagSet tags, float impulse = 0, bool hitboxTags = false )
 	{
-		if ( tr.GameObject?.GetComponentInParent<Component.IDamageable>() is not { } victim ) return false;
-		if ( victim is Prop prop && tags.Contains( DamageTags.Bullet ) ) PropDamage.Attach( prop );
+		if ( tr.GameObject?.GetComponentInParent<Component.IDamageable>() is null ) return false;
 		BaseCombatWeapon.ShootBullet( tr, Damage, impulse, Attacker, Weapon.IsValid() ? Weapon.GameObject : GameObject, tags, hitboxTags );
 		return true;
 	}
@@ -255,7 +255,7 @@ public abstract partial class Projectile : Component
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
-	static void ExplosionEffects( Vector3 position, string mountName, float depth, float magnitude, string particle, Rotation rotation )
+	internal static void ExplosionEffects( Vector3 position, string mountName, float depth, float magnitude, string particle = null, Rotation rotation = default )
 	{
 		var name = "BaseExplosionEffect.Sound";
 		if ( depth >= 0 )
@@ -290,7 +290,7 @@ public abstract partial class Projectile : Component
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	static void Impact( BaseCombatWeapon.ShotEffect shot, Vector3 direction, string sound, bool impactEffect, string mountName )
 	{
-		if ( impactEffect && shot.Hit && !WeaponEffects.Impact( shot, direction, mountName ) ) BaseCombatWeapon.ImpactEffect( shot, direction );
+		if ( impactEffect && shot.Hit ) BaseCombatWeapon.ImpactEffect( shot, direction );
 		if ( Sounds.Sound( sound, mountName ) is { } soundEvent ) Sound.Play( soundEvent, shot.HitPosition );
 	}
 }

@@ -66,7 +66,7 @@ public sealed class Mount : SourceGameMount
 	private protected override (string Title, int? Capacity) AmmoDefaults( string ammo ) =>
 		AmmoTypes.TryGetValue( ammo, out var type ) ? (type.Title, type.Capacity) : base.AmmoDefaults( ammo );
 
-	protected internal override string[] VoicePatterns( VoiceLine line ) => line switch
+	protected internal override string[] VoicePatterns( string prefix, VoiceLine line ) => line switch
 	{
 		VoiceLine.Alert or VoiceLine.AlertNpc => ["Radio.EnemySpotted"],
 		VoiceLine.Pain => ["Radio.TakingFire"],
@@ -96,13 +96,18 @@ public sealed class Mount : SourceGameMount
 		return sources;
 	}
 
-	// The archives that match the standalone game's cstrike and hl2 folders, in the same order.
+	// Match the standalone archives, then load Garry's Mod's loose shared prop definitions.
 	private static IEnumerable<ContentSource> GarrysModArchives( BaseFileSystem garrysMod )
 	{
 		const string content = "sourceengine/content_cstrike_dir.vpk";
 		if ( !garrysMod.FileExists( content ) )
 			return [];
-		return GarrysMod.Mount.SharedArchives( garrysMod ).Prepend( new ContentSource( garrysMod, content, true ) ).ToArray();
+		var sources = GarrysMod.Mount.SharedArchives( garrysMod ).Prepend( new ContentSource( garrysMod, content, true ) ).ToList();
+		const string scripts = "sourceengine/scripts";
+		const string propData = $"{scripts}/propdata.txt";
+		if ( garrysMod.FileExists( propData ) )
+			sources.Add( new( garrysMod, scripts, false, Recursive: false, Prefix: "scripts/", Files: [propData] ) );
+		return sources;
 	}
 
 	// GMod's manifest lists its cs_game_sounds scripts; entries for files outside this filter are skipped.

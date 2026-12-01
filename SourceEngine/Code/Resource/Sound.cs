@@ -4,37 +4,45 @@ namespace Source1;
 
 internal sealed class WavSoundLoader( string fullPath ) : ResourceLoader<SourceGameMount>
 {
-	protected override object Load() => FromWav( Path, Host.GetFileBytes( fullPath ) );
+	protected override object Load() => FromWav( Path, Host, fullPath );
 
-	internal static SoundFile FromWav( string name, byte[] data, int? channel = null )
+	internal static SoundFile FromWav( string name, SourceGameMount host, string path, int? channel = null )
 	{
+		var data = host.GetFileBytes( path );
+		using var stream = new MemoryStream( data, writable: false );
+		var wave = SourceWave.Read( stream, loadSentence: true );
 		var options = new SoundFile.LoadOptions { Channel = channel };
-		// Some looping waves store their sample range in a sampler chunk.
-		for ( int i = 12; i <= data.Length - 8; )
+		if ( wave.LoopEnd > wave.LoopStart )
 		{
-			int length = BitConverter.ToInt32( data, i + 4 );
-			if ( length < 0 || length > data.Length - i - 8 ) break;
-			if ( data.AsSpan( i, 4 ).SequenceEqual( "smpl"u8 ) && length >= 60 &&
-				BitConverter.ToUInt32( data, i + 36 ) > 0 && BitConverter.ToUInt32( data, i + 48 ) == 0 )
-			{
-				var start = BitConverter.ToUInt32( data, i + 52 );
-				var end = BitConverter.ToUInt32( data, i + 56 );
-				if ( start <= end && end < int.MaxValue )
-				{
-					options.LoopStart = (int)start;
-					options.LoopEnd = (int)end + 1;
-				}
-				break;
-			}
-			i += 8 + length + (length & 1);
+			options.LoopStart = wave.LoopStart;
+			options.LoopEnd = wave.LoopEnd;
 		}
-		return SoundFile.FromWav( name, data, options );
+		if ( wave.CorrectedFrames is { } frames )
+		{
+			data = data.AsSpan().ToArray();
+			BitConverter.TryWriteBytes( data.AsSpan( wave.FactOffset, 4 ), frames );
+		}
+		var file = SoundFile.FromWav( name, data, options );
+		if ( file.IsValid() && wave.Sentence is { } sentence )
+		{
+			sentence.Duration = wave.Duration;
+			file.Subtitles = sentence.CreateSubtitles();
+			if ( sentence.Phonemes.Length > 0 ) WaveSentence.BySound.AddOrUpdate( file, sentence );
+		}
+		if ( file.IsValid() && file.Subtitles is null && host.SpeechCaption( path ) is { } text )
+			file.Subtitles = SubtitleTrack.FromText( text, wave.Duration );
+		return file;
 	}
 }
 
 internal sealed class Mp3SoundLoader( string fullPath ) : ResourceLoader<SourceGameMount>
 {
 	protected override object Load() => SoundFile.FromMp3( Path, Host.GetFileBytes( fullPath ) );
+}
+
+internal sealed class OggSoundLoader( string fullPath ) : ResourceLoader<SourceGameMount>
+{
+	protected override object Load() => SoundFile.FromOgg( Path, Host.GetFileBytes( fullPath ) );
 }
 
 internal static class SourceSoundEvents

@@ -1,7 +1,7 @@
 using System;
 using Sandbox.Npcs;
 
-namespace Source1.Css;
+namespace Source1;
 
 /// <summary>
 /// What a spawned NPC picks for itself on the host, before its spawn goes out so every client sees the same: one of
@@ -9,9 +9,9 @@ namespace Source1.Css;
 /// script allows <see cref="Team"/>. A weapon it was handed before it spawned is kept. Goes before the NPC's own
 /// component, so its weapon is the NPC's starting weapon.
 /// </summary>
-[Title( "CS:S NPC Spawn Choice" )]
-[Category( "Counter-Strike: Source" )]
-[Alias( "Source1.NpcSpawnChoice", "NpcSpawnChoice", "Source1.SourceNpcSpawnChoice", "SourceNpcSpawnChoice" )]
+[Title( "Source NPC Spawn Choice" )]
+[Category( "Source 1" )]
+[Alias( "Source1.Css.SpawnChoice", "Source1.NpcSpawnChoice", "NpcSpawnChoice", "Source1.SourceNpcSpawnChoice", "SourceNpcSpawnChoice" )]
 public sealed class SpawnChoice : Component, Component.INetworkSpawn
 {
 	/// <summary>Models to spawn as, relative to the model's mount, such as a team's player models. Empty keeps the prefab's.</summary>
@@ -44,7 +44,7 @@ public sealed class SpawnChoice : Component, Component.INetworkSpawn
 
 		var mounted = npc.Renderer?.GetComponent<MountedModel>( true );
 		if ( ModelChoices is { Count: > 0 } && mounted.IsValid() )
-			mounted.ChangeModel( Game.Random.FromList( ModelChoices ) );
+			mounted.SpawnModel = Game.Random.FromList( ModelChoices );
 
 		if ( string.IsNullOrEmpty( Team ) || npc.WeaponChoices is not { Count: > 0 } || HandedWeapon( npc ) )
 			return;

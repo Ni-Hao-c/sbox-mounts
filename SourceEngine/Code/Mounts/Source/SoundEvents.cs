@@ -12,6 +12,8 @@ public abstract partial class SourceGameMount
 		return index.FemaleActors.Contains( name );
 	}
 
+	private protected virtual IEnumerable<string> AdditionalSoundScripts => [];
+
 	private void MountSoundEvents( MountContext context, FileIndex files )
 	{
 		const string manifest = "scripts/game_sounds_manifest.txt";
@@ -26,7 +28,7 @@ public abstract partial class SourceGameMount
 						if ( string.Equals( actor.Value, "female", StringComparison.OrdinalIgnoreCase ) )
 							files.FemaleActors.Add( actor.Name );
 
-			foreach ( var path in ScriptManifest.Read( files.Files[manifest].ReadText(), manifest, "game_sounds_manifest", "precache_file", "declare_file", "preload_file" ) )
+			foreach ( var path in ScriptManifest.Read( files.Files[manifest].ReadText(), manifest, "game_sounds_manifest", "precache_file", "declare_file", "preload_file" ).Concat( AdditionalSoundScripts ) )
 			{
 				if ( !files.Files.ContainsKey( path ) ) continue;
 				try
@@ -40,10 +42,9 @@ public abstract partial class SourceGameMount
 							var name = $"sounds/events/{Uri.EscapeDataString( root.Name.ToLowerInvariant() )}";
 							if ( definition.Waves.Any( w => w.Contains( "$gender" ) ) )
 							{
-								SourceSoundDefinition For( string gender ) => definition with { Waves = definition.Waves.Select( w => w.Replace( "$gender", gender ) ).ToArray() };
-								if ( ResolveSurfaceSound( For( "female" ) ) is { } female )
+								if ( ResolveSurfaceSound( definition.ForGender( "female" ) ) is { } female )
 									context.Add( ResourceType.GameResource, $"{name}.female.sound", new SurfaceSoundLoader( female ) );
-								definition = For( "male" );
+								definition = definition.ForGender( "male" );
 							}
 							definition = ResolveSurfaceSound( definition );
 							if ( definition is null ) continue;

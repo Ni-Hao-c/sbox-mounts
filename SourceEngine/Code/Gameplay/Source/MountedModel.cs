@@ -1,4 +1,5 @@
 using System;
+using Sandbox.Npcs;
 
 namespace Source1;
 
@@ -25,7 +26,13 @@ public sealed class MountedModel : Component
 	public string ResolvedModelPath => string.IsNullOrEmpty( FallbackModelPath )
 		|| Sandbox.Mounting.Directory.Get( MountName )?.GetByPath( $"mount://{MountName}/{ModelPath}.vmdl" ) is not null ? ModelPath : FallbackModelPath;
 
-	protected override void OnAwake() => ChangeModel( ModelPath );
+	/// <summary>The host's NPC model choice, including for clients joining after it spawned.</summary>
+	[Sync( SyncFlags.FromHost ), Change( nameof( OnSpawnModelChanged ) )]
+	internal string SpawnModel { get; set; }
+
+	void OnSpawnModelChanged( string previous, string current ) => ChangeModel( current ?? ModelPath );
+
+	protected override void OnAwake() => ChangeModel( SpawnModel ?? ModelPath );
 
 	internal async void ChangeModel( string requested )
 	{
@@ -42,7 +49,10 @@ public sealed class MountedModel : Component
 				_unavailable = true;
 				return;
 			}
-			var model = await Model.LoadAsync( ResourcePath );
+			var path = ResourcePath;
+			var model = mount.GetByPath( path ) is ModelLoader loader
+				? await loader.LoadPreparedAsync()
+				: await Model.LoadAsync( path );
 			if ( !IsValid || !Renderer.IsValid() || requested != ModelPath ) return;
 			if ( !model.IsValid() || model.IsError )
 			{
@@ -50,6 +60,8 @@ public sealed class MountedModel : Component
 				return;
 			}
 			Renderer.Model = model;
+			if ( GetComponentInParent<BaseNpc>() is { } npc && npc.Renderer == Renderer && npc.GetComponent<Rigidbody>( true ) is { } body && RagdollMass( model ) is { } mass )
+				body.MassOverride = mass;
 			var weapon = GetComponentInParent<BaseCombatWeapon>();
 			if ( weapon is Weapon pickup && pickup.DroppedGameObject == GameObject && ModelClips.Of( model ).PickupPose( model ) is { } pose )
 			{
@@ -68,6 +80,14 @@ public sealed class MountedModel : Component
 			_unavailable = true;
 			Log.Trace( $"Couldn't load {MountName} model '{ModelPath}': {e.Message}" );
 		}
+	}
+
+	// An NPC weighs what its ragdoll does, as Source's $mass gives it
+	static float? RagdollMass( Model model )
+	{
+		if ( model.Physics?.Parts is not { Count: > 0 } parts ) return null;
+		var mass = parts.Sum( part => part.Mass );
+		return float.IsFinite( mass ) && mass > 0 ? mass : null;
 	}
 
 	/// <summary>

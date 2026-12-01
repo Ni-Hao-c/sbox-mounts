@@ -52,8 +52,11 @@ internal static partial class Blast
 	}
 
 	internal static GameObject SpriteEffect( string name, string asset, Vector3 origin, float scale, float fps, bool additive = true )
+		=> SpriteEffect( Sandbox.Mounting.Directory.Get( "hl1" ) as HalfLifeMount, name, asset, origin, scale, fps, additive );
+
+	internal static GameObject SpriteEffect( GameMount mount, string name, string asset, Vector3 origin, float scale, float fps, bool additive = true )
 	{
-		if ( Sandbox.Mounting.Directory.Get( "hl1" ) is not HalfLifeMount mount || mount.GetIndexedSprite( asset ) is not { } sprite ) return null;
+		if ( mount?.GetIndexedSprite( asset ) is not { } sprite ) return null;
 		var animation = sprite.Animations[0];
 		var image = animation.Frames[0].Texture;
 		var go = new GameObject( false, name );

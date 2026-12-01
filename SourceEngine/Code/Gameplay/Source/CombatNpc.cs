@@ -8,7 +8,7 @@ namespace Source1;
 [Title( "Source Combat NPC" )]
 [Category( "Source 1" )]
 [Alias( "Source1.SourceCombatNpc", "SourceCombatNpc" )]
-public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Component.IPressable, BaseCombatWeapon.IEvents
+public class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Component.IPressable, BaseCombatWeapon.IEvents
 {
 	/// <summary>Each shot counts as an attack for the kick's warning.</summary>
 	void BaseCombatWeapon.IEvents.OnWeaponEvent( BaseCombatWeapon weapon, string name )
@@ -111,11 +111,14 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 	const float CombineBallSpeed = 1000;
 	const float AltFireDelay = 10;
 
-	/// <summary>CBasePlayer's m_flFieldOfView: the player is looking at what lies within this cosine, in 2D.</summary>
+	/// <summary>Cosine of the horizontal angle within which a player is looking at the target.</summary>
 	const float PlayerViewCone = 0.766f;
 
 	/// <summary>A friendly medic heals players with the citizen heal animation.</summary>
 	[Property] public bool Medic { get; set; }
+
+	/// <summary>Reload in combat when a quarter of the magazine or less remains.</summary>
+	[Property] public bool ReloadWhenLow { get; set; }
 
 	/// <summary>Frag grenades this soldier can throw, like npc_combine's NumGrenades keyvalue.</summary>
 	[Property] public int Grenades { get; set; }
@@ -141,7 +144,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 	[Sync( SyncFlags.FromHost )] public string Action { get; private set; }
 	[Sync( SyncFlags.FromHost )] public int ActionSerial { get; private set; }
 
-	/// <summary>An additive flinch layered over whatever plays, restarted when <see cref="GestureSerial"/> changes.</summary>
+	/// <summary>An additive flinch layered over the current action, restarted when <see cref="GestureSerial"/> changes.</summary>
 	[Sync( SyncFlags.FromHost )] public string Gesture { get; private set; }
 	[Sync( SyncFlags.FromHost )] public int GestureSerial { get; private set; }
 
@@ -152,9 +155,10 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 	Func<SourceModelSequenceData.Event, bool> _actionRelease;
 	TimeUntil? _bugbaitReaction;
 	string _queuedAction;
+	internal bool InFullFlinch => Sequences?.Get( _queuedAction ?? (ActiveSchedule as ActionSchedule)?.Clip )?.Activity?.Contains( "FLINCH", StringComparison.Ordinal ) == true;
 	GameObject _actionTarget;
 	GameObject _heldManhack;
-	TimeSince _lastFlinch = 10;
+	TimeUntil _nextFlinch;
 	TimeSince _lastAttack = 10;
 	TimeSince _lastHeal = 1000;
 	TimeSince _lastPatientCheck;
@@ -167,7 +171,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 	(VoiceLine Line, GameObject LookAt, TimeUntil Expires)? _pendingCallout;
 	bool _wasReloading;
 	TimeUntil _nextIdleLine = 10;
-	IReadOnlyDictionary<string, float> _skill = new Dictionary<string, float>();
+	private protected IReadOnlyDictionary<string, float> _skill = new Dictionary<string, float>();
 
 	ModelSequences Sequences => Renderer?.Model is { } model ? ModelSequences.Of( model ) : null;
 
@@ -340,7 +344,16 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 			return ActionSchedule( throwClip, enemy, e => ThrowGrenade( e, enemy, toss ) );
 		}
 
-		return base.SelectSchedule();
+		var schedule = base.SelectSchedule();
+		if ( ReloadWhenLow && schedule is CombatEngageSchedule && Weapon.UsesPrimaryClip
+			&& Weapon.Clip1 <= Weapon.PrimaryClipSize / 4 && Weapon.CanReload() )
+		{
+			var reload = GetSchedule<ReloadSchedule>();
+			reload.Target = enemy;
+			return reload;
+		}
+
+		return schedule;
 	}
 
 	ActionSchedule ActionSchedule( string clip, GameObject faceTarget, Func<SourceModelSequenceData.Event, bool> release, Func<bool> interrupted = null )
@@ -678,7 +691,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 	}
 
 	/// <summary>
-	/// CNPC_Combine::CanAltFireEnemy: an elite with grenades left, standing, off its squad's cooldown, shooting at a player or a player ally
+	/// An elite can launch a ball while standing, with grenades left and its squad cooldown over, at a player or ally
 	/// whose chest a combine-ball-sized hull reaches at least 65% of the way to and over 128 units out.
 	/// </summary>
 	bool CanAltFire( GameObject enemy, out Vector3 target )
@@ -744,7 +757,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 		} );
 	}
 
-	/// <summary>CWeaponStunStick::WeaponMeleeAttack1Condition: the enemy within reach now or where it is heading.</summary>
+	/// <summary>Whether the enemy is in reach now or will move into reach.</summary>
 	bool InMeleeReach( GameObject enemy )
 	{
 		if ( !enemy.IsValid() || MathF.Abs( enemy.WorldPosition.z - WorldPosition.z ) > MeleeHeight )
@@ -755,7 +768,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 	}
 
 	/// <summary>weapon_stunstick's EVENT_WEAPON_MELEE_HIT: a hull swept 32 units from the shoot position, toward the enemy when it is ahead.</summary>
-	bool MeleeHit( SourceModelSequenceData.Event e, BaseCombatWeapon weapon, GameObject enemy )
+	bool MeleeHit( SourceModelSequenceData.Event e, MeleeWeapon weapon, GameObject enemy )
 	{
 		if ( e is not null && e.Id != EventWeaponMeleeHit )
 			return false;
@@ -767,37 +780,34 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 		var direction = WorldRotation.Forward;
 		if ( enemy.IsValid() )
 		{
-			var delta = (enemy.WorldPosition + Vector3.Up * EyeHeight * 0.5f - start).Normal;
+			var delta = (Body( enemy ).Center - start).Normal;
 			if ( delta.WithZ( 0 ).Normal.Dot( direction ) > 0.8f )
 				direction = delta;
 		}
 
 		var hull = new BBox( new Vector3( -16, -16, -40 ), new Vector3( 16, 16, 16 ) );
-		var tr = Scene.Trace.Box( hull, start, start + direction * MeleeReach ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ).Run();
-		var victim = tr.GameObject?.GetComponentInParent<Component.IDamageable>();
-		if ( victim is null )
+		var end = start + direction * MeleeReach;
+		var sweep = Scene.Trace.Box( hull, start, end ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" );
+		var amount = WeaponSetup.Of( weapon )?.Data?.NpcDamage ?? _skill.Get( "sk_npc_dmg_stunstick", 40 );
+		var hit = Npcs.TraceMelee( this, weapon.GameObject, sweep, end, Body( GameObject ).Center, amount, weapon.NpcMeleeForceScale );
+		var victim = hit.Prop is null || hit.Character.IsValid() ? hit.Contact.GameObject : null;
+		var damageable = victim.IsValid() ? victim.GetComponentInParent<Component.IDamageable>() : null;
+		if ( damageable is null && hit.Prop is null )
 		{
 			PlayWeaponSound( weapon, "melee_miss" );
 			return true;
 		}
 
-		var damage = new DamageInfo
+		if ( damageable is not null )
 		{
-			Damage = WeaponSetup.Of( weapon )?.Data?.NpcDamage ?? _skill.Get( "sk_npc_dmg_stunstick", 40 ),
-			Attacker = GameObject,
-			Weapon = weapon.GameObject,
-			Origin = start,
-			Position = tr.HitPosition
-		};
-		damage.Tags.Add( "melee" );
-		victim.OnDamage( damage );
+			var damage = new DamageInfo( amount, GameObject, weapon.GameObject ) { Origin = start, Position = hit.Position, Impulse = direction * (DamageForce.FromDamage( amount ) * weapon.NpcMeleeForceScale) };
+			damage.Tags.Add( "melee" );
+			damageable.OnDamage( damage );
+		}
 		PlayWeaponSound( weapon, "melee_hit" );
-		StunstickImpact( tr.HitPosition, tr.Normal );
+		weapon.OnNpcMeleeHit( this, hit.Contact );
 		return true;
 	}
-
-	[Rpc.Broadcast( NetFlags.HostOnly )]
-	void StunstickImpact( Vector3 position, Vector3 normal ) => WeaponEffects.StunstickImpact( position, normal, MountContent.Of( GameObject ) );
 
 	/// <summary>npc_metropolice: the manhack appears in the hand at AE_METROPOLICE_START_DEPLOY and is let go at AE_METROPOLICE_DEPLOY_MANHACK.</summary>
 	bool DeployManhack( SourceModelSequenceData.Event e, PrefabFile prefab )
@@ -855,39 +865,103 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 		INpcPart.PreDamage( this, damage );
 	}
 
+	private protected virtual bool IsHeavyDamage( DamageInfo hit, float amount ) => NpcFlinch.IsHeavy( amount );
+
+	private protected virtual bool DamageInterruptsSchedule( bool heavy )
+	{
+		if ( ActiveSchedule is Source1.ActionSchedule action )
+			return Sequences?.Get( action.Clip )?.Activity is "ACT_MELEE_ATTACK1" or "ACT_MELEE_ATTACK_SWING";
+		return ActiveSchedule is not (ReloadSchedule or HealSchedule) && Weapon?.IsReloading != true;
+	}
+
+
 	protected override void OnDamaged( Component.IDamageable.DamageEvent damage )
 	{
-		base.OnDamaged( damage );
+		if ( _pelletDamage > 0 && (_pelletFrame != Time.Now || _pelletHit.Weapon != damage.DamageInfo.Weapon
+			|| _pelletHit.Attacker != damage.DamageInfo.Attacker || !damage.DamageInfo.Tags.Has( "buckshot" )) )
+			FinishBuckshot();
 		INpcPart.Hurt( this, damage );
 
-		// A heavy hit is called out as taking cover, as COMBINE_COVER and METROPOLICE_COVER_HEAVY_DAMAGE are.
-		var heavy = damage.AcceptedDamage >= Health * 0.3f;
-		if ( Health >= 1 && heavy )
-			CallOut( VoiceLine.Cover, damage.Instigator );
-		else if ( Health >= 1 )
-			NpcVoice.Say( this, Voice, VoiceLine.Pain );
-		if ( Health < 1 || _lastFlinch < 2 )
-			return;
-
-		// Source layers a flinch gesture for ordinary hits and plays a full-body flinch for heavy ones.
-		var gesture = heavy ? null : damage.DamageInfo.Tags.Contains( DamageTags.Headshot ) ? GestureClip( "ACT_GESTURE_FLINCH_HEAD" ) : null;
-		gesture ??= heavy ? null : GestureClip( "ACT_GESTURE_SMALL_FLINCH" ) ?? GestureClip( "ACT_GESTURE_FLINCH_STOMACH" );
-		if ( gesture is not null )
+		if ( damage.DamageInfo.Tags.Has( "buckshot" ) )
 		{
-			_lastFlinch = 0;
-			Gesture = gesture;
-			GestureSerial++;
-			return;
+			// Source accumulates pellet damage to a victim before testing its damage conditions.
+			_pelletFrame = Time.Now;
+			_pelletHit = damage.DamageInfo;
+			_pelletInstigator = damage.Instigator;
+			_pelletDamage += damage.AcceptedDamage;
+		}
+		else
+		{
+			ReactToHit( damage.DamageInfo, damage.AcceptedDamage, damage.Instigator );
 		}
 
-		var clip = damage.DamageInfo.Tags.Contains( DamageTags.Headshot ) ? Clip( "ACT_FLINCH_HEAD" ) : null;
-		clip ??= Clip( heavy ? "ACT_BIG_FLINCH" : "ACT_SMALL_FLINCH" ) ?? Clip( "ACT_FLINCH_STOMACH" );
-		if ( clip is null )
+		// BaseCombatNpc ends any active schedule. Source decides that in ReactToHit,
+		// once per shot, and can keep a reload or flinch running through damage.
+		if ( ActiveSchedule is null )
+			base.OnDamaged( damage );
+		else if ( damage.Instigator.IsValid() )
+			SetRelationship( damage.Instigator, Disposition.Hostile, priority: 10 );
+	}
+
+	float _pelletDamage, _pelletFrame;
+	DamageInfo _pelletHit;
+	GameObject _pelletInstigator;
+
+	void FinishBuckshot()
+	{
+		var amount = _pelletDamage;
+		_pelletDamage = 0;
+		ReactToHit( _pelletHit, amount, _pelletInstigator );
+		_pelletHit = default;
+		_pelletInstigator = null;
+	}
+
+	private protected virtual void PlayDamageVoice( DamageInfo hit, bool heavy, GameObject instigator )
+	{
+		if ( heavy ) CallOut( VoiceLine.Cover, instigator );
+		else NpcVoice.Say( this, Voice, VoiceLine.Pain );
+	}
+
+	void ReactToHit( DamageInfo hit, float amount, GameObject instigator )
+	{
+		if ( Health < 1 || amount <= 0 ) return;
+		var heavy = IsHeavyDamage( hit, amount );
+		PlayDamageVoice( hit, heavy, instigator );
+		if ( !NpcFlinch.FromCharacter( instigator ) || _queuedAction is not null || InFullFlinch )
 			return;
 
-		_lastFlinch = 0;
-		_queuedAction = clip;
-		_actionTarget = damage.Instigator;
+		var interrupts = DamageInterruptsSchedule( heavy && _nextFlinch <= 0 );
+		if ( interrupts ) EndCurrentSchedule();
+		if ( _nextFlinch > 0 ) return;
+
+		var region = NpcFlinch.HitRegion( hit );
+		if ( heavy && interrupts )
+		{
+			var clip = Clip( region.FullBody ) ?? Clip( "ACT_BIG_FLINCH" ) ?? Clip( "ACT_SMALL_FLINCH" );
+			if ( clip is not null )
+			{
+				Weapon?.CancelReload();
+				_queuedAction = clip;
+				_actionTarget = instigator;
+				_nextFlinch = Game.Random.Float( 3, 5 );
+				return;
+			}
+		}
+
+		var gesture = GestureClip( region.Gesture );
+		gesture ??= GestureClip( "ACT_GESTURE_BIG_FLINCH" );
+		gesture ??= GestureClip( "ACT_GESTURE_SMALL_FLINCH" );
+		if ( gesture is null ) return;
+
+		var duration = StartHitGesture( gesture );
+		_nextFlinch = duration + Game.Random.Float( 0.5f, 1 );
+	}
+
+	private protected virtual float StartHitGesture( string clip )
+	{
+		Gesture = clip;
+		GestureSerial++;
+		return Renderer.Model.AnimationClips()[clip].Duration;
 	}
 
 	internal void HearBugbaitImpact()
@@ -901,6 +975,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 
 		if ( Networking.IsHost )
 		{
+			if ( _pelletDamage > 0 ) FinishBuckshot();
 			UpdateVoice();
 			if ( _bugbaitReaction is { } delay && delay <= 0 )
 			{
@@ -928,7 +1003,7 @@ public sealed class CombatNpc : BaseCombatNpc, Component.IDamageable.IEvents, Co
 			&& Senses.FindBestTarget() is { } engaged && (CanKick( engaged ) || TooClose( engaged )) )
 			EndCurrentSchedule();
 
-		// COND_METROPOLICE_CHANGE_BATON_STATE: an ambient schedule gives way to switching the baton off.
+		// Switching the baton off takes precedence over an ambient schedule.
 		if ( Networking.IsHost && Weapon is Hl2.Stunstick { StunActive: true } && _batonDebounce && ActiveSchedule is { Priority: < SchedulePriorities.Alert } && Clip( "ACT_DEACTIVATE_BATON" ) is not null )
 			EndCurrentSchedule();
 		if ( _heldManhack.IsValid() && Renderer.IsValid() )

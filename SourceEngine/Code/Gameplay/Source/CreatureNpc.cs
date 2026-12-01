@@ -33,6 +33,8 @@ public abstract class CreatureBehaviour : Component
 	/// <summary>The clip the behaviour shows now, or null to leave the creature's own animation.</summary>
 	public virtual string Animation => null;
 
+	internal virtual bool AllowsDamageInterrupt( string activity ) => Animation is null;
+
 	/// <summary>Host think; true while the behaviour owns the creature.</summary>
 	public virtual bool Think( GameObject target ) => false;
 
@@ -83,11 +85,15 @@ public abstract class CreatureBehaviour : Component
 [Alias( "Source1.SourceCreatureNpc", "SourceCreatureNpc" )]
 public class CreatureNpc : BaseNpc, Component.IPressable
 {
+	/// <summary>Optional species blood effect for hits on flesh.</summary>
+	[Property] public string BloodImpactParticle { get; set; }
+
 	/// <summary>How a creature gets around.</summary>
 	public enum Locomotions { Ground, Flying, Stationary }
 
 	/// <summary>Discard a pending movement goal if the creature never reaches it.</summary>
 	const float CommandTimeout = 30;
+	private protected const float GroundMoveThreshold = 10;
 
 	const string FlinchLayer = "flinch";
 	const string GestureLayer = "gesture";
@@ -106,8 +112,23 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 	[Property] public float AttackRange { get; set; } = 65;
 	/// <summary>How far a melee hit reaches, short of <see cref="AttackRange"/>; a victim's body adds 40.</summary>
 	[Property] public float MeleeRange { get; set; } = 90;
+	/// <summary>Half extents of a swept claw or foot. Nonzero for attacks that can strike intervening props.</summary>
+	[Property] public Vector3 MeleeHullHalfSize { get; set; }
+	private protected virtual float MeleeForceScale => 1;
+	private protected virtual float StrikeReach( string hitEvent ) => MeleeRange;
 	[Property] public float AttackDamage { get; set; } = 15;
+	/// <summary>Impulse delivered at the point struck by a ranged trace.</summary>
+	[Property] public float RangedImpulse { get; set; }
 	internal Dictionary<string, float> DamageByEvent { get; set; }
+	/// <summary>Player velocity added on a melee animation event, in forward and right units per second.</summary>
+	[Property] public Dictionary<string, Vector2> PlayerShoveByEvent { get; set; }
+
+	private protected virtual Vector3 PlayerShove( GameObject target, string hitEvent )
+	{
+		if ( hitEvent is null || PlayerShoveByEvent?.TryGetValue( hitEvent, out var shove ) != true ) return default;
+		return WorldRotation.Forward * shove.x + WorldRotation.Right * shove.y;
+	}
+
 	internal float? EventDamage( string name ) => name is not null && DamageByEvent?.TryGetValue( name, out var damage ) == true ? damage : null;
 	internal float? PlayerAttackDamage { get; set; }
 	[Property] public float AttackInterval { get; set; } = 1.2f;
@@ -119,6 +140,14 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 
 	/// <summary>The NPC class's sound script prefix, such as NPC_Strider, for its <see cref="NpcVoice"/> lines.</summary>
 	[Property] public string Voice { get; set; }
+	/// <summary>A creature's direct pain sound. Spoken responses use the speech layer instead.</summary>
+	[Property] public string PainSound { get; set; }
+	[Property] public RangedFloat PainSoundInterval { get; set; }
+	TimeUntil _nextPainSound;
+	[Property] public string MeleeHitSound { get; set; }
+	[Property] public string MeleeMissSound { get; set; }
+	/// <summary>Optional legacy numeric model event that marks a melee hit.</summary>
+	[Property] public int MeleeHitEvent { get; set; }
 
 	[Sync( SyncFlags.FromHost )] public GameObject Leader { get; set; }
 	[Sync( SyncFlags.FromHost )] TimeSince LastAttack { get; set; } = 10;
@@ -130,7 +159,10 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 	int _observedFlinch;
 	string[] _flinches = [];
 	readonly Dictionary<CreatureBehaviour, int> _observedGestures = [];
-	TimeSince _lastFlinch = 10;
+	private protected TimeUntil NextFlinch;
+	[Sync( SyncFlags.FromHost )] string FullFlinch { get; set; }
+	TimeUntil _flinchEnd;
+	private protected bool Flinching => FullFlinch is not null;
 	Model _configuredModel;
 	string _idle, _walk, _run, _melee, _ranged;
 	string[] _meleeChoices = [];
@@ -148,6 +180,8 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 	Rigidbody _body;
 	Vector3 _home;
 	Vector3? _command;
+	internal bool HasCommandGoal => _command.HasValue && !_target.IsValid();
+	internal string CurrentSequence => _animation.Current;
 	double _lastBugbaitExpiration;
 	Vector3? _squadGoal;
 	GameObject _squadTarget;
@@ -161,7 +195,9 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 	float _attackRecovery;
 	bool _rangedStrike;
 	bool _attackHolds;
+	TimeUntil _attackDelay;
 	GameObject _target;
+	private protected GameObject AttackTarget => _target;
 	TimeUntil _nextIdleLine = 10;
 	GameObject _scaredOf;
 	TimeSince _sinceScared;
@@ -261,6 +297,7 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 		_squadGoal = fightGoal;
 		_squadTarget = fightTarget;
 		_command = null;
+		if ( leader.IsValid() || fightGoal.HasValue || fightTarget.IsValid() ) OnCommandReceived();
 	}
 
 	public void CommandTo( Vector3 point, GameObject thrower )
@@ -278,23 +315,30 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 		_lastBugbaitExpiration = expiration;
 		_command = point;
 		_sinceCommand = 0;
+		OnCommandReceived();
 	}
 
+	protected virtual void OnCommandReceived() { }
+
 	string PickMelee() => _meleeChoices.Length > 0 ? Game.Random.FromArray( _meleeChoices ) : _melee;
+
+	private protected virtual (string Idle, string Walk, string Run) LocomotionClips( ModelSequences sequences )
+	{
+		var walk = sequences.FindActivity( Locomotion == Locomotions.Flying && !Aquatic ? "ACT_FLY" : "ACT_WALK", Move );
+		return (sequences.FindActivity( "ACT_IDLE", Idle ), walk, sequences.FindActivity( "ACT_RUN", walk ));
+	}
 
 	void Configure( Model model )
 	{
 		_configuredModel = model;
 		_sequences = ModelSequences.Of( model );
-		_idle = _sequences.FindActivity( "ACT_IDLE", Idle );
-		_walk = _sequences.FindActivity( Locomotion == Locomotions.Flying && !Aquatic ? "ACT_FLY" : "ACT_WALK", Move );
-		_run = _sequences.FindActivity( "ACT_RUN", _walk );
+		(_idle, _walk, _run) = LocomotionClips( _sequences );
 		_melee = _sequences.FindActivity( "ACT_MELEE_ATTACK1" );
 		// Leaps and crab throws are ACT_RANGE_ATTACK1 too; those belong to their components.
 		_ranged = HasRangedAttack ? _sequences.FindActivity( "ACT_RANGE_ATTACK1" ) : null;
 		_meleeChoices = _sequences.All.Where( s => !s.Delta && s.Activity == "ACT_MELEE_ATTACK1" && model.AnimationClips().ContainsKey( s.Name ) ).Select( s => s.Name ).ToArray();
 		// Masked ACT_GESTURE_FLINCH_* sequences (zombies) play over whatever the creature is doing, as Source's gesture layer does.
-		_flinches = _sequences.All.Where( s => !s.Delta && s.BoneMask is not null && s.Activity?.StartsWith( "ACT_GESTURE_FLINCH", StringComparison.Ordinal ) == true && model.AnimationClips().ContainsKey( s.Name ) )
+		_flinches = _sequences.All.Where( s => (s.Delta || s.BoneMask is not null) && IsFlinchGesture( s.Activity ) && model.AnimationClips().ContainsKey( s.Name ) )
 			.Select( s => s.Name ).ToArray();
 		if ( _melee is null && !HasRangedAttack && !_behaviours.Any( x => x is Hl2.Leap ) )
 			_melee = Attack;
@@ -306,17 +350,18 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 
 		// Behaviour gestures: additive ones on the gesture slot, bone-masked ones on their own layer
 		var gestures = _behaviours.SelectMany( x => x.GestureChoices ).Where( x => x is not null ).Distinct().ToArray();
-		_animation.Gestures = gestures.Where( x => _sequences.Get( x ) is { Delta: true } ).ToArray();
+		_animation.Gestures = gestures.Concat( _flinches ).Where( x => _sequences.Get( x ) is { Delta: true } ).Distinct().ToArray();
 		_turn = new NpcTurn( _sequences );
 		_animation.OverlayLayers = new Dictionary<string, IReadOnlyList<string>>
 		{
 			[NpcTurn.Layer] = _turn.Gestures,
-			[FlinchLayer] = _flinches,
+			[FlinchLayer] = _flinches.Where( x => !_sequences.Get( x ).Delta ).ToArray(),
 			[GestureLayer] = gestures.Where( x => _sequences.Get( x ) is { Delta: false } ).ToArray()
 		};
 
 		_link = new LinkAnimation( _sequences );
 		_choices = [(_idle, true), (_walk, true), (_run, true), (_ranged, false), .. _meleeChoices.Select( x => (x, false) ), (_melee, false),
+			.. _sequences.All.Where( s => !s.Delta && IsFullFlinch( s.Activity ) ).Select( s => (s.Name, false) ),
 			.. _behaviours.SelectMany( x => x.AnimationChoices ), .. _link.Choices, .. _turn.Choices];
 	}
 
@@ -349,7 +394,8 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 		if ( FlinchSerial != _observedFlinch )
 		{
 			_observedFlinch = FlinchSerial;
-			_animation.PlayOverlay( FlinchLayer, Flinch, restart: true );
+			if ( !_animation.PlayGesture( Flinch ) )
+				_animation.PlayOverlay( FlinchLayer, Flinch, restart: true );
 		}
 
 		foreach ( var behaviour in _behaviours )
@@ -361,6 +407,15 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 			_observedGestures[behaviour] = behaviour.GestureSerial;
 		}
 
+		if ( Networking.IsHost && _flinchEnd <= 0 )
+			FullFlinch = null;
+		if ( FullFlinch is not null )
+		{
+			_animation.Play( FullFlinch );
+			_animation.Tick();
+			return;
+		}
+
 		UpdateHeld();
 		if ( Networking.IsHost && !PhysicsCarrier.IsValid() )
 			HostThink();
@@ -370,7 +425,7 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 			_animation.SetMoveYaw( velocity, WorldRotation );
 
 		var speed = Aquatic ? velocity.Length : Locomotion == Locomotions.Ground ? velocity.WithZ( 0 ).Length : MoveSpeed;
-		var moving = Aquatic ? speed > 2 : Locomotion == Locomotions.Flying || speed > 10;
+		var moving = Aquatic ? speed > 2 : Locomotion == Locomotions.Flying || speed > GroundMoveThreshold;
 		string forced = null;
 		foreach ( var behaviour in _behaviours )
 		{
@@ -410,11 +465,13 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 			var rate = !moving || Locomotion != Locomotions.Ground ? 1
 				: ground > 1 ? Math.Clamp( speed / ground, 0.3f, 2.5f )
 				: Math.Clamp( speed / (running ? MoveSpeed * 1.6f : MoveSpeed), 0.5f, 1.6f );
-			_animation.Play( clip, rate );
+			PlayLocomotion( _animation, _sequences.Get( clip ), clip, velocity, rate );
 		}
 		_animation.LookWithHead( this );
 		_animation.Tick();
 	}
+
+	private protected virtual void PlayLocomotion( AnimationPlayer player, SourceModelSequenceData sequence, string clip, Vector3 velocity, float rate ) => player.Play( clip, rate );
 
 	/// <summary>Being carried stops the creature; a flyer's body simulates only while it is carried.</summary>
 	void UpdateHeld()
@@ -460,7 +517,7 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 		var canEngage = _melee is not null || HasRangedAttack || _behaviours.Length > 0 || _manhack.IsValid();
 		var target = !Passive && canEngage ? SelectCombatTarget() : null;
 		if ( target.IsValid() && !_target.IsValid() )
-			NpcVoice.Say( this, Voice, VoiceLine.Alert, target );
+			PlayAlertSound( target );
 		_target = target;
 		if ( !target.IsValid() && _nextIdleLine )
 		{
@@ -538,12 +595,20 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 		UpdateAttack( target, distance, meleeRange );
 	}
 
+	protected virtual void PlayAlertSound( GameObject target ) => NpcVoice.Say( this, Voice, VoiceLine.Alert, target );
+
 	protected virtual GameObject SelectCombatTarget() => Senses?.FindBestTarget();
+
+	private protected void DelayAttack( float seconds )
+	{
+		_strikeTarget = null;
+		_attackDelay = seconds;
+	}
 
 	protected virtual void UpdateAttack( GameObject target, float distance, float meleeRange )
 	{
 		var ranged = HasRangedAttack;
-		if ( !target.IsValid() || Passive || !ranged && _melee is null || _strikeTarget.IsValid() || LastAttack < Math.Max( AttackInterval, _attackRecovery ) || distance > AttackRange )
+		if ( _attackDelay > 0 || !target.IsValid() || Passive || !ranged && _melee is null || _strikeTarget.IsValid() || LastAttack < Math.Max( AttackInterval, _attackRecovery ) || distance > AttackRange )
 			return;
 
 		if ( Locomotion == Locomotions.Ground )
@@ -551,7 +616,7 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 
 		_rangedStrike = ranged && distance > meleeRange;
 		var clip = _rangedStrike ? _ranged ?? Attack : Translate( "ACT_MELEE_ATTACK1", null ) ?? PickMelee() ?? Attack;
-		_strikes = Npcs.AttackCues( Renderer.Model, clip, AttackDelay );
+		_strikes = Npcs.AttackCues( Renderer.Model, clip, AttackDelay, _rangedStrike ? 0 : MeleeHitEvent );
 		_strikeIndex = 0;
 		// A real attack activity holds the creature for its length; a stand-in clip (stalker, strider) only for the interval.
 		var attackActivity = _attackActivities.Contains( clip ?? "" );
@@ -613,25 +678,114 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 			return;
 		}
 
+		if ( !_rangedStrike && MeleeHullHalfSize != Vector3.Zero )
+		{
+			MeleeHullAttack( target, hitEvent );
+			return;
+		}
+
 		var presentation = _rangedStrike ? RangedEffects : null;
 		var start = presentation?.Muzzle?.Position ?? WorldPosition + Vector3.Up * AttackHeight;
 		var end = Npcs.CapturePoint( target );
 		var range = _rangedStrike ? AttackRange : Math.Min( AttackRange, MeleeRange );
 		if ( start.Distance( end ) > range + 40 )
+		{
+			StrikeSound( false );
 			return;
+		}
 
 		var tr = Scene.Trace.Ray( start, end ).IgnoreGameObjectHierarchy( GameObject ).UseHitboxes().Run();
 		presentation?.PresentShot( new( tr.EndPosition, tr.Hit, tr.Normal, tr.GameObject, tr.Surface, start ) );
-		if ( tr.Hit && tr.GameObject?.Root != target.Root )
+		if ( _rangedStrike && RangedImpulse > 0 )
+		{
+			FireTraceShot( tr, tr.GameObject?.GetComponentInParent<PlayerController>().IsValid() == true ? PlayerAttackDamage ?? AttackDamage : AttackDamage );
 			return;
+		}
+		var blocked = tr.Hit && tr.GameObject?.Root != target.Root;
+		StrikeSound( !blocked );
+		if ( blocked ) return;
 
-		Damage( target, start, tr.EndPosition, presentation?.DamageTag ?? (_rangedStrike ? "bullet" : "melee"), EventDamage( hitEvent ) );
+		if ( _rangedStrike )
+			StrikeRangedTarget( target, start, tr.EndPosition, presentation?.DamageTag ?? "bullet", EventDamage( hitEvent ) ?? (Npcs.IsPlayer( target ) ? PlayerAttackDamage ?? AttackDamage : AttackDamage) );
+		else
+			StrikeCharacter( target, start, tr.EndPosition, hitEvent );
 	}
 
-	internal void Damage( GameObject target, Vector3 origin, Vector3 position, string tag, float? amount = null )
+	private protected virtual void StrikeRangedTarget( GameObject target, Vector3 start, Vector3 end, string tag, float damage ) =>
+		Damage( target, start, end, tag, damage );
+
+	private protected virtual void FireTraceShot( SceneTraceResult hit, float damage )
+	{
+		BaseCombatWeapon.ShootBullet( hit, damage, RangedImpulse * DamageForce.PushScale, GameObject, GameObject, [RangedEffects?.DamageTag ?? DamageTags.Bullet] );
+	}
+
+	void StrikeCharacter( GameObject target, Vector3 start, Vector3 position, string hitEvent )
+	{
+		var amount = EventDamage( hitEvent ) ?? (Npcs.IsPlayer( target ) ? PlayerAttackDamage ?? AttackDamage : AttackDamage);
+		var direction = (CombatNpc.Body( target ).Center - start).Normal;
+		Damage( target, start, position, "melee", amount, impulse: direction * (DamageForce.FromDamage( amount ) * MeleeForceScale) );
+		if ( Npcs.IsPlayer( target ) && Npcs.HealthOf( target ) is { Health: > 0 } )
+		{
+			var shove = PlayerShove( target, hitEvent );
+			if ( shove != Vector3.Zero ) KnockbackPlayer( target, shove );
+		}
+	}
+
+	// A claw can push several props on its way to the first hostile character.
+	internal virtual void MeleeHullAttack( GameObject target, string hitEvent )
+	{
+		var body = CombatNpc.Body( GameObject );
+		var center = WorldPosition.WithZ( Math.Max( body.Center.z, WorldPosition.z + MeleeHullHalfSize.z + 1 ) );
+		if ( Scene.Trace.Box( 16, center, CombatNpc.Body( target ).Center ).WithTag( "world" ).WithoutTags( "trigger" ).Run().Hit )
+		{
+			MeleeSound( false );
+			return;
+		}
+		var end = center + WorldRotation.Forward * StrikeReach( hitEvent );
+		MeleeSound( SweepMelee( center, end, body.Center, hitEvent ) || SweepMelee( WorldPosition.WithZ( body.Maxs.z + 1 ), end, body.Center, hitEvent ) );
+	}
+
+	private protected virtual bool SweepMelee( Vector3 from, Vector3 end, Vector3 center, string hitEvent )
+	{
+		var (character, position, hitProp) = TraceMelee( from, end, center, EventDamage( hitEvent ) ?? AttackDamage );
+		if ( !character.IsValid() ) return hitProp is not null;
+		StrikeCharacter( character, center, position, hitEvent );
+		return true;
+	}
+
+	internal (GameObject Character, Vector3 Position, Prop HitProp) TraceMelee( Vector3 from, Vector3 end, Vector3 center, float damage, bool hitAnyCharacter = false )
+	{
+		var sweep = Scene.Trace.Box( new BBox( -MeleeHullHalfSize, MeleeHullHalfSize ), from, end )
+			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" );
+		var result = Npcs.TraceMelee( this, GameObject, sweep, end, center, damage, MeleeForceScale, hitAnyCharacter );
+		return (result.Character, result.Position, result.Prop);
+	}
+
+	internal void HitMeleeProp( GameObject target, Vector3 center, Vector3 impulse, float damage, string tag = "melee" )
+		=> PropDamage.ApplyHit( target, GameObject, GameObject, center, center, impulse, damage, [tag] );
+
+	void StrikeSound( bool hit )
+	{
+		if ( !_rangedStrike ) MeleeSound( hit );
+	}
+
+	private protected virtual void MeleeSound( bool hit )
+	{
+		if ( (hit ? MeleeHitSound : MeleeMissSound) is { } sound )
+			PlayCreatureSound( sound );
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	protected void PlayCreatureSound( string name )
+	{
+		if ( !Application.IsHeadless && Sounds.Sound( name, MountContent.Of( GameObject ) ) is { } sound )
+			GameObject.PlaySound( sound );
+	}
+
+	internal void Damage( GameObject target, Vector3 origin, Vector3 position, string tag, float? amount = null, GameObject attacker = null, Vector3? impulse = null )
 	{
 		amount ??= Npcs.IsPlayer( target ) ? PlayerAttackDamage ?? AttackDamage : AttackDamage;
-		var damage = new DamageInfo { Damage = amount.Value, Attacker = GameObject, Weapon = GameObject, Origin = origin, Position = position };
+		var damage = new DamageInfo { Damage = amount.Value, Attacker = attacker ?? GameObject, Weapon = GameObject, Origin = origin, Position = position, Impulse = impulse };
 		damage.Tags.Add( tag );
 		target.GetComponentInParent<Component.IDamageable>()?.OnDamage( damage );
 	}
@@ -650,21 +804,65 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 
 	bool IsUnderwater( Vector3 point ) => SourceWaterMap.IsUnderwater( Scene, point );
 
+	private protected virtual bool IsHeavyDamage( Component.IDamageable.DamageEvent hit ) => NpcFlinch.IsHeavy( hit.AcceptedDamage );
+
+	private protected virtual bool IsFullFlinch( string activity ) => activity is "ACT_SMALL_FLINCH" or "ACT_BIG_FLINCH"
+		|| activity?.StartsWith( "ACT_FLINCH_", StringComparison.Ordinal ) == true;
+	private protected virtual bool IsFlinchGesture( string activity ) => activity?.StartsWith( "ACT_GESTURE_", StringComparison.Ordinal ) == true
+		&& activity.Contains( "FLINCH", StringComparison.Ordinal );
+
+	internal float PlayFlinchGesture( string activity )
+	{
+		if ( activity is null ) return 0;
+		var clip = _flinches.FirstOrDefault( x => _sequences.Get( x ).Activity == activity );
+		if ( clip is null ) return 0;
+		Flinch = clip;
+		FlinchSerial++;
+		return Renderer.Model.AnimationClips()[clip].Duration;
+	}
+
+	internal bool PlayFullFlinch( string activity, float cooldown )
+	{
+		if ( FullFlinch is not null || _sequences?.FindActivity( activity ) is not { } clip ) return false;
+		FullFlinch = clip;
+		_flinchEnd = Renderer.Model.AnimationClips()[clip].Duration;
+		NextFlinch = cooldown;
+		_strikeTarget = null;
+		_attackHolds = false;
+		AttackClip = null;
+		Movement?.Stop();
+		EndCurrentSchedule();
+		return true;
+	}
+
+	private protected virtual void ReactToHit( Component.IDamageable.DamageEvent damage )
+	{
+		if ( NextFlinch > 0 || !NpcFlinch.FromCharacter( damage.Instigator ) ) return;
+		var region = NpcFlinch.HitRegion( damage.DamageInfo );
+		var attackActivity = Attacking ? _sequences?.Get( AttackClip )?.Activity : null;
+		if ( IsHeavyDamage( damage ) && _behaviours.All( b => b.AllowsDamageInterrupt( attackActivity ) ) )
+		{
+			var cooldown = Game.Random.Float( 3, 5 );
+			if ( PlayFullFlinch( region.FullBody, cooldown ) || PlayFullFlinch( "ACT_BIG_FLINCH", cooldown )
+				|| PlayFullFlinch( "ACT_SMALL_FLINCH", cooldown ) ) return;
+		}
+		var duration = PlayFlinchGesture( region.Gesture );
+		if ( duration == 0 ) duration = PlayFlinchGesture( "ACT_GESTURE_BIG_FLINCH" );
+		if ( duration == 0 ) duration = PlayFlinchGesture( "ACT_GESTURE_SMALL_FLINCH" );
+		if ( duration > 0 ) NextFlinch = duration + Game.Random.Float( 0.5f, 1 );
+	}
+
 	protected override void OnDamaged( Component.IDamageable.DamageEvent damage )
 	{
 		INpcPart.Hurt( this, damage );
 
 		var attacker = damage.Instigator;
-		if ( _flinches.Length > 0 && _lastFlinch > 1 && Health > 0 )
-		{
-			_lastFlinch = 0;
-			Flinch = Game.Random.FromArray( _flinches );
-			FlinchSerial++;
-		}
+		if ( Health >= 1 && damage.AcceptedDamage > 0 && FullFlinch is null )
+			ReactToHit( damage );
 		if ( attacker.IsValid() && !Passive && GetDisposition( attacker ) != Disposition.Friendly )
 			SetRelationship( attacker, Disposition.Hostile, priority: 10 );
-		if ( Health >= 1 )
-			NpcVoice.Say( this, Voice, VoiceLine.Pain );
+		if ( Health >= 1 && damage.AcceptedDamage > 0 )
+			PlayPainSound( damage );
 		if ( !Ambient || !attacker.IsValid() || attacker == GameObject )
 			return;
 
@@ -673,10 +871,21 @@ public class CreatureNpc : BaseNpc, Component.IPressable
 		EndCurrentSchedule();
 	}
 
+	protected virtual void PlayPainSound( Component.IDamageable.DamageEvent damage )
+	{
+		if ( PainSound is null )
+			NpcVoice.Say( this, Voice, VoiceLine.Pain );
+		else if ( _nextPainSound <= 0 )
+		{
+			_nextPainSound = PainSoundInterval.GetValue();
+			PlayCreatureSound( PainSound );
+		}
+	}
+
 	/// <summary>Passive walkers step away from whoever hurt them or anything they fear, make way, follow, wander a little and otherwise watch who is around.</summary>
 	protected override BaseSchedule SelectSchedule()
 	{
-		if ( !Ambient )
+		if ( !Ambient || FullFlinch is not null )
 			return null;
 
 		var threat = _scaredOf.IsValid() && _sinceScared < 5 ? _scaredOf : Senses.FindNearestVisible( Disposition.Fearful );

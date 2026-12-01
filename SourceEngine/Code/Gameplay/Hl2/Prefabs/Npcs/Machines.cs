@@ -29,7 +29,7 @@ public static class Machines
 				npc.AttackInterval = 0.3f;
 				npc.AttackDelay = 0;
 				npc.Voice = "NPC_CombineDropship";
-				p.Root.AddComponent<SoundPointComponent>().SoundEvent = Sounds.Sound( "NPC_CombineDropship.RotorLoop", "hl2" );
+				p.Root.AddComponent<AircraftRotors>();
 				var deployPrefab = p.Root.AddComponent<DeployPrefab>();
 				deployPrefab.Prefab = "combine_soldier";
 				deployPrefab.Range = 1600;
@@ -43,6 +43,7 @@ public static class Machines
 			Build = p =>
 			{
 				var npc = p.Npc<Gunship>();
+				npc.RangedImpulse = 1.5f * 750 * 12;
 				var sensesLayer = p.Root.GetComponent<SensesLayer>( true );
 				sensesLayer.SightRange = 3250;
 				sensesLayer.FieldOfView = 270;
@@ -56,7 +57,8 @@ public static class Machines
 				npc.MoveSpeed = 220;
 				npc.AttackRange = 2500;
 				npc.Voice = "NPC_CombineGunship";
-				p.Root.AddComponent<SoundPointComponent>().SoundEvent = Sounds.Sound( "NPC_CombineGunship.RotorSound", "hl2" );
+				npc.PainSound = "NPC_CombineGunship.Pain";
+				p.Root.AddComponent<AircraftRotors>();
 				var npcRangedEffects = p.Root.AddComponent<NpcRangedEffects>();
 				npcRangedEffects.FireSound = "NPC_CombineGunship.CannonSound";
 				npcRangedEffects.ContinuousSound = true;
@@ -69,6 +71,7 @@ public static class Machines
 			Build = p =>
 			{
 				var npc = p.Npc<HunterChopper>();
+				npc.RangedImpulse = Weapons.BulletImpulse * 2;
 				var sensesLayer = p.Root.GetComponent<SensesLayer>( true );
 				sensesLayer.SightRange = 3900;
 				p.Skill( "sk_helicopter_health", damage: "sk_npc_dmg_helicopter", playerDamage: "sk_npc_dmg_helicopter_to_plr" );
@@ -115,7 +118,14 @@ public static class Machines
 			Description = "Half-Life 2: Episode Two",
 			Build = p =>
 			{
-				var npc = p.Npc<CreatureNpc>();
+				var npc = p.Npc<Hunter>();
+				npc.MeleeHullHalfSize = new Vector3( 18 );
+				npc.MeleeRange = 80;
+				npc.PlayerShoveByEvent = new()
+				{
+					["AE_HUNTER_MELEE_ATTACK_LEFT"] = new( 600, -100 ),
+					["AE_HUNTER_MELEE_ATTACK_RIGHT"] = new( 600, 100 )
+				};
 				p.Navigation( height: 110, radius: 32.5f );
 				p.Skill( "sk_hunter_health", config: "skill_episodic.cfg" );
 
@@ -130,6 +140,8 @@ public static class Machines
 				npc.AttackInterval = 2.5f;
 				npc.StandOff = true;
 				npc.Voice = "NPC_Hunter";
+				npc.PainSound = "NPC_Hunter.Pain";
+				npc.PainSoundInterval = new( 0.5f, 1.2f );
 				var npcProjectileAttack = p.Root.AddComponent<NpcProjectileAttack>();
 				npcProjectileAttack.Kind = NpcProjectileAttack.Kinds.Flechette;
 				npcProjectileAttack.Attachment = "top_eye";
@@ -212,6 +224,7 @@ public static class Machines
 				var npc = p.Npc<Scanner>();
 				p.Skill( "sk_scanner_health" );
 
+				npc.CanDeathDive = true;
 				npc.Health = 40;
 				npc.Move = "idle";
 				npc.Attack = "alert";
@@ -259,6 +272,7 @@ public static class Machines
 			Build = p =>
 			{
 				var npc = p.Npc<Strider>();
+				npc.RangedImpulse = 750 * 12;
 				p.Navigation( height: 480, radius: 50 );
 				var sensesLayer = p.Root.GetComponent<SensesLayer>( true );
 				sensesLayer.SightRange = 3120;
@@ -275,6 +289,7 @@ public static class Machines
 				npc.AttackDelay = 0;
 				npc.AttackHeight = 430;
 				npc.Voice = "NPC_Strider";
+				npc.PainSound = "NPC_Strider.Pain";
 				npc.EyeHeight = 430;
 				p.Root.AddComponent<StriderCannon>();
 				p.Root.AddComponent<StriderStomp>();

@@ -2,7 +2,12 @@
 
 class WavSoundLoader( string fullPath ) : ResourceLoader<GameMount>
 {
-	protected override object Load() => SoundFile.FromWav( Path, Host.FileSystem.ReadAllBytes( fullPath ).ToArray() );
+	protected override object Load()
+	{
+		var sound = SoundFile.FromWav( Path, Host.ReadContent( fullPath ) );
+		if ( sound.IsValid() ) HalfLife.VoiceCaptions.Apply( sound, fullPath );
+		return sound;
+	}
 }
 
 internal static class GoldSrcSoundEvents

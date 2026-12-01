@@ -10,7 +10,8 @@ public enum EntityKind
 	Npc,
 	Pickup,
 	Charger,
-	Effect
+	Effect,
+	Building
 }
 
 /// <summary>
@@ -36,7 +37,7 @@ public sealed record EntityDefinition( string Game, EntityKind Kind, string Name
 	{
 		EntityKind.Weapon => Entities.WeaponTag,
 		EntityKind.Npc => Entities.NpcTag,
-		EntityKind.Pickup or EntityKind.Charger => Entities.ItemTag,
+		EntityKind.Pickup or EntityKind.Charger or EntityKind.Building => Entities.ItemTag,
 		_ => null
 	};
 }
@@ -52,7 +53,7 @@ public static class Entities
 	{
 		EntityKind.Weapon => "weapons",
 		EntityKind.Npc => "npcs",
-		EntityKind.Pickup or EntityKind.Charger => "items",
+		EntityKind.Pickup or EntityKind.Charger or EntityKind.Building => "items",
 		EntityKind.ViewModel or EntityKind.WorldModel => "parts",
 		_ => "effects"
 	};

@@ -107,6 +107,8 @@ public sealed class AnimationPlayer : IDisposable
 
 	/// <summary>The overlay that follows the base sequence's animation cycle.</summary>
 	public string SynchronizedOverlay { get; set; }
+	internal string TimeControlledOverlay { get; set; }
+	internal string SynchronizedMovementOverlay { get; set; }
 
 	/// <summary>
 	/// Bones pulled onto other bones of the final pose by two-bone IK, such as hands onto a weapon's grip bones,
@@ -188,9 +190,16 @@ public sealed class AnimationPlayer : IDisposable
 
 	public event Action<SourceModelSequenceData.Event> EventFired;
 	public string Current { get; private set; }
-	public bool IsReady => _graph.IsValid() && _renderer.IsValid() && _renderer.Animation.IsValid;
-	public float Duration => ClipDuration( Current );
-	public float ClipDuration( string name ) => _model?.AnimationClips().TryGetValue( name ?? "", out var clip ) == true ? clip.Duration : 0;
+	public bool IsReady => _graph.IsValid() && _renderer.IsValid() && _renderer.Animation.Graph == _graph && _renderer.Animation.IsValid;
+	public float Duration { get; private set; }
+	public float ClipDuration( string name )
+	{
+		var clips = _model?.AnimationClips();
+		if ( clips is null || !clips.TryGetValue( name ?? "", out var clip ) ) return 0;
+		if ( clip.Duration > 0 || !UseBlendGrids ) return clip.Duration;
+		// A locomotion grid can have a single standing frame at its center and timed strides around it.
+		return _sequences.Get( name )?.BlendGrid.Select( cell => clips.TryGetValue( cell, out var stride ) ? stride.Duration : 0 ).DefaultIfEmpty().Max() ?? 0;
+	}
 	public float Elapsed => _elapsed;
 	/// <summary>Source can advance a transition once its authored fade-out begins.</summary>
 	public bool InFadeOut => ClipTime >= Duration - (_sequences.Get( Current )?.FadeOut ?? 0);
@@ -206,7 +215,12 @@ public sealed class AnimationPlayer : IDisposable
 		if ( !renderer.IsValid() || !renderer.Model.IsValid() ) return false;
 		animationModel ??= renderer.Model;
 		if ( !animationModel.AnimationSkeleton().IsValid() ) return false;
-		if ( _model == animationModel && _graph.IsValid() ) return true;
+		if ( _renderer == renderer && _model == animationModel && _graph.IsValid() )
+		{
+			// A network refresh can clear the renderer's locally built graph.
+			if ( renderer.Animation.Graph != _graph ) renderer.Animation.Graph = _graph;
+			return true;
+		}
 		if ( _unplayable == animationModel ) return false;
 		Dispose();
 		_model = animationModel;
@@ -233,7 +247,7 @@ public sealed class AnimationPlayer : IDisposable
 		{
 			var mount = MountContent.Of( _model );
 			var female = _npcMount?.IsFemaleActor( _model.ResourcePath ) == true;
-			foreach ( var evt in _sequences.Events )
+			foreach ( var evt in available.Select( x => _sequences.Get( x.Name ) ).OfType<SourceModelSequenceData>().SelectMany( s => s.Events ) )
 			{
 				if ( string.IsNullOrWhiteSpace( evt.Options ) ) continue;
 				if ( evt.Name == "AE_CL_STOPSOUND" )
@@ -275,7 +289,8 @@ public sealed class AnimationPlayer : IDisposable
 		}
 		var selected = builder.IdParameter( "sequence", SlotNames );
 		var names = available.Select( x => x.Name ).ToArray();
-		var slotIds = SlotNames.Select( ( _, i ) => builder.IdParameter( $"clip{i}", names ) ).ToArray();
+		var slotIds = SlotNames.Select( ( _, i ) => builder.AddControlParameter( $"clip{i}", GraphBuilder.NodeKind.Id,
+			new() { DefaultID = names[0], Options = names } ) ).ToArray();
 		var fade = builder.AddControlParameter( "sequenceFade", GraphBuilder.NodeKind.Float, new() { Max = 4 } );
 		var speeds = Enumerable.Range( 0, SlotNames.Length ).Select( slot => builder.AddControlParameter( $"rate{slot}", GraphBuilder.NodeKind.Float,
 			new() { DefaultFloat = 1, Min = 0, Max = 4 } ) ).ToArray();
@@ -310,10 +325,13 @@ public sealed class AnimationPlayer : IDisposable
 		var gestureKeys = SlotKeys( _gestures );
 		var gestureId = _gestures.Length > 0 ? builder.IdParameter( "gesture", gestureKeys ) : null;
 		var gestureWeight = _gestures.Length > 0 ? builder.AddControlParameter( "gesture_weight", GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0, Min = 0, Max = 1 } ) : null;
-		var overlayParameters = new List<(string[] Keys, GraphBuilder.Node Id, GraphBuilder.Node Weight, GraphBuilder.Node[] Rates, Dictionary<string, SourceModelSequenceData[]> Companions, bool Synchronized)>();
+		var overlayParameters = new List<(string[] Keys, GraphBuilder.Node Id, GraphBuilder.Node Weight, GraphBuilder.Node[] Rates, GraphBuilder.Node Cycle, Dictionary<string, SourceModelSequenceData[]> Companions, bool Synchronized)>();
 		foreach ( var (name, list) in OverlayLayers )
 		{
-			var playable = list.Where( x => _sequences.Get( x ) is { Delta: false } && HasClip( x ) ).Distinct().ToArray();
+			var playable = list.Where( x => _sequences.Get( x ) is not null && HasClip( x ) ).Distinct().ToArray();
+			// One graph layer has one blend mode. Prefer absolute poses when the list mixes pose types.
+			if ( playable.Any( x => !_sequences.Get( x ).Delta ) )
+				playable = playable.Where( x => !_sequences.Get( x ).Delta ).ToArray();
 			if ( playable.Length == 0 )
 				continue;
 
@@ -333,7 +351,8 @@ public sealed class AnimationPlayer : IDisposable
 			overlayParameters.Add( (keys, builder.IdParameter( overlay.IdKey, keys ),
 				builder.AddControlParameter( overlay.WeightKey, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0, Min = 0, Max = 1 } ),
 				overlay.RateKeys.Select( key => builder.AddControlParameter( key, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 1, Min = 0, Max = 4 } ) ).ToArray(),
-				companions, name == SynchronizedOverlay) );
+				name == TimeControlledOverlay ? builder.AddControlParameter( $"overlay_cycle:{name}", GraphBuilder.NodeKind.Float ) : null,
+				companions, name == SynchronizedOverlay || name == SynchronizedMovementOverlay) );
 		}
 
 		var locks = BoneLocks.Where( x => _model.Bones.GetBone( x.Effector ) is not null && _model.Bones.GetBone( x.Target ) is not null ).ToArray();
@@ -461,13 +480,31 @@ public sealed class AnimationPlayer : IDisposable
 		{
 			var machine = builder.StateMachine();
 			var states = keys.Select( ( _, i ) => machine.AddState( state( i ) ) ).ToArray();
+			var transitionsByDuration = new Dictionary<float, GraphBuilder.Node>();
 			for ( var to = 0; to < states.Length; to++ )
 			{
-				var condition = builder.IdCompare( id, keys[to] );
+				var route = new GraphBuilder.StateMachineBuilder.TransitionRouteSettings
+				{
+					Condition = builder.IdCompare( id, keys[to] ),
+					CanBeForced = true
+				};
+				transitionsByDuration.Clear();
 				for ( var from = 0; from < states.Length; from++ )
-					if ( from != to )
-						machine.AddTransition( states[from], states[to], condition,
-							new GraphBuilder.TransitionSettings { Duration = duration( from, to ), BlendEasing = easing, ClampDuration = false, CanBeForced = true } );
+				{
+					if ( from == to ) continue;
+					var fadeTime = duration( from, to );
+					if ( !transitionsByDuration.TryGetValue( fadeTime, out var transition ) )
+					{
+						transition = machine.CreateTransition( states[to], new()
+						{
+							Duration = fadeTime,
+							BlendEasing = easing,
+							ClampDuration = false
+						} );
+						transitionsByDuration.Add( fadeTime, transition );
+					}
+					machine.AddTransition( states[from], states[to], transition, route );
+				}
 			}
 			return machine;
 		}
@@ -493,17 +530,19 @@ public sealed class AnimationPlayer : IDisposable
 		{
 			// A two-slot machine per overlay layer, masked per clip by its sequence's weightlist; looping in the graph either way,
 			// as a one-shot fades out before its end and a caller may loop a non-looping clip.
-			// The inactive state must share the clips' parent space; ZeroPose is additive.
+			// The inactive state must use the same pose space as the clips.
+			var additive = _sequences.Get( ClipOf( overlay.Keys[1] ) ).Delta;
 			var machine = Selector( overlay.Id, overlay.Keys, i =>
 			{
-				if ( i == 0 ) return builder.ReferencePose();
+				if ( i == 0 ) return additive ? builder.ZeroPose() : builder.ReferencePose();
 				var clip = ClipOf( overlay.Keys[i] );
 				var unlayered = SourceAnimations.UnlayeredClip( clip );
 				if ( overlay.Companions[clip].Length > 0 && _model.AnimationClips().ContainsKey( unlayered ) )
 					clip = unlayered;
+				if ( overlay.Cycle is not null ) return builder.TimeControlledClip( ResolveClip( clip ), overlay.Cycle, new() { SampleRootMotion = false } );
 				return builder.SpeedScale( builder.Clip( ResolveClip( clip ), new() { Looping = true, SampleRootMotion = false } ), overlay.Rates[SlotOf( overlay.Keys[i] )] );
 			}, ( from, to ) => from == 0 || to == 0 ? 0 : 0.15f );
-			layers.AddLayer( machine, new() { BlendMode = GraphBuilder.LayerBlendMode.Overlay, Synchronized = overlay.Synchronized, IgnoreEvents = true, Weight = overlay.Weight, BoneMask = OverlayMask( builder, overlay.Keys, overlay.Id ) } );
+			layers.AddLayer( machine, new() { BlendMode = additive ? GraphBuilder.LayerBlendMode.Additive : GraphBuilder.LayerBlendMode.Overlay, Synchronized = overlay.Synchronized, IgnoreEvents = true, Weight = overlay.Weight, BoneMask = OverlayMask( builder, overlay.Keys, overlay.Id ) } );
 
 			// A masked clip's additive layers (the spine of an arm gesture, an aim matrix) play beside it, keyed by the overlay's selection
 			// so they switch and restart with it, one layer per position in the clips' AdditiveLayers lists.
@@ -619,6 +658,12 @@ public sealed class AnimationPlayer : IDisposable
 		return true;
 	}
 
+	internal void SampleOverlay( string clip, float cycle )
+	{
+		if ( PlayOverlay( TimeControlledOverlay, clip, loop: true, fade: false ) )
+			_renderer.Animation.Parameters.TrySet( $"overlay_cycle:{TimeControlledOverlay}", Math.Clamp( cycle, 0, 1 ) );
+	}
+
 	/// <summary>Fades the named overlay layer out.</summary>
 	public void StopOverlay( string layer )
 	{
@@ -643,7 +688,7 @@ public sealed class AnimationPlayer : IDisposable
 		return true;
 	}
 
-	public void Play( string name, float rate = 1, bool restart = false )
+	public void Play( string name, float rate = 1, bool restart = false, bool blend = false )
 	{
 		if ( _model?.AnimationClips().ContainsKey( name ?? "" ) != true ) return;
 		if ( Current != name || restart )
@@ -652,8 +697,9 @@ public sealed class AnimationPlayer : IDisposable
 			// events when the caller switches to idle on the finishing frame.
 			if ( Current is not null ) DispatchEvents();
 			_fade = _sequences.Get( Current ?? "" ) is { } outgoing && _sequences.Get( name ) is { } incoming
-				? incoming.Snap ? 0 : MathF.Min( outgoing.FadeOut, incoming.FadeIn ) : 0.08f;
+				? incoming.Snap && !blend ? 0 : MathF.Min( outgoing.FadeOut, incoming.FadeIn ) : 0.08f;
 			Current = name;
+			Duration = ClipDuration( name );
 			_elapsed = 0;
 			_rateStarted = _clipOffset = 0;
 			_eventTime = -0.0001f;
@@ -757,18 +803,24 @@ public sealed class AnimationPlayer : IDisposable
 
 	void DispatchEvents()
 	{
-		if ( _sequences?.Get( Current ) is not { } sequence || Duration <= 0 ) return;
+		var current = Current;
+		if ( _sequences?.Get( current ) is not { } sequence ) return;
+		var duration = Duration;
+		if ( duration <= 0 ) return;
 		var time = ClipTime;
-		var end = sequence.Looping ? time : MathF.Min( time, Duration );
-		var firstLoop = sequence.Looping ? Math.Max( 0, (int)(_eventTime / Duration) ) : 0;
-		var lastLoop = sequence.Looping ? (int)(end / Duration) : 0;
+		var end = sequence.Looping ? time : MathF.Min( time, duration );
+		var previousTime = _eventTime;
+		// Play can flush events again from a callback before it switches clips.
+		_eventTime = end;
+		var firstLoop = sequence.Looping ? Math.Max( 0, (int)(previousTime / duration) ) : 0;
+		var lastLoop = sequence.Looping ? (int)(end / duration) : 0;
 		// A stalled tab must not release minutes of accumulated footsteps at once.
 		firstLoop = Math.Max( firstLoop, lastLoop - 1 );
 		for ( var loop = firstLoop; loop <= lastLoop; loop++ )
 			foreach ( var evt in sequence.Events )
 			{
-				var eventTime = (loop + evt.Cycle) * Duration;
-				if ( eventTime > _eventTime && eventTime <= end )
+				var eventTime = (loop + evt.Cycle) * duration;
+				if ( eventTime > previousTime && eventTime <= end )
 				{
 					if ( EventSound( evt ) is { } sound )
 					{
@@ -782,11 +834,11 @@ public sealed class AnimationPlayer : IDisposable
 					else if ( evt.Name == "AE_CL_STOPSOUND" && evt.Options is { } name )
 						_stoppableSounds?.GetValueOrDefault( name )?.Stop();
 					else
-						_npcMount?.PlayNpcEvent( _npc, sequence, evt );
+						_npcMount?.PlayNpcEvent( _npc, sequence, evt, this );
 					EventFired?.Invoke( evt );
+					if ( Current != current || _eventTime != end ) return;
 				}
 			}
-		_eventTime = end;
 	}
 
 	public void Dispose()
@@ -803,5 +855,6 @@ public sealed class AnimationPlayer : IDisposable
 		_graph = null;
 		_model = null;
 		Current = null;
+		Duration = 0;
 	}
 }
