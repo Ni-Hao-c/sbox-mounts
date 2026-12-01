@@ -93,6 +93,7 @@ partial class MapLoader
 			// Defaults come from the original client cvars; script overrides
 			// and local controller volumes still need their own entity/IO path.
 			Titanfall2Tonemapping.CreateMapDisplay( postProcess, Titanfall2StreamingSettings.BakedExposureCompensation );
+			BuildNativeLightProbeVolumes( parsed, light.SkyColor );
 		}
 		var corrections = entities.Where( values => (values.GetValueOrDefault( "classname" ) is "color_correction" or "color_correction_volume")
 			&& !IsEntityTrue( values.GetValueOrDefault( "StartDisabled" ) ) ).ToArray();

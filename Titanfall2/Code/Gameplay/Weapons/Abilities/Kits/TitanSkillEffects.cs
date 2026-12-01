@@ -9,6 +9,8 @@ internal static class Titanfall2TitanSkillEffects
 	internal const string Firewall = "P_wpn_meteor_wall";
 	internal const string FirewallTravel = "flamewall_flame_start";
 	internal const string FlameCore = "P_wpn_meteor_waveCP";
+	internal const string MeteorImpact = "P_wpn_meteor_exp";
+	internal const string MeteorTrail = "P_wpn_meteor_exp_trail";
 	internal const string CanisterVent = "P_meteor_Trap_start";
 	internal const string CanisterGas = "P_meteor_trap_gas";
 	internal const string CanisterIgnition = "P_meteor_trap_center";
@@ -43,7 +45,7 @@ internal static class Titanfall2TitanSkillEffects
 	{
 		string[] particles = chassis switch
 		{
-			Chassis.Scorch => [Firewall, FlameCore, CanisterVent, CanisterGas, CanisterIgnition],
+			Chassis.Scorch => [Firewall, FlameCore, MeteorImpact, MeteorTrail, CanisterVent, CanisterGas, CanisterIgnition],
 			Chassis.Ronin => [ArcWave, Phase],
 			Chassis.Legion => [PowerShotMuzzle( false ), PowerShotMuzzle( true ),
 				PowerShotMuzzle( false, firstPerson: true ), PowerShotMuzzle( true, firstPerson: true )],
@@ -73,10 +75,24 @@ internal static class Titanfall2TitanSkillEffects
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		if ( cp1 is { } end ) go.AddComponent<Titanfall2ParticleControlPoints>().SetControlPoint( 1, end );
 		AddParticle( go, mount, effect );
-		var cleanup = go.AddComponent<TemporaryEffect>();
-		cleanup.DestroyAfterSeconds = seconds;
-		cleanup.WaitForChildEffects = false;
+		var fade = go.AddComponent<Titanfall2TimedEffectCleanup>();
+		fade.StopAfterSeconds = seconds;
+		fade.FadeOutSeconds = 1.5f;
 		go.Enabled = true;
+	}
+
+	internal static void StopEmittersForFadeOut( GameObject root )
+	{
+		if ( !root.IsValid() ) return;
+		foreach ( var emitter in root.GetComponentsInChildren<ParticleEmitter>( true ) )
+			emitter.Enabled = false;
+		// Respawn authors thermite/core PCF particles with 1-hour lifetimes (>600s)
+		// expecting entity kill; clamp those so short flame tongues can fade out cleanly.
+		foreach ( var effect in root.GetComponentsInChildren<ParticleEffect>( true ) )
+		{
+			if ( effect.Lifetime.Evaluate( 0.5f, 0.5f ) > 600f )
+				effect.Lifetime = 0.001f;
+		}
 	}
 
 	internal static void AddParticle( GameObject parent, string mount, string effect )
@@ -84,5 +100,29 @@ internal static class Titanfall2TitanSkillEffects
 		var particle = parent.AddComponent<Titanfall2PlasmaFlight>();
 		particle.MountIdent = mount;
 		particle.EffectName = effect;
+	}
+}
+
+/// <summary>Stops particle emission at duration end and lets existing flame tongues fade out before destroying.</summary>
+[Hide]
+public sealed class Titanfall2TimedEffectCleanup : Component
+{
+	[Property] public float StopAfterSeconds { get; set; } = 3f;
+	[Property] public float FadeOutSeconds { get; set; } = 1.5f;
+
+	TimeSince _elapsed;
+	bool _stopped;
+
+	protected override void OnStart() => _elapsed = 0;
+
+	protected override void OnUpdate()
+	{
+		if ( !_stopped && _elapsed >= StopAfterSeconds )
+		{
+			_stopped = true;
+			Titanfall2TitanSkillEffects.StopEmittersForFadeOut( GameObject );
+		}
+		if ( _stopped && _elapsed >= StopAfterSeconds + FadeOutSeconds )
+			GameObject.Destroy();
 	}
 }

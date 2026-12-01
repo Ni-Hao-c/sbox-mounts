@@ -445,7 +445,7 @@ public sealed class Titanfall2GasCanister : Component
 			SplashRadius = 75f,
 			SplashDamage = 62.5f,
 			HazardSeconds = BurnDuration,
-			HazardEffect = "P_grenade_thermite",
+			HazardEffect = Titanfall2TitanSkillEffects.MeteorImpact,
 			DamageOwner = true,
 			MountIdent = MountIdent ?? "titanfall2",
 			Tint = new Color( 1f, 0.34f, 0.06f ),

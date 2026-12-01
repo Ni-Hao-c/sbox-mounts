@@ -34,6 +34,20 @@ public sealed class Titanfall2LightProbeLookup
 
 	public int ReferenceCount => _referenceCount;
 
+	public NumericsVector3[] GetReferenceOrigins()
+	{
+		var origins = new NumericsVector3[_referenceCount];
+		for ( var index = 0; index < _referenceCount; index++ )
+		{
+			var span = _references.AsSpan( index * ReferenceBytes, ReferenceBytes );
+			origins[index] = new NumericsVector3(
+				BinaryPrimitives.ReadSingleLittleEndian( span ),
+				BinaryPrimitives.ReadSingleLittleEndian( span[4..] ),
+				BinaryPrimitives.ReadSingleLittleEndian( span[8..] ) );
+		}
+		return origins;
+	}
+
 	public static Titanfall2LightProbeLookup TryCreate( byte[] probes, byte[] tree, byte[] references )
 	{
 		if ( probes is null || tree is null || references is null ) return null;

@@ -41,10 +41,9 @@ static class Titanfall2StreamingSettings
 	static bool AggressiveFps => FpsPreset >= 120;
 
 	// Lightmap mips: dilate each chart outward and upload a short chain (L0..L2) for the three
-	// channels the world shader samples with Tex2DS. Off by default because it softens chart edges
-	// slightly at distance; the 120 fps preset turns it on for the bandwidth win. An explicit
-	// SBOX_TITANFALL2_LIGHTMAP_MIPS overrides either default.
-	public static readonly bool LightmapMips = GetBool( "SBOX_TITANFALL2_LIGHTMAP_MIPS", AggressiveFps );
+	// channels the world shader samples with Tex2DS. Enabled by default for distant bandwidth savings;
+	// set SBOX_TITANFALL2_LIGHTMAP_MIPS=0 to force full-resolution L0 sampling.
+	public static readonly bool LightmapMips = GetBool( "SBOX_TITANFALL2_LIGHTMAP_MIPS", true );
 
 	// Per-instance distance cull for static props; large landmarks are exempt. 0 disables it.
 	public static readonly float PropRenderDistance = GetFloat( "SBOX_TITANFALL2_PROP_RENDER_DISTANCE", AggressiveFps ? 6144f : 8192f, 0f, 65536f );
@@ -54,8 +53,9 @@ static class Titanfall2StreamingSettings
 	// 4 is the proven default; 8 and 16 remain selectable via SBOX_TITANFALL2_BATCH_CLUSTER for A/B.
 	public static readonly int PropBatchClusterCells = GetClusterCells( "SBOX_TITANFALL2_BATCH_CLUSTER", AggressiveFps ? 8 : 4 );
 	// Camera distance past which a prop batch stops casting directional shadows.
-	// 0 keeps every shadow batch casting by default; selectable via SBOX_TITANFALL2_PROP_SHADOW_DISTANCE for A/B.
-	public static readonly float PropShadowDistance = GetFloat( "SBOX_TITANFALL2_PROP_SHADOW_DISTANCE", AggressiveFps ? 1024f : 0f, 0f, 65536f );
+	// 2048 keeps nearby prop shadows sharp without rendering distant map props into shadow maps;
+	// set SBOX_TITANFALL2_PROP_SHADOW_DISTANCE=0 to restore full-map shadow casting.
+	public static readonly float PropShadowDistance = GetFloat( "SBOX_TITANFALL2_PROP_SHADOW_DISTANCE", AggressiveFps ? 1024f : 2048f, 0f, 65536f );
 	// Multiplies the static prop LOD switch distances. Below 1 falls to a cheaper LOD sooner,
 	// which cuts triangles in the forward and depth passes at the cost of distant silhouettes.
 	// 1 keeps the authored 1536/4096/8192 so a default run matches the previous behaviour.
@@ -77,16 +77,18 @@ static class Titanfall2StreamingSettings
 	// behaviour (aggregates cast with their own materials) for A/B; independent of SHADOW_CASCADES.
 	public static readonly bool ShadowGeometry = GetBool( "SBOX_TITANFALL2_SHADOW_GEOMETRY", true );
 	// Directional shadow cascade count. Every cascade renders all shadow casters into its own depth
-	// target, so this multiplies the whole shadow pass: 1 halves it, 3 suits very long shadow
-	// distances. Native player quality clamps this ceiling at draw time, so the default
-	// allows all four cascades. Explicit overrides and the legacy FPS preset remain ceilings.
+	// target, so this multiplies the whole shadow pass: 2 halves default shadow-pass work while
+	// keeping crisp near cascades; set SBOX_TITANFALL2_SHADOW_CASCADES=4 for full range.
 	public static readonly int ShadowCascadeCount = MapShadows
-		? GetInt( "SBOX_TITANFALL2_SHADOW_CASCADES", AggressiveFps ? 1 : 4, 1, 4 )
+		? GetInt( "SBOX_TITANFALL2_SHADOW_CASCADES", AggressiveFps ? 1 : 2, 1, 4 )
 		: 1;
 	public static readonly bool PropShadows = GetBool( "SBOX_TITANFALL2_PROP_SHADOWS", true );
-	// Screen-space contact shadows supplement directional shadows on small details. The 120 fps
-	// preset turns them off: they are a full-screen depth pass on top of the cascades.
-	public static readonly bool NativeContactShadows = GetBool( "SBOX_TITANFALL2_CONTACT_SHADOWS", !AggressiveFps );
+	// Screen-space contact shadows supplement directional shadows on small details at the cost of an
+	// extra full-screen depth pass; off by default, opt in via SBOX_TITANFALL2_CONTACT_SHADOWS=1.
+	public static readonly bool NativeContactShadows = GetBool( "SBOX_TITANFALL2_CONTACT_SHADOWS", false );
+	// Map ambient particle activation distance and concurrent active cap to curb overdraw on large maps.
+	public static readonly float ParticleActivationRadius = GetFloat( "SBOX_TITANFALL2_PARTICLE_RADIUS", AggressiveFps ? 1536f : 2560f, 256f, 16384f );
+	public static readonly int MaxActiveMapParticles = GetInt( "SBOX_TITANFALL2_MAX_MAP_PARTICLES", AggressiveFps ? 32 : 64, 0, 1024 );
 	// Bias in stops on top of the map's retail exposure calibration.
 	public static readonly float BakedExposureCompensation = GetFloat( "SBOX_TITANFALL2_EXPOSURE_EV", 0f, -5f, 5f );
 	// Godray cards are additive and camera-distance faded. They are enabled by default;

@@ -74,7 +74,7 @@ public partial class Titanfall2Mount
 			"p_projectile_tpa" => "particles/wpn_particle_accelerator.pcf",
 			"p_leadwall_proj" or "p_mastiff_proj" => "particles/wpn_dragonsbreath.pcf",
 			"p_titan_sniper1" => "particles/wpn_xo_sniper.pcf",
-			"p_wpn_meteor_trail" => "particles/wpn_xo_meteor.pcf",
+			"p_wpn_meteor_trail" or "p_wpn_meteor_exp" or "p_wpn_meteor_exp_trail" => "particles/wpn_xo_meteor.pcf",
 			"p_plasma_proj_lg_dlight" or "p_plasma_proj_md" or "p_plasma_proj_md_dlight" or "p_plasma_proj_sm" => "particles/wpn_plasma_trail.pcf",
 			"p_projectile_lstar" => "particles/wpn_lstar.pcf",
 			"p_lstar_cooldown" or "p_lstar_cooldown_vent" or "p_lstar_overheat" or "p_lstar_overheat_smoke" => "particles/wpn_muzzleflash_lstar.pcf",

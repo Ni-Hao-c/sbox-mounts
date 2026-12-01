@@ -455,8 +455,19 @@ public sealed partial class Titanfall2Projectile : Component
 			{
 				// Retail mp_titanweapon_meteor.nut:151-228: 1 base burn + 4 gravity-arcing thermite drip sub-trails (45u, shared dedup group).
 				var burnGroupId = Titanfall2AreaHazard.AllocateBurnGroupId();
-				var trailSettings = Settings with { SplashRadius = 45f, HazardSeconds = 3.2f, FlightSound = null, GravityScale = 1.15f, Speed = 260f, Lifetime = 1.6f };
-				Titanfall2AreaHazard.Spawn( Scene, point + normal * 2f, trailSettings, 20f, 100f, _attacker, _weapon, _ignore, normal, null, burnGroupId );
+				var baseSettings = Settings with { SplashRadius = 45f, HazardSeconds = 3.2f, HazardEffect = Titanfall2TitanSkillEffects.MeteorImpact };
+				var trailSettings = Settings with
+				{
+					SplashRadius = 45f,
+					HazardSeconds = 3.2f,
+					TrailEffect = Titanfall2TitanSkillEffects.MeteorTrail,
+					HazardEffect = Titanfall2TitanSkillEffects.MeteorTrail,
+					FlightSound = null,
+					GravityScale = 1.15f,
+					Speed = 260f,
+					Lifetime = 1.6f
+				};
+				Titanfall2AreaHazard.Spawn( Scene, point + normal * 2f, baseSettings, 20f, 100f, _attacker, _weapon, _ignore, normal, null, burnGroupId );
 				var tangentA = Vector3.Cross( normal.LengthSquared > 0.25f ? normal : Vector3.Up, Vector3.Up );
 				if ( tangentA.LengthSquared < 0.01f ) tangentA = Vector3.Right;
 				tangentA = tangentA.Normal;
@@ -722,13 +733,15 @@ public sealed class Titanfall2AreaHazard : Component
 
 		if ( _expires <= 0 )
 		{
-			if ( Settings.Behavior == Titanfall2ProjectileBehavior.ElectricSmoke )
+			if ( Settings.Behavior is Titanfall2ProjectileBehavior.ElectricSmoke or Titanfall2ProjectileBehavior.ThermiteBurn )
 			{
-				// Let the CP1-scaled smoke puffs dissipate smoothly instead of popping out when damage ends.
+				// Let smoke puffs and thermite flame tongues dissipate smoothly instead of popping out when damage ends.
 				if ( !_smokeVisualTailStarted )
 				{
 					_smokeVisualTailStarted = true;
-					_smokeVisualCleanup = 4f;
+					if ( Settings.Behavior == Titanfall2ProjectileBehavior.ThermiteBurn )
+						StopThermiteVisuals();
+					_smokeVisualCleanup = Settings.Behavior == Titanfall2ProjectileBehavior.ElectricSmoke ? 4f : 1.5f;
 				}
 				if ( _smokeVisualCleanup <= 0 ) GameObject.Destroy();
 				return;
@@ -752,6 +765,9 @@ public sealed class Titanfall2AreaHazard : Component
 		PulseDamage( radius, pilotTick, titanTick,
 			smoke ? "shock" : Settings.Behavior == Titanfall2ProjectileBehavior.ClusterBurst ? "explosion" : "burn" );
 	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	void StopThermiteVisuals() => Titanfall2TitanSkillEffects.StopEmittersForFadeOut( GameObject );
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
 	void PlayGravityExplosion() => Titanfall2CombatEffects.Impact( Scene,

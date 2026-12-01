@@ -22,6 +22,7 @@ Imports Titanfall 2 rBSP maps into serializable s&box `SceneFile`s (`maps/<map>.
 - `Lighting/`:
   - `Map.LightmapAtlas.cs` — Baked HDR lightmap atlas packing (`BSP_LIGHTMAPS=1`).
   - `Map.Environment.cs`, `EnvironmentEntities.cs` — `light_environment`, fog/environment volumes, cubemaps, sky_camera / `Skybox3D`.
+  - `Map.LightProbeVolumes.cs` — Bakes retail rBSP light probes (`0x65`/`0x67`/`0x68`/`0x36`) into s&box native `LightProbeVolume` atlases for dynamic actors, weapons, and physics props.
 - `Entities/`:
   - `Map.Spawns.cs` — Spawn points, dynamic props (with skin/body variants), spectator camera.
   - `ParticleMapEntities.cs` — Map-placed `info_particle_system` entities.

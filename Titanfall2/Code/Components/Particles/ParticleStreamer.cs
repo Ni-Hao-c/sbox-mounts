@@ -19,7 +19,10 @@ public sealed class Titanfall2ParticleStreamer : Component, Component.DontExecut
 	const float LibraryFrameBudgetMilliseconds = 2f;
 	const int InstancesPerFrame = 4;
 	const float InstanceFrameBudgetMilliseconds = 2f;
-	const float ActivationRadius = 4096f;
+	const float ActivationRefreshMoveSquared = 32f * 32f;
+	const float ActivationRefreshAngleDegrees = 3f;
+	const float ActivationRefreshMaxInterval = 0.25f;
+	static float ActivationRadius => Titanfall2StreamingSettings.ParticleActivationRadius;
 	// A suspended looping effect is stepped forward this long on waking so it reappears filled.
 	const float WakeWarmupSeconds = 1f;
 	const float WakeWarmupBudgetMilliseconds = 1.5f;
@@ -272,13 +275,42 @@ public sealed class Titanfall2ParticleStreamer : Component, Component.DontExecut
 		ApplyActivation( warmup.Entity, GetAnchor(), GetViewFrustum(), Time.Now, false );
 	}
 
+	Vector3 _lastActivationAnchor;
+	Rotation _lastActivationRotation;
+	float _lastActivationTime = float.NegativeInfinity;
+	bool _hasActivationSample;
+
 	void RefreshActivation()
 	{
-		_warmupMilliseconds = 0;
 		var anchor = GetAnchor();
-		var frustum = GetViewFrustum();
+		var camera = Scene?.Camera;
+		var rotation = camera.IsValid() ? camera.WorldRotation : Rotation.Identity;
 		var now = Time.Now;
-		foreach ( var entity in _spawned ) ApplyActivation( entity, anchor, frustum, now, true );
+		if ( _hasActivationSample
+			&& now - _lastActivationTime < ActivationRefreshMaxInterval
+			&& anchor.DistanceSquared( _lastActivationAnchor ) < ActivationRefreshMoveSquared
+			&& rotation.Distance( _lastActivationRotation ) < ActivationRefreshAngleDegrees )
+		{
+			return;
+		}
+
+		_hasActivationSample = true;
+		_lastActivationAnchor = anchor;
+		_lastActivationRotation = rotation;
+		_lastActivationTime = now;
+		_warmupMilliseconds = 0;
+
+		var frustum = GetViewFrustum();
+		var maxActive = Titanfall2StreamingSettings.MaxActiveMapParticles;
+		var activeCount = 0;
+		foreach ( var entity in _spawned )
+		{
+			if ( ApplyActivation( entity, anchor, frustum, now, true, maxActive > 0 && activeCount >= maxActive )
+				&& !entity.AlwaysActive )
+			{
+				activeCount++;
+			}
+		}
 	}
 
 	/// <summary>
@@ -291,13 +323,16 @@ public sealed class Titanfall2ParticleStreamer : Component, Component.DontExecut
 		return camera.IsValid() ? camera.GetFrustum() : null;
 	}
 
-	void ApplyActivation( SpawnedEntity entity, Vector3 anchor, Frustum? frustum, float now, bool warm )
+	bool ApplyActivation( SpawnedEntity entity, Vector3 anchor, Frustum? frustum, float now, bool warm, bool budgetReached = false )
 	{
-		if ( !entity.GameObject.IsValid() || entity.GameObject.IsDestroyed ) return;
-		var wanted = entity.AlwaysActive || IsWanted( entity, anchor, frustum, now );
-		if ( entity.GameObject.Enabled == wanted ) return;
-		entity.GameObject.Enabled = wanted;
-		if ( wanted && warm ) WarmUp( entity );
+		if ( !entity.GameObject.IsValid() || entity.GameObject.IsDestroyed ) return false;
+		var wanted = entity.AlwaysActive || (!budgetReached && IsWanted( entity, anchor, frustum, now ));
+		if ( entity.GameObject.Enabled != wanted )
+		{
+			entity.GameObject.Enabled = wanted;
+			if ( wanted && warm ) WarmUp( entity );
+		}
+		return wanted;
 	}
 
 	static bool IsWanted( SpawnedEntity entity, Vector3 anchor, Frustum? frustum, float now )
