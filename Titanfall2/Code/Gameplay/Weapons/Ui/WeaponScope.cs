@@ -101,10 +101,10 @@ titanfall2weaponscopehud {
 		{
 			_reticlePath = path;
 			_reticleMount = mount;
-			LoadReticle( $"mount://{mount}/{path}.vtex" );
+			_ = LoadReticleAsync( $"mount://{mount}/{path}.vtex" );
 		}
 	}
-	async void LoadReticle( string uri )
+	async Task LoadReticleAsync( string uri )
 	{
 		_requested = uri;
 		try

@@ -13,20 +13,20 @@ public sealed partial class Titanfall2TitanCockpitHud
 			_artKit = chassis;
 			_artLegionLongRange = legionLongRange;
 			var id = chassis == Titanfall2TitanKit.Chassis.Monarch ? "vanguard" : chassis.ToString().ToLowerInvariant();
-			SetRetailImage( _chassisArt, $"r2_ui/menus/loadout_icons/titans/{id}_icon" );
-			SetRetailImage( _abilityArt[DefenseSlot], DefenseArt( chassis ) );
-			SetRetailImage( _abilityArt[UtilitySlot], UtilityArt( chassis ) );
-			SetRetailImage( _abilityArt[OffenseSlot], legionLongRange ? "rui/titan_loadout/ordnance/concussive_shot_long" : OffenseArt( chassis ) );
-			SetRetailImage( _abilityArt[SmokeSlot], "rui/titan_loadout/tactical/titan_tactical_electric_smoke" );
-			SetRetailImage( _coreArt, CoreArt( chassis ) );
-			SetRetailImage( _damageArt, "vgui/hud/damage/damage_overlay_orangebloom_col" );
+			_ = SetRetailImageAsync( _chassisArt, $"r2_ui/menus/loadout_icons/titans/{id}_icon" );
+			_ = SetRetailImageAsync( _abilityArt[DefenseSlot], DefenseArt( chassis ) );
+			_ = SetRetailImageAsync( _abilityArt[UtilitySlot], UtilityArt( chassis ) );
+			_ = SetRetailImageAsync( _abilityArt[OffenseSlot], legionLongRange ? "rui/titan_loadout/ordnance/concussive_shot_long" : OffenseArt( chassis ) );
+			_ = SetRetailImageAsync( _abilityArt[SmokeSlot], "rui/titan_loadout/tactical/titan_tactical_electric_smoke" );
+			_ = SetRetailImageAsync( _coreArt, CoreArt( chassis ) );
+			_ = SetRetailImageAsync( _damageArt, "vgui/hud/damage/damage_overlay_orangebloom_col" );
 			const string cockpit = "models/titans_r2/titan_cockpit/titan_cockpit_rui_";
-			SetRetailImage( _dashArt, cockpit + "dash_bar" );
+			_ = SetRetailImageAsync( _dashArt, cockpit + "dash_bar" );
 		}
 		else if ( chassis == Titanfall2TitanKit.Chassis.Legion && _artLegionLongRange != legionLongRange )
 		{
 			_artLegionLongRange = legionLongRange;
-			SetRetailImage( _abilityArt[OffenseSlot], legionLongRange ? "rui/titan_loadout/ordnance/concussive_shot_long" : OffenseArt( chassis ) );
+			_ = SetRetailImageAsync( _abilityArt[OffenseSlot], legionLongRange ? "rui/titan_loadout/ordnance/concussive_shot_long" : OffenseArt( chassis ) );
 		}
 		var healthSegments = actor.MaxHealth <= 7500 ? 3 : actor.MaxHealth <= 10000 ? 4 : 5;
 		if ( _artHealthSegments != healthSegments )
@@ -40,15 +40,15 @@ public sealed partial class Titanfall2TitanCockpitHud
 			}
 			const string cockpit = "models/titans_r2/titan_cockpit/titan_cockpit_rui_";
 			var suffix = healthSegments == 5 ? "" : $"_{healthSegments}";
-			SetRetailImage( _hullBackground, cockpit + "health_bar" + suffix + "_bg" );
-			SetRetailImage( _hullArt, cockpit + "health_bar" + suffix );
-			SetRetailImage( _shieldArt, cockpit + "shield_bar" + suffix );
+			_ = SetRetailImageAsync( _hullBackground, cockpit + "health_bar" + suffix + "_bg" );
+			_ = SetRetailImageAsync( _hullArt, cockpit + "health_bar" + suffix );
+			_ = SetRetailImageAsync( _shieldArt, cockpit + "shield_bar" + suffix );
 		}
 		if ( _artWeapon != actor.GunModelPath || _artWeaponShape != weaponShape )
 		{
 			_artWeapon = actor.GunModelPath;
 			_artWeaponShape = weaponShape;
-			SetRetailImage( _weaponArt, WeaponArt( weaponShape, _artWeapon ) );
+			_ = SetRetailImageAsync( _weaponArt, WeaponArt( weaponShape, _artWeapon ) );
 		}
 		if ( actor.Health < _lastHealth ) _damageFlash = 0.45f;
 		_lastHealth = actor.Health;
@@ -68,7 +68,7 @@ public sealed partial class Titanfall2TitanCockpitHud
 
 	// These are the retail textures already indexed by the mount, not copied UI assets.
 	// The original RUI VM is engine-specific; native panels bind the same artwork to our live state.
-	async void SetRetailImage( Image panel, string path )
+	async Task SetRetailImageAsync( Image panel, string path )
 	{
 		if ( !panel.IsValid() ) return;
 		var ident = Seat?.Actor?.MountIdent ?? "titanfall2";

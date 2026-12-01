@@ -222,10 +222,10 @@ titanfall2pilotcombathud {
 			Titanfall2PilotTacticalKind.PulseBlade => "PULSE",
 			_ => "STIM"
 		};
-		LoadTacticalArtwork( uri, ++_artGeneration );
+		_ = LoadTacticalArtworkAsync( uri, ++_artGeneration );
 	}
 
-	async void LoadTacticalArtwork( string uri, int generation )
+	async Task LoadTacticalArtworkAsync( string uri, int generation )
 	{
 		_tacticalIcon.Style.Display = DisplayMode.None;
 		_fallback.Style.Display = DisplayMode.Flex;

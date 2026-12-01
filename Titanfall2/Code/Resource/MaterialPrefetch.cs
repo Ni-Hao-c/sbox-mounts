@@ -45,7 +45,10 @@ sealed class Titanfall2MaterialPrefetch : IDisposable
 				Interlocked.Increment( ref _preparedMaterials );
 			}
 			catch ( OperationCanceledException ) { }
-			catch ( Exception ) { /* Ordinary loaders retain their synchronous error path. */ }
+			catch ( Exception error )
+			{
+				Log.Warning( $"Titanfall 2 material prefetch failed for '{name}': {error.Message}" );
+			}
 		} );
 	}
 

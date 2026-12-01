@@ -128,7 +128,7 @@ public sealed partial class Titanfall2PilotTactical
 		}
 		if ( _phaseLut is not { IsValid: true, IsError: false, Width: 32, Height: 32, Depth: 32 } )
 		{
-			if ( !_phaseLookupLoading && !_phaseLookupFailed ) LoadPhaseLookup( path, ++_phaseLookupGeneration );
+			if ( !_phaseLookupLoading && !_phaseLookupFailed ) _ = LoadPhaseLookupAsync( path, ++_phaseLookupGeneration );
 			return;
 		}
 		if ( _phaseLutAttached ) return;
@@ -146,7 +146,7 @@ public sealed partial class Titanfall2PilotTactical
 		_phaseLutAttached = true;
 	}
 
-	async void LoadPhaseLookup( string path, int generation )
+	async Task LoadPhaseLookupAsync( string path, int generation )
 	{
 		_phaseLookupLoading = true;
 		try
