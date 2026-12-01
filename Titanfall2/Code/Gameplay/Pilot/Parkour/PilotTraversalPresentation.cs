@@ -222,7 +222,7 @@ public sealed class Titanfall2PilotTraversalPresentation : Component
 		if ( clips.Count != Roles.Length ) Titanfall2Log.Warning( $"TF2 prewarmed only {clips.Count}/{Roles.Length} retail traversal poses." );
 
 		var builder = Graph.Builder;
-		builder.Skeleton = skeleton.Name;
+		builder.WithSkeleton( skeleton );
 		var progress = builder.AddControlParameter( ProgressParameter, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0, Min = 0, Max = 1 } );
 		var selection = builder.AddControlParameter( RoleParameter, GraphBuilder.NodeKind.Float, new() { DefaultFloat = 0, Min = 0, Max = Roles.Length - 1 } );
 		var samples = clips.Select( clip => builder.TimeControlledClip( clip, progress, new() { SampleRootMotion = false } ) ).ToArray();

@@ -96,7 +96,7 @@ internal sealed class Titanfall2PilotAnimationPlayer : IDisposable
 			|| !_actions.ContainsKey( Titanfall2PilotViewModel.EmptyReload ) ) throw new InvalidDataException( "Pilot action clips unavailable." );
 
 		var builder = Graph.Builder;
-		builder.Skeleton = skeleton.Name;
+		builder.WithSkeleton( skeleton );
 		// All controls precede graph nodes, as required by the native graph builder.
 		var zoom = Float( "zoom" );
 		var stanceWeight = _hasStancePose ? Float( "stance_weight" ) : null;

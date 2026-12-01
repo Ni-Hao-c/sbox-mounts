@@ -38,6 +38,8 @@ public sealed class Titanfall2ParticleRopeRenderer : ParticleController
 
 	void CreateLine( bool additive )
 	{
+		if ( Scene?.SceneWorld is null ) return;
+
 		_line = new SceneLineObject( Scene.SceneWorld )
 		{
 			Material = _material,
@@ -61,6 +63,7 @@ public sealed class Titanfall2ParticleRopeRenderer : ParticleController
 	protected override void OnPreRender()
 	{
 		GetComponent<Titanfall2ParticleGeometry>()?.RefreshControlPointLocks();
+		if ( !_line.IsValid() ) CreateLine( _additive );
 		if ( !_line.IsValid() || _definition is null || !ParticleEffect.IsValid() ) return;
 		_line.Flags.OverlayLayer = RenderOverlay;
 		_line.Flags.ExcludeGameLayer = !RenderGame;

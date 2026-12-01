@@ -121,7 +121,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 		if ( bodyRoleCount > 32 )
 			foreach ( var role in _clips.Keys.Where( ModelLoader.IsGruntTurnRole ).ToArray() ) { _clips.Remove( role ); _metadata.Remove( role ); }
 		var builder = Graph.Builder;
-		builder.Skeleton = skeleton.Name;
+		builder.WithSkeleton( skeleton );
 		if ( gruntDepth ) InitializeGruntDepth( data, builder );
 		InitializePresentationEvents();
 		// AG2 requires every control parameter before the first pose/graph node.

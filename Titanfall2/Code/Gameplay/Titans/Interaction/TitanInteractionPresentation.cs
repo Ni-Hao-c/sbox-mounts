@@ -375,7 +375,7 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 			_previousGraph = renderer.Animation.Graph;
 			_previousUseGraph = renderer.UseAnimGraph;
 			var builder = Graph.Builder;
-			builder.Skeleton = skeleton.Name;
+			builder.WithSkeleton( skeleton );
 			var cycle = builder.AddControlParameter( "interaction_cycle", GraphBuilder.NodeKind.Float,
 				new() { DefaultFloat = 0, Min = 0, Max = 1 } );
 			var pose = builder.TimeControlledClip( clip, cycle, new() { SampleRootMotion = false } );
