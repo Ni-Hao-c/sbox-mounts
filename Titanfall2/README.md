@@ -211,6 +211,8 @@ The following tables omit `SBOX_TITANFALL2_`. On/off values are booleans. The CP
 
 Use `titanfall2_content_stats`, `titanfall2_content_list "models/" 0 100` and `titanfall2_content_explain "models/example.mdl"`. For RPAK queries pass virtual resource names and `matl`/`txtr` types. Listing scripts does not execute them. Import statistics report phase timings, aggregates/fragments/material rows, RPAK upload deltas and prefetch peaks; these are load metrics, not frame/GPU timings.
 
+For static-prop A/B captures, set `SBOX_TITANFALL2_PROP_AGGREGATE=1` for the Borealis `AggregateRenderer` backend or `0` for the `MountedInstanceBatch` fallback, then restart and load the same map. Run `titanfall2_render_stats_reset` before a fixed camera route and `titanfall2_render_stats` afterward. The report includes backend, aggregate census, native object counts and instance submissions; use the Borealis profiler for CPU/GPU frame time.
+
 <a id="en-technical"></a>
 ## Technical reference
 "Retail" refers to the Steam Titanfall 2 client and its data. The following records importer behavior and format findings; it does not establish visual or performance parity.

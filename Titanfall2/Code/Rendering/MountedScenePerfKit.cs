@@ -296,6 +296,12 @@ public class MountedInstanceBatch : SceneCustomObject, IMountedInstanceBatch
 	public static (long Submitted, long Draws) GetStatistics() =>
 		(System.Threading.Interlocked.Read( ref _submittedInstances ), System.Threading.Interlocked.Read( ref _instanceDraws ));
 
+	public static void ResetStatistics()
+	{
+		System.Threading.Interlocked.Exchange( ref _submittedInstances, 0 );
+		System.Threading.Interlocked.Exchange( ref _instanceDraws, 0 );
+	}
+
 	/// <summary>
 	/// Camera grid the per-instance LOD choice is snapped to, in world units. The LOD groups are
 	/// rebuilt on every draw, and <see cref="Titanfall2ProbeInstanceBatch"/> re-uploads an index
