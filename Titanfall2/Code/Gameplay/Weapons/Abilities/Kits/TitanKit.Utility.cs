@@ -324,6 +324,7 @@ public sealed partial class Titanfall2TitanKit
 		var phasing = IsPhasing;
 		var localPiloted = Actor.IsValid() && Actor.Seat?.LocalPilot is not null;
 		Titanfall2PhaseDimension.SetCameraPhaseIsolation( Scene, ref _roninPhaseCamera, active: phasing && localPiloted );
+		Titanfall2PhaseDimension.UpdateRoninPresentation( Actor, phasing );
 
 		if ( phasing == _wasPhasingVisual ) return;
 		_wasPhasingVisual = phasing;
@@ -333,8 +334,11 @@ public sealed partial class Titanfall2TitanKit
 		Actor.ShowCorePrimaryWeapon( !phasing );
 	}
 
-	void ReleaseRoninPhaseCamera() =>
+	void ReleaseRoninPhaseCamera()
+	{
 		Titanfall2PhaseDimension.SetCameraPhaseIsolation( Scene, ref _roninPhaseCamera, active: false );
+		Titanfall2PhaseDimension.UpdateRoninPresentation( Actor, false );
+	}
 
 	void ResolveRoninPhaseExitHost()
 	{
@@ -342,7 +346,6 @@ public sealed partial class Titanfall2TitanKit
 		Titanfall2PhaseDimension.MarkRealspace( Actor.GameObject, inRealspace: true );
 		Titanfall2PhaseDimension.ResolveRoninExitHost( Actor, this );
 		SpawnRoninPhaseRiftRpc( Actor.WorldPosition );
-		PlayUtilitySoundRpc( "phase_end", Eye );
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
@@ -370,6 +373,7 @@ public sealed partial class Titanfall2TitanKit
 			case Chassis.Ion:
 				if ( !_ionEnergy.Spend( IonTripwireEnergyCost, AiAutonomous ? AiProfile?.SharedEnergyRegenDelay ?? Titanfall2IonEnergy.RegenDelay : Titanfall2IonEnergy.RegenDelay ) )
 				{
+					NoteEnergyShortfall( IonTripwireEnergyCost );
 					LastUtilityFailure = "共享能量不足";
 					return false;
 				}
@@ -426,7 +430,6 @@ public sealed partial class Titanfall2TitanKit
 				foreach ( var enemyKit in Scene.GetAllComponents<Titanfall2TitanKit>() )
 					if ( enemyKit.IsValid() && enemyKit != this ) enemyKit.ClearTrackerOnTarget( Actor );
 				SpawnRoninPhaseRiftRpc( Actor.WorldPosition );
-				PlayUtilitySoundRpc( "phase_start", Eye );
 				return true;
 
 			default:
@@ -448,27 +451,16 @@ public sealed partial class Titanfall2TitanKit
 			existing.RemoveAt( 0 );
 		}
 
-		var forward = aim.Forward.Normal;
-		forward = new Vector3( forward.x, forward.y, MathF.Min( forward.z, -0.15f ) ).Normal;
-		var right = Vector3.Cross( forward, Vector3.Up );
-		right = right.LengthSquared > 0.01f ? right.Normal : Actor.WorldRotation.Right;
-
-		(Vector3 Dir, float Speed)[] throws =
-		[
-			((forward - right * 0.42f).Normal, 1100f),
-			(forward, 880f),
-			((forward + right * 0.42f).Normal, 1100f)
-		];
-
 		var group = new List<Titanfall2IonTripwire>( 3 );
 		var origin = ResolvePilotedUtilityOrigin( aim, new Vector3( 46f, 0f, -14f ) );
 		using var scope = Scene.Push();
-		foreach ( var (dir, speed) in throws )
+		for ( var side = -1; side <= 1; side++ )
 		{
+			var velocity = Titanfall2TripwireRules.LaunchVelocity( aim.Forward.Normal, side );
 			var go = new GameObject( false, "TF2 Ion Laser Tripwire" )
 			{
 				WorldPosition = origin,
-				WorldRotation = Rotation.FromYaw( Rotation.LookAt( dir ).Yaw() )
+				WorldRotation = Rotation.FromYaw( Rotation.LookAt( velocity ).Yaw() )
 			};
 			go.Flags |= GameObjectFlags.NotSaved;
 			var mine = go.AddComponent<Titanfall2IonTripwire>();
@@ -476,7 +468,7 @@ public sealed partial class Titanfall2TitanKit
 			mine.Attacker = attacker;
 			mine.Weapon = GameObject;
 			mine.MountIdent = Actor.MountIdent ?? "titanfall2";
-			mine.Velocity = dir * speed;
+			mine.Velocity = velocity;
 			mine.Group = group;
 			group.Add( mine );
 			if ( Networking.IsActive ) go.NetworkSpawn( true, null );
@@ -580,8 +572,7 @@ public sealed partial class Titanfall2TitanKit
 		PlayUtilityCue( kind, point );
 		if ( Actor.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false }, CockpitView: { IsValid: true } cockpit } )
 		{
-			if ( kind == "siphon" ) cockpit.TriggerOffhandBurst( Titanfall2TitanOffhandKind.MonarchEnergySiphon, 0.75f );
-			else if ( kind == "sonar" ) cockpit.TriggerOffhandBurst( Titanfall2TitanOffhandKind.ToneSonarPulse, 0.75f );
+			if ( kind == "sonar" ) cockpit.TriggerOffhandBurst( Titanfall2TitanOffhandKind.ToneSonarPulse, 0.75f );
 		}
 	}
 
@@ -615,6 +606,9 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 	TimeUntil _armed;
 	TimeUntil _expiry;
 	bool _detonated;
+	int _bounceCount;
+	GameObject _plantSurface;
+	Transform _plantSurfaceLocal;
 	SkinnedModelRenderer _pylonRenderer;
 	bool _pylonIdleStarted;
 	bool _pylonOpened;
@@ -628,8 +622,9 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 		CreatedAt = Time.NowDouble;
 		_armed = ArmDelay;
 		_expiry = Lifetime;
+		GameObject.Tags.Add( "projectile" );
 		var collider = GameObject.AddComponent<SphereCollider>();
-		collider.Radius = 18f;
+		collider.Radius = Titanfall2TripwireRules.ColliderRadius;
 		if ( Application.IsHeadless || Application.IsDedicatedServer ) return;
 		var visual = new GameObject( GameObject, false, "TF2 Ion Tripwire Pylon" );
 		visual.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
@@ -751,6 +746,7 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 			StepFlight();
 			return;
 		}
+		if ( _plantSurface.IsValid() ) WorldTransform = _plantSurface.WorldTransform.ToWorld( _plantSurfaceLocal );
 		if ( _expiry <= 0 ) { Detonate(); return; }
 		if ( _armed > 0 || !OwnerTitan.IsValid() ) return;
 
@@ -796,28 +792,41 @@ public sealed class Titanfall2IonTripwire : Component, Component.IDamageable
 		var gravity = Vector3.Down * 1600f;
 		var start = WorldPosition;
 		var end = start + Velocity * dt + gravity * (0.5f * dt * dt);
-		var trace = Scene.Trace.Ray( start, end ).Radius( 6f ).WithoutTags( "trigger", "projectile" );
+		var trace = Scene.Trace.Ray( start, end ).Radius( Titanfall2TripwireRules.FlightRadius )
+			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger", "projectile" );
 		if ( OwnerTitan.IsValid() ) trace = trace.IgnoreGameObjectHierarchy( OwnerTitan.GameObject );
+		if ( Group is not null )
+			foreach ( var sibling in Group )
+				if ( sibling.IsValid() ) trace = trace.IgnoreGameObjectHierarchy( sibling.GameObject );
 		var hit = Titanfall2CollisionQueries.Run( trace, Titanfall2TraceMask.Grenade );
-		if ( !hit.StartedSolid && Titanfall2TitanDefense.TryFind( Scene, start, hit.EndPosition, 6f, Attacker, out _, out var shieldPoint, out var shieldNormal ) )
+		if ( !hit.StartedSolid && Titanfall2TitanDefense.TryFind( Scene, start, hit.EndPosition, Titanfall2TripwireRules.FlightRadius, Attacker, out _, out var shieldPoint, out var shieldNormal ) )
 		{
 			WorldPosition = shieldPoint + shieldNormal * 8f;
 			Velocity = -Velocity * 0.25f;
 			return;
 		}
-		if ( hit.Hit || hit.StartedSolid )
+		Velocity += gravity * dt;
+		if ( !hit.Hit && !hit.StartedSolid ) { WorldPosition = end; return; }
+		// An embedded projectile has no valid planting contact; never turn it into a stacked mine.
+		if ( hit.StartedSolid ) { GameObject.Destroy(); return; }
+		WorldPosition = hit.EndPosition + hit.Normal * Titanfall2TripwireRules.FlightRadius;
+		var hitActor = hit.GameObject?.GetComponentInParent<Component.IDamageable>() is not null
+			|| hit.GameObject?.GetComponentInParent<PlayerController>() is not null;
+		var movablePhysics = hit.GameObject?.GetComponentInParent<Rigidbody>() is { MotionEnabled: true };
+		if ( !Titanfall2TripwireRules.CanPlant( hit.StartedSolid, hitActor, movablePhysics, hit.Normal.z ) )
 		{
-			var normal = hit.Normal.LengthSquared > 0.25f ? hit.Normal.Normal : Vector3.Up;
-			WorldPosition = hit.EndPosition;
-			WorldRotation = Titanfall2TetherRules.AlignUpToSurface( normal, WorldRotation );
-			Velocity = Vector3.Zero;
-			Planted = true;
-			_armed = ArmDelay;
-			_expiry = Lifetime;
+			if ( _bounceCount++ >= Titanfall2TripwireRules.MaxBounces ) { GameObject.Destroy(); return; }
+			Velocity = Titanfall2Projectile.BounceVelocity( Velocity, hit.Normal );
 			return;
 		}
-		WorldPosition = end;
-		Velocity += gravity * dt;
+		WorldRotation = Titanfall2TetherRules.AlignUpToSurface( hit.Normal, WorldRotation );
+		Velocity = Vector3.Zero;
+		Planted = true;
+		GameObject.Tags.Remove( "projectile" );
+		_plantSurface = hit.GameObject;
+		if ( _plantSurface.IsValid() ) _plantSurfaceLocal = _plantSurface.WorldTransform.ToLocal( WorldTransform );
+		_armed = ArmDelay;
+		_expiry = Lifetime;
 	}
 
 	static float DistanceToSegment( Vector3 point, Vector3 a, Vector3 b )

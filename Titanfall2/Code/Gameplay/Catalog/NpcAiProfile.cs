@@ -109,6 +109,8 @@ internal sealed record Titanfall2NpcWeaponAiProfile : Titanfall2NpcAiValues
 internal sealed record Titanfall2NpcAiProfile : Titanfall2NpcAiValues
 {
 	internal string SettingsName { get; init; } = "";
+	internal string FootstepType => Text( "footstep_type" );
+	internal string FootstepTypeSource => ValueSource( "footstep_type" );
 	internal Titanfall2NpcAiMode Mode { get; init; }
 	internal string BehaviorSelector { get; init; } = "";
 	internal IReadOnlyDictionary<string, Titanfall2NpcAiSelector[]> Selectors { get; init; }

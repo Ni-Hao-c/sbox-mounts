@@ -60,28 +60,39 @@ public sealed partial class Titanfall2TitanKit
 	[Sync( SyncFlags.FromHost )] public int SharedEnergy { get; private set; } = Titanfall2IonEnergy.Maximum;
 	[Sync( SyncFlags.FromHost )] public float IonZoomFraction { get; private set; }
 	public int SharedEnergyMaximum => Titanfall2IonEnergy.Maximum;
-	public bool IonVortexActive => Kit == Chassis.Ion && GuardRemaining > 0;
-	internal Titanfall2TitanActionLocks ActionLocks
+	[Sync( SyncFlags.FromHost )] internal int HudEnergyNeeded { get; private set; }
+	[Sync( SyncFlags.FromHost )] internal double HudEnergyNeededAt { get; private set; } = -1;
+
+	void NoteEnergyShortfall( int cost )
 	{
-		get
-		{
-			var core = Actor.IsValid() ? Actor.GetComponent<Titanfall2TitanCore>() : null;
-			return Titanfall2TitanActionRules.Evaluate(
-				Kit,
-				IonVortexActive,
-				IonZoomFraction,
-				DefenseVolumeActive,
-				RoninBlocking,
-				IsPhasing,
-				RoninArcWavePresenting,
-				IsLegionPowerShotCharging,
-				IsAimZoomCharging,
-				IsRearmActive,
-				MeleeActionRemaining > 0f,
-				core is { BlocksPrimary: true },
-				core is { SwordCoreActive: true },
-				IsLegionAmmoSwapping );
-		}
+		HudEnergyNeeded = cost;
+		HudEnergyNeededAt = Time.NowDouble;
+	}
+
+	public bool IonVortexActive => Kit == Chassis.Ion && GuardRemaining > 0;
+	internal Titanfall2TitanActionLocks ActionLocks => EvaluateActionLocks( RoninArcWavePresenting );
+
+	Titanfall2TitanActionLocks EvaluateActionLocks( bool roninArcWavePresenting )
+	{
+		var core = Actor.IsValid() ? Actor.GetComponent<Titanfall2TitanCore>() : null;
+		return Titanfall2TitanActionRules.Evaluate(
+			Kit,
+			IonVortexActive,
+			IonZoomFraction,
+			DefenseVolumeActive,
+			RoninBlocking,
+			IsPhasing,
+			roninArcWavePresenting,
+			IsLegionPowerShotCharging,
+			IsAimZoomCharging,
+			IsRearmActive,
+			MeleeActionRemaining > 0f,
+			core is { BlocksPrimary: true },
+			core is { SwordCoreActive: true },
+			IsLegionAmmoSwapping,
+			OffhandPhase != Titanfall2TitanOffhandPhase.Idle,
+			OffhandKeepsPrimaryInHand,
+			AiBlocksPrimary );
 	}
 	public bool BlocksTitanPrimary => ActionLocks.BlocksPrimaryFire;
 	public bool CanIonLaser => Kit == Chassis.Ion && !IonVortexActive && OffenseRemaining <= 0
@@ -143,8 +154,13 @@ public sealed partial class Titanfall2TitanKit
 
 	bool TryStartIonVortex( Ray aim )
 	{
-		if ( !Ready || !ValidAim( aim ) || DefenseVolumeActive || IonData() is null || SharedEnergy < 100
-			|| ActionLocks.BlocksDefense ) return false;
+		const int minimumRaiseEnergy = 100;
+		if ( !Ready || !ValidAim( aim ) || DefenseVolumeActive || IonData() is null || ActionLocks.BlocksDefense ) return false;
+		if ( SharedEnergy < minimumRaiseEnergy )
+		{
+			NoteEnergyShortfall( minimumRaiseEnergy );
+			return false;
+		}
 		if ( ActiveCharge == Titanfall2TitanChargeKind.IonLaserShot ) CancelCharge();
 		// Retail ApplyActivationCost adjusts charge fraction, not shared energy.
 		// With charge_time=-1/cooldown_time=0, native getter returns 0: no invented 50-point fee.
@@ -165,6 +181,7 @@ public sealed partial class Titanfall2TitanKit
 		if ( !Ready || BlocksTitanPrimary || IonData() is not { } data ) return false;
 		var ads = piloted && IonZoomFraction >= 1;
 		var split = ads && _ionEnergy.Spend( data.SplitCost );
+		if ( ads && !split ) NoteEnergyShortfall( data.SplitCost );
 		SharedEnergy = _ionEnergy.Count;
 		shot = new( true, split ? 3 : 1, ads, piloted );
 		return true;

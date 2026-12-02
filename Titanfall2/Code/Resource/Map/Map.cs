@@ -47,6 +47,8 @@ partial class MapLoader(
 		_cachedWorldBuild = null;
 		_worldPhysics.Clear();
 		_materialPrefetch = null;
+		_timedWorldMaterials = null;
+		_slowestFirstRequest = null;
 		_environmentEntities = null;
 		_externalEnvironmentEntities = null;
 	}
@@ -337,6 +339,8 @@ partial class MapLoader(
 			RpakTexturesCreated = textureEnd.Created - textureStart.Created,
 			RpakTextureBytesUploaded = textureEnd.UploadedBytes - textureStart.UploadedBytes,
 			RpakTextureFailures = textureEnd.Failed - textureStart.Failed,
+			BuildFirstWorldMaterialRequests = _timedWorldMaterials?.Count,
+			BuildSlowestFirstWorldMaterialRequest = _slowestFirstRequest,
 			Prefetch = _materialPrefetch?.GetStatistics()
 		};
 		Log.Info( $"Titanfall 2 import statistics: {System.Text.Json.JsonSerializer.Serialize( LastBuildStatistics )}" );

@@ -48,6 +48,8 @@ public partial class Titanfall2Mount : BaseGameMount
 
 	protected override Task Mount( MountContext context )
 	{
+		var timer = Titanfall2Options.GetBool( "SBOX_TITANFALL2_LOAD_TIMINGS", false )
+			? System.Diagnostics.Stopwatch.StartNew() : null;
 		BeginMountSession();
 		Titanfall2GraphicsSettings.Connect();
 		ResetMapSceneLeases();
@@ -56,8 +58,10 @@ public partial class Titanfall2Mount : BaseGameMount
 		var profile = Titanfall2Options.Get( "SBOX_TITANFALL2_NORTHSTAR_PROFILE" );
 		if ( profile is null && Titanfall2Storage.DirectoryExists( Path.Combine( _root, "R2Northstar" ) ) ) profile = "R2Northstar";
 		if ( !string.IsNullOrWhiteSpace( profile ) ) profile = Titanfall2Storage.Normalize( Path.Combine( _root, profile ) );
+		var discoveryStart = timer?.Elapsed.TotalMilliseconds ?? 0;
 		var snapshot = Titanfall2ContentDiscovery.Build( _root, string.IsNullOrWhiteSpace( profile ) ? null : profile,
 			Titanfall2Options.Get( "SBOX_TITANFALL2_NORTHSTAR_MAP" ) );
+		var discoveryEnd = timer?.Elapsed.TotalMilliseconds ?? 0;
 		if ( _sessionContentRevision is not null && _sessionContentRevision != snapshot.Revision )
 			throw new InvalidOperationException( "Titanfall 2 content changed; restart the engine to apply a new Northstar profile or source revision." );
 		_sessionContentRevision = snapshot.Revision;
@@ -66,10 +70,17 @@ public partial class Titanfall2Mount : BaseGameMount
 		_contentFingerprint = Titanfall2ProcessedCache.Key( $"{Titanfall2BuildIdentity.VersionId}|{snapshot.Revision}" );
 		MountContentResources( context, registered, snapshot );
 		RegisterSkyMaterial( context, registered );
+		var registrationEnd = timer?.Elapsed.TotalMilliseconds ?? 0;
 		MountMilesSounds( context, registered );
+		var audioEnd = timer?.Elapsed.TotalMilliseconds ?? 0;
 		Log.Info( $"Titanfall 2 content snapshot {_contentSnapshot.Revision}: {_contentSnapshot.Entries.Count} entries, {_contentSnapshot.Winners.Count} winners." );
 		foreach ( var diagnostic in _contentSnapshot.Diagnostics ) Log.Warning( diagnostic );
 		IsMounted = true;
+		if ( timer is not null )
+		{
+			Log.Info( $"Titanfall 2 mount timings (ms): total={timer.Elapsed.TotalMilliseconds:F2}, setup={discoveryStart:F2}, "
+				+ $"discovery={discoveryEnd - discoveryStart:F2}, registration={registrationEnd - discoveryEnd:F2}, audio={audioEnd - registrationEnd:F2}." );
+		}
 		return Task.CompletedTask;
 	}
 
@@ -102,7 +113,6 @@ public partial class Titanfall2Mount : BaseGameMount
 	{
 		EndMountSession();
 		ClearUiAtlasCache();
-		ClearWeaponUiLayouts();
 		ResetWeaponFonts();
 		_mapPreviewImages.Clear();
 		_mapPreviewNames.Clear();

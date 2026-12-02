@@ -96,9 +96,14 @@ public sealed partial class Titanfall2Weapon : BaseCombatWeapon, ITitanfall2Weap
 		&& _parkourState is not { Equipped: true, CombatBusy: true }
 		&& base.WantsSecondaryAttack();
 
+	SceneTrace CreateBulletTrace( Ray ray, float distance, float radius )
+		=> base.BulletTrace( ray, distance, radius ).UseHitPosition().WithoutTags( "trigger", "projectile" );
+
 	protected override SceneTrace BulletTrace( Ray ray, float distance, float radius )
-		=> Titanfall2CollisionQueries.SelectTrace( base.BulletTrace( ray, distance, radius )
-			.UseHitPosition().WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
+		=> Titanfall2CollisionQueries.SelectTrace( CreateBulletTrace( ray, distance, radius ), Titanfall2TraceMask.Shot );
+
+	SceneTraceResult TraceBullet( Ray ray, float distance, float radius )
+		=> Titanfall2CollisionQueries.Run( CreateBulletTrace( ray, distance, radius ), Titanfall2TraceMask.Shot );
 
 	public override void PrimaryAttack()
 	{

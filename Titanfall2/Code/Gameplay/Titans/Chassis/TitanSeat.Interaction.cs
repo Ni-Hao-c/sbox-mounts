@@ -213,7 +213,7 @@ public sealed partial class Titanfall2TitanSeat
 		}
 		if ( !IsDisembarking || TransitionElapsed < TransitionDuration ) return;
 		var pilot = _transitionPilot;
-		EndBoardingAnimation();
+		CompleteBoardingAnimation();
 		if ( !FinishDisembark( pilot, emergency: false, _disembarkLook ) )
 			SetMessage( "出口受阻 · 已恢复驾驶", 3 );
 	}
@@ -229,6 +229,12 @@ public sealed partial class Titanfall2TitanSeat
 	{
 		SeatSerial++;
 		EndSession( stopLocomotion: true );
+	}
+
+	void CompleteBoardingAnimation()
+	{
+		_interactionPresentation?.Complete();
+		EndBoardingAnimation();
 	}
 
 	void EndBoardingAnimation()

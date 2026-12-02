@@ -39,7 +39,10 @@ internal static class Titanfall2TitanActionRules
 		bool isMeleeActionActive,
 		bool coreBlocksPrimary,
 		bool swordCoreActive,
-		bool isLegionAmmoSwapping = false )
+		bool isLegionAmmoSwapping = false,
+		bool isFiniteOffhandActive = false,
+		bool offhandKeepsPrimaryInHand = true,
+		bool aiBlocksPrimary = false )
 	{
 		var blockingCore = coreBlocksPrimary && !swordCoreActive;
 		var ionZoomTransition = kit == Chassis.Ion && ionZoomFraction is > 0f and < 1f;
@@ -50,7 +53,7 @@ internal static class Titanfall2TitanActionRules
 		var roninLock = kit == Chassis.Ronin && (roninBlocking || isPhasing || roninArcWavePresenting);
 		var monarchRearm = kit == Chassis.Monarch && isMonarchRearmActive;
 
-		var blocksFire = blockingCore
+		var blocksFire = aiBlocksPrimary || isFiniteOffhandActive || blockingCore
 			|| ionShield
 			|| ionZoomTransition
 			|| scorchShield
@@ -63,7 +66,7 @@ internal static class Titanfall2TitanActionRules
 
 		var blocksReload = blocksFire;
 
-		var blocksAds = blockingCore
+		var blocksAds = isFiniteOffhandActive || blockingCore
 			|| ionShield
 			|| scorchShield
 			|| roninLock
@@ -71,10 +74,10 @@ internal static class Titanfall2TitanActionRules
 			|| monarchRearm
 			|| isMeleeActionActive;
 
-		var holstersPrimary = isMeleeActionActive
+		var holstersPrimary = (isFiniteOffhandActive && !offhandKeepsPrimaryInHand) || isMeleeActionActive
 			|| (kit == Chassis.Ronin && (roninBlocking || roninArcWavePresenting));
 
-		var blocksOffense = blockingCore
+		var blocksOffense = isFiniteOffhandActive || blockingCore
 			|| isPhasing
 			|| ionShield
 			|| scorchShield
@@ -84,13 +87,13 @@ internal static class Titanfall2TitanActionRules
 			|| (kit == Chassis.Ronin && (roninBlocking || roninArcWavePresenting));
 
 		// Retail Ronin tech: Sword Block remains usable during Phase Dash and Sword Core.
-		var blocksDefense = blockingCore
+		var blocksDefense = isFiniteOffhandActive || blockingCore
 			|| (isPhasing && kit != Chassis.Ronin)
 			|| monarchRearm
 			|| isMeleeActionActive
 			|| (kit == Chassis.Ronin && roninArcWavePresenting);
 
-		var blocksUtility = blockingCore
+		var blocksUtility = isFiniteOffhandActive || blockingCore
 			|| isPhasing
 			|| ionShield
 			|| scorchShield
@@ -99,7 +102,7 @@ internal static class Titanfall2TitanActionRules
 			|| isMeleeActionActive;
 
 		// Retail cancel tech: Ion Laser Shot / Monarch Energy Siphon hold-charge does not block melee.
-		var blocksMelee = blockingCore
+		var blocksMelee = isFiniteOffhandActive || blockingCore
 			|| isPhasing
 			|| isLegionPowerShotCharging
 			|| legionShield

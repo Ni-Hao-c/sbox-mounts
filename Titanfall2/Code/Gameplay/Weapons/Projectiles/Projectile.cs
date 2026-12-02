@@ -428,8 +428,9 @@ public sealed partial class Titanfall2Projectile : Component
 			TagTitanWeaponDamage( tags );
 			if ( collision is { } hit )
 			{
-				damage *= Titanfall2HostDamage.ResolveCritMultiplier( hit, Settings.CritScale );
-				Titanfall2HostDamage.ShootBullet( hit, damage, 0, _attacker, _weapon, tags );
+				var critMultiplier = Titanfall2HostDamage.ResolveCritMultiplier( hit, Settings.CritScale );
+				damage *= critMultiplier;
+				Titanfall2HostDamage.ShootBullet( hit, damage, 0, _attacker, _weapon, tags, critical: critMultiplier > 1f );
 				// Retail mp_titanweapon_sniper.nut:79-85: Plasma Railgun charge-scaled Titan knockback impulse.
 				if ( direct is Titanfall2Npc hitTitan && hitTitan.IsTitan && !hitTitan.Dead
 					&& Settings.TrailEffect?.StartsWith( "P_titan_sniper", StringComparison.OrdinalIgnoreCase ) == true )

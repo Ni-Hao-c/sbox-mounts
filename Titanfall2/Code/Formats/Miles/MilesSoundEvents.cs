@@ -60,9 +60,10 @@ sealed class MilesSoundEventCatalog
 				using var stream = _open();
 				var reader = new Reader( this, stream );
 				var layers = new List<MilesSoundLayer>();
+				var actions = new List<MilesSoundAction>();
 				var path = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 				Append( name, 0 );
-				result = new( name, layers.ToArray() );
+				result = new( name, layers.ToArray(), actions.ToArray() );
 				void Append( string eventName, int depth )
 				{
 					if ( depth >= 16 || !path.Add( eventName ) ) throw new InvalidDataException( "Cyclic or excessively deep Miles event reference." );
@@ -87,21 +88,28 @@ sealed class MilesSoundEventCatalog
 									throw new InvalidDataException( "Unsupported cross-bank Miles event reference." );
 								Append( reference[prefix.Length..], depth + 1 );
 							}
+							else if ( type == 2 )
+							{
+								if ( actions.Count >= 256 ) throw new InvalidDataException( "Miles event action limit exceeded." );
+								actions.Add( reader.StopAction( data ) );
+							}
 							else
 							{
 								// Do not partially play an event with unknown commands.
 								if ( type != 0 || size < 140 ) throw new InvalidDataException( $"Unsupported Miles action {type}." );
-								if ( layers.Count >= 256 ) throw new InvalidDataException( "Miles event layer limit exceeded." );
+								if ( actions.Count >= 256 ) throw new InvalidDataException( "Miles event action limit exceeded." );
 								var flags = U32( data, 136 );
 								MilesSoundValue Value( int offset, uint flag ) => (flags & flag) != 0
 									? new( 0, reader.Curve( U32( data, offset ) ) ) : new( F32( data, offset ), null );
 								var pitchRatio = F32( data, 28 ) is > 0 and var pr ? pr : 1f;
 								var distBase = F32( data, 32 ) is > 0 and var db ? db : 1f;
 								var distMul = (flags & 0x200) != 0 || F32( data, 104 ) <= 0 ? 1f : F32( data, 104 );
-								layers.Add( new( reader.Choice( U32( data, 60 ) ), Value( 92, 1 ), Value( 88, 4 ),
+								var layer = new MilesSoundLayer( reader.Choice( U32( data, 60 ) ), Value( 92, 1 ), Value( 88, 4 ),
 									Value( 84, 32 ), reader.Curve( U32( data, 40 ) ), F32( data, 24 ), F32( data, 8 ),
 									F32( data, 12 ), F32( data, 16 ), U16( data, 56 ), F32( data, 4 ),
-									pitchRatio, distBase * distMul, Value( 108, 8 ) ) );
+									pitchRatio, distBase * distMul, Value( 108, 8 ), reader.VolumeEnvelope( data ), Value( 112, 16 ) );
+								layers.Add( layer );
+								actions.Add( new MilesSoundPlayAction( _bankName, eventName, layer ) );
 							}
 							address += size;
 							if ( (header[0] & 16) != 0 ) return;
@@ -146,10 +154,40 @@ sealed class MilesSoundEventCatalog
 			if ( end < 0 ) throw new InvalidDataException( "Unterminated Miles source name." );
 			return Encoding.UTF8.GetString( data, 0, end );
 		}
-		internal MilesSoundCurve Curve( uint offset )
+		internal MilesSoundStopAction StopAction( byte[] action )
+		{
+			const uint ExactEventName = 0x40;
+			if ( action.Length != 24 || U16( action, 2 ) != 0 || U32( action, 8 ) != ExactEventName
+				|| U32( action, 12 ) != 0 || U32( action, 20 ) != 0 )
+				throw new InvalidDataException( "Unsupported Miles action 2 routing or operation." );
+			var target = String( U32( action, 4 ) );
+			var prefix = owner._bankName + "/";
+			if ( !target.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) || target.Length == prefix.Length
+				|| target[prefix.Length..].Contains( '/' ) || target.Any( char.IsControl ) )
+				throw new InvalidDataException( "Unsupported Miles action 2 event target: " + target );
+			var fade = F32( action, 16 );
+			if ( fade < 0 && fade != -1f ) throw new InvalidDataException( "Invalid Miles action 2 fade time." );
+			// 0x18002B4C0 routes exact bank/event; 0x18002B0D0 uses the target fade for -1.
+			return new( owner._bankName, target[prefix.Length..], fade == -1f ? null : fade );
+		}
+		internal MilesSoundEnvelope VolumeEnvelope( byte[] action )
+		{
+			var offset = U32( action, 36 );
+			if ( offset == uint.MaxValue ) return null;
+			var clock = (MilesSoundEnvelopeClock)action[126];
+			if ( clock is not (MilesSoundEnvelopeClock.SampleFraction or MilesSoundEnvelopeClock.ElapsedSeconds) )
+				throw new InvalidDataException( $"Unsupported Miles volume envelope clock {action[126]}." );
+			// Retail voice update 0x18001C381: +125 stops strictly after the final point.
+			return new( Curve( offset, requiresController: false ), clock, action[125] != 0 );
+		}
+		internal MilesSoundCurve Curve( uint offset, bool requiresController = true )
 		{
 			if ( offset == uint.MaxValue ) return null;
-			if ( _curves.TryGetValue( offset, out var curve ) ) return curve;
+			if ( _curves.TryGetValue( offset, out var curve ) )
+			{
+				if ( requiresController && curve.Controller is null ) throw new InvalidDataException( "Miles controller curve has no controller." );
+				return curve;
+			}
 			var at = owner._curves + (long)offset;
 			var header = Bytes( at, 8, owner._curves, owner._nodes );
 			var count = header[0];
@@ -162,7 +200,10 @@ sealed class MilesSoundEventCatalog
 				var row = 8 + count * 4 + i * 20;
 				return new MilesSoundCurve.Segment( F32( data, row ), F32( data, row + 4 ), F32( data, row + 8 ), F32( data, row + 12 ), data[row + 16], data[row + 17], data[row + 18] );
 			} ).ToArray();
-			return _curves[offset] = new( String( U32( header, 4 ) ), points, segments );
+			var controllerOffset = U32( header, 4 );
+			if ( requiresController && controllerOffset == uint.MaxValue ) throw new InvalidDataException( "Miles controller curve has no controller." );
+			var controller = controllerOffset == uint.MaxValue ? null : String( controllerOffset );
+			return _curves[offset] = new( controller, points, segments );
 		}
 		internal MilesSoundChoice Choice( uint baseOffset, uint offset = 0, int depth = 0 )
 		{
@@ -187,10 +228,16 @@ sealed class MilesSoundEventCatalog
 	}
 }
 
-sealed record MilesSoundEvent( string Name, MilesSoundLayer[] Layers );
+sealed record MilesSoundEvent( string Name, MilesSoundLayer[] Layers, MilesSoundAction[] Actions = null );
+abstract record MilesSoundAction;
+sealed record MilesSoundPlayAction( string Bank, string EventName, MilesSoundLayer Layer ) : MilesSoundAction;
+sealed record MilesSoundStopAction( string Bank, string EventName, float? FadeOutMilliseconds ) : MilesSoundAction;
 sealed record MilesSoundLayer( MilesSoundChoice Choice, MilesSoundValue Volume, MilesSoundValue Pitch,
 	MilesSoundValue Delay, MilesSoundCurve Distance, float Gain, float VolumeRandom, float PitchRandom, float DelayRandom,
-	int Repeats, float Priority, float PitchRatio = 1f, float DistanceScale = 1f, MilesSoundValue FadeIn = default );
+	int Repeats, float Priority, float PitchRatio = 1f, float DistanceScale = 1f, MilesSoundValue FadeIn = default,
+	MilesSoundEnvelope VolumeEnvelope = null, MilesSoundValue FadeOut = default );
+enum MilesSoundEnvelopeClock { SampleFraction, ElapsedSeconds }
+sealed record MilesSoundEnvelope( MilesSoundCurve Curve, MilesSoundEnvelopeClock Clock, bool StopAtEnd );
 readonly record struct MilesSoundValue( float Constant, MilesSoundCurve Curve )
 {
 	internal float Evaluate( MilesSoundContext context ) => Curve?.Evaluate( context.Value( Curve.Controller ) ) ?? Constant;

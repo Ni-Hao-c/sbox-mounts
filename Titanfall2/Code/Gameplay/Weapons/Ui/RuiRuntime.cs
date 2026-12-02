@@ -14,8 +14,13 @@ internal sealed class Titanfall2RuiState
 	internal readonly byte[] Data;
 	internal readonly Vector2[] Sizes;
 	readonly List<string> _images = [];
-	readonly List<string> _strings = [];
+	readonly Dictionary<int, string> _strings = new();
 	internal float Time;
+	internal Vector2 ProjectedPosition;
+	internal Vector3 ViewOrigin;
+	internal string OffhandLabel;
+	internal readonly Titanfall2RuiRenderer.Placed[] Placed;
+	internal readonly HashSet<string> ReadyImages = new( StringComparer.OrdinalIgnoreCase );
 
 	static Dictionary<string, string> _english;
 	static string _englishRevision;
@@ -27,6 +32,7 @@ internal sealed class Titanfall2RuiState
 		Data = new byte[Math.Max( asset.DataSize, asset.Defaults.Length )];
 		asset.Defaults.CopyTo( Data, 0 );
 		Sizes = new Vector2[asset.Transforms.Length];
+		Placed = new Titanfall2RuiRenderer.Placed[asset.Transforms.Length];
 	}
 
 	internal float F( int at ) =>
@@ -71,21 +77,24 @@ internal sealed class Titanfall2RuiState
 		I( at, index + 1 );
 	}
 
+	// The native image job returns immediately for a 0xffffffff primary image handle.
+	internal bool HasNullImageHandle( int at ) => I( at ) == -1;
+
 	internal string ImageAt( int at ) =>
 		I( at ) is var i and > 0 && i <= _images.Count ? _images[i - 1] : null;
 
 	internal void Text( int at, string text )
 	{
-		var index = _strings.IndexOf( text );
-		if ( index < 0 ) { _strings.Add( text ); index = _strings.Count - 1; }
-		I( at, index + 1 );
-		if ( _strings.Count > 64 ) _strings.RemoveRange( 0, 32 );
+		text ??= "";
+		var handle = at + 1;
+		_strings[handle] = text;
+		I( at, handle );
+		PrimaryText = text;
 	}
 
-	internal string TextAt( int at ) =>
-		I( at ) is var i and > 0 && i <= _strings.Count ? _strings[i - 1] : "";
+	internal string TextAt( int at ) => _strings.GetValueOrDefault( I( at ) ) ?? "";
 
-	internal string PrimaryText => _strings.Count > 0 ? _strings[^1] : null;
+	internal string PrimaryText { get; private set; }
 
 	internal void Size( int transform, float width, float height )
 	{
@@ -145,10 +154,57 @@ internal sealed class Titanfall2RuiState
 /// </summary>
 internal static class Titanfall2RuiRenderer
 {
-	readonly record struct Placed( Rect Rect, float Turns, Vector2 Pivot );
+	internal readonly record struct Placed( Rect Rect, float Turns )
+	{
+		internal Vector2 Point( Vector2 anchor ) => Rect.Position + Rotate( anchor * Rect.Size, Turns );
+
+		internal Placed Turn( float turns, Vector2 pivot ) =>
+			new( new Rect( Point( pivot ) - Rotate( pivot * Rect.Size, Turns + turns ), Rect.Size ), Turns + turns );
+	}
+
+	static Vector2 Rotate( Vector2 point, float turns )
+	{
+		if ( turns == 0 ) return point;
+		var angle = turns * MathF.Tau;
+		var sin = MathF.Sin( angle );
+		var cos = MathF.Cos( angle );
+		return new( cos * point.x - sin * point.y, sin * point.x + cos * point.y );
+	}
 
 	static bool _linear;
 	internal static float PixelScale { get; private set; } = 1f;
+
+	internal static void Place( Titanfall2RuiState state )
+	{
+		var asset = state.Asset;
+		var rects = state.Placed;
+		var canvas = new Placed( new Rect( Vector2.Zero, asset.Size ), 0 );
+		var rotation = 0;
+		for ( var t = 0; t <= rects.Length; t++ )
+		{
+			while ( rotation < asset.Rotations.Length && asset.Rotations[rotation].BeforeTransform == t )
+			{
+				var r = asset.Rotations[rotation++];
+				if ( r.Transform < t ) rects[r.Transform] = rects[r.Transform].Turn( state.F( r.Turns ), new( state.F( r.PivotX ), state.F( r.PivotY ) ) );
+			}
+			if ( t == rects.Length ) break;
+			if ( asset.Transforms[t] is not { } tf ) { rects[t] = canvas; continue; }
+			var w = tf.Words;
+			var parent = w[0] < t ? rects[w[0]] : canvas;
+			var anchor = parent.Point( new( state.F( w[1] ), state.F( w[2] ) ) );
+			if ( tf.Kind == 7 )
+			{
+				var other = w[3] < t ? rects[w[3]] : canvas;
+				var end = other.Point( new( state.F( w[4] ), state.F( w[5] ) ) );
+				var min = Vector2.Min( anchor, end );
+				rects[t] = new( new Rect( min, Vector2.Max( anchor, end ) - min ), 0 );
+				continue;
+			}
+			var size = state.Sizes[t];
+			var align = new Vector2( state.F( w[3] ), state.F( w[4] ) ) * size;
+			rects[t] = new( new Rect( anchor - Rotate( align, parent.Turns ), size ), parent.Turns );
+		}
+	}
 
 	internal static void Draw( Painter painter, Titanfall2RuiState state, Rect target, bool linear = false )
 	{
@@ -156,37 +212,8 @@ internal static class Titanfall2RuiRenderer
 		var asset = state.Asset;
 		var scale = target.Size / asset.Size;
 		PixelScale = Math.Max( scale.x, scale.y );
-
-		var rects = new Placed[asset.Transforms.Length];
-		var canvas = new Placed( new Rect( 0, 0, asset.Size.x, asset.Size.y ), 0, new Vector2( 0.5f ) );
-
-		Vector2 Point( int parent, int x, int y )
-		{
-			var r = parent > 2 && parent < rects.Length ? rects[parent].Rect : canvas.Rect;
-			return r.Position + new Vector2( state.F( x ), state.F( y ) ) * r.Size;
-		}
-
-		for ( var t = 0; t < rects.Length; t++ )
-		{
-			if ( asset.Transforms[t] is not { } tf ) { rects[t] = canvas; continue; }
-			var w = tf.Words;
-			if ( tf.Kind == 7 )
-			{
-				var p0 = Point( w[0], w[1], w[2] );
-				var p1 = Point( w[3], w[4], w[5] );
-				rects[t] = new( new Rect( Vector2.Min( p0, p1 ), Vector2.Max( p0, p1 ) - Vector2.Min( p0, p1 ) ), 0, new Vector2( 0.5f ) );
-				continue;
-			}
-			var size = state.Sizes[t];
-			var at = Point( w[0], w[1], w[2] ) - new Vector2( state.F( w[3] ), state.F( w[4] ) ) * size;
-			rects[t] = new( new Rect( at, size ), 0, new Vector2( 0.5f ) );
-		}
-
-		foreach ( var r in asset.Rotations )
-		{
-			if ( r.Transform < rects.Length )
-				rects[r.Transform] = rects[r.Transform] with { Turns = state.F( r.Turns ), Pivot = new( state.F( r.PivotX ), state.F( r.PivotY ) ) };
-		}
+		Place( state );
+		var rects = state.Placed;
 
 		using var scope = painter.Scope();
 		painter.Translate( target.Position );
@@ -199,14 +226,59 @@ internal static class Titanfall2RuiRenderer
 			using var jobScope = painter.Scope();
 			if ( placed.Turns != 0 )
 			{
-				var pivot = placed.Rect.Position + placed.Pivot * placed.Rect.Size;
-				painter.Translate( pivot );
+				painter.Translate( placed.Rect.Position );
 				painter.Rotate( placed.Turns * 360f );
-				painter.Translate( -pivot );
+				painter.Translate( -placed.Rect.Position );
 			}
-			if ( job.Type == 1 ) DrawImage( painter, state, job, placed.Rect );
-			else Titanfall2RuiText.Draw( painter, state, job, placed.Rect );
+			switch ( job.Type )
+			{
+				case 0: Titanfall2RuiText.Draw( painter, state, job, placed.Rect ); break;
+				case 1: DrawImage( painter, state, job, placed.Rect ); break;
+				case 2:
+					if ( Titanfall2RuiRadial.Supports( state, job ) ) Titanfall2RuiRadial.Draw( painter, state, job, placed.Rect );
+					break;
+			}
 		}
+	}
+
+	internal static bool TryCheckArtwork( Titanfall2RuiState state, out string error )
+	{
+		var asset = state.Asset;
+		error = null;
+		if ( asset.Jobs.Length != asset.DeclaredJobs )
+			error = $"decoded {asset.Jobs.Length} of {asset.DeclaredJobs} draw jobs";
+		foreach ( var job in asset.Jobs )
+		{
+			if ( error is not null ) break;
+			var transform = job.Words[1];
+			if ( transform >= asset.Transforms.Length || (transform >= 3 && !asset.Transforms[transform].HasValue) )
+			{
+				error = $"job {job.Offset}: missing transform {transform}";
+				break;
+			}
+			if ( job.Type == 0 )
+			{
+				if ( !Titanfall2RuiText.TryCheckFont( state, job, out error ) ) break;
+				continue;
+			}
+			if ( job.Type == 2 && !Titanfall2RuiRadial.Supports( state, job ) )
+			{
+				error = $"job {job.Offset}: unsupported radial style or image";
+				break;
+			}
+			var imageSlot = job.Words[2];
+			// Scorch alternates four real arcs and four authored invalid-image handles.
+			if ( state.HasNullImageHandle( imageSlot ) ) continue;
+			var image = state.ImageAt( imageSlot );
+			if ( image == "white" || state.ReadyImages.Contains( image ) ) continue;
+			if ( image is null || state.Mount is null || !state.Mount.TryGetUiAtlasImageTexture( image, true, out _ ) )
+			{
+				error = $"job {job.Offset}: missing atlas image {image ?? "(unbound)"}";
+				break;
+			}
+			state.ReadyImages.Add( image );
+		}
+		return error is null;
 	}
 
 	static void DrawImage( Painter painter, Titanfall2RuiState state, Titanfall2RuiAsset.Job job, Rect rect )
@@ -224,6 +296,9 @@ internal static class Titanfall2RuiRenderer
 		var drawn = new Rect( rect.Position + crop0 * rect.Size, (crop1 - crop0) * rect.Size );
 		var a = Vector2.Lerp( uv0, uv1, crop0 );
 		var b = Vector2.Lerp( uv0, uv1, crop1 );
+		// Smart Core's HUD style emits RGB with zero output alpha. Painter's Lighten
+		// uses source-alpha + one; retain texel/tint alpha as the source contribution.
+		if ( !_linear && style is not null && state.F( style[13] ) == 0f ) painter.BlendMode = BlendMode.Lighten;
 		Titanfall2RuiImages.Draw( painter, state.Mount, name, drawn, a, b, color );
 	}
 
@@ -317,6 +392,32 @@ internal static class Titanfall2RuiText
 		var stretch = state.F( style[21] ) is var k and > 0 ? k : 1f;
 		var color = Titanfall2RuiRenderer.Linear( state.F( style[1] ), state.F( style[2] ), state.F( style[3] ), state.F( style[4] ) );
 		return (font, size, stretch, color);
+	}
+
+	internal static bool TryCheckFont( Titanfall2RuiState state, Titanfall2RuiAsset.Job job, out string error )
+	{
+		error = null;
+		var index = job.Words[2] & 0xff;
+		if ( index >= state.Asset.Styles.Length || state.Asset.Styles[index][0] != 0 )
+		{
+			error = $"job {job.Offset}: missing text style {index}";
+			return false;
+		}
+		var style = state.Asset.Styles[index];
+		var text = state.TextAt( job.Words[4] );
+		if ( string.IsNullOrEmpty( text ) || state.F( style[4] ) <= 0.002f ) return true;
+		if ( state.Mount is null || !state.Mount.TryGetWeaponFont( style[15], out var font, out _ ) )
+		{
+			error = $"job {job.Offset}: missing font {style[15]}";
+			return false;
+		}
+		foreach ( var c in text )
+		{
+			if ( font.Data.TryFindGlyph( c, out _ ) ) continue;
+			error = $"job {job.Offset}: font {style[15]} has no glyph U+{(int)c:X4}";
+			return false;
+		}
+		return true;
 	}
 
 	internal static Vector2 Measure( Titanfall2RuiState state, Titanfall2RuiAsset.Job job )

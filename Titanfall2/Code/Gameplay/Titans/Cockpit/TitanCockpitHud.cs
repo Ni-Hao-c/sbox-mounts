@@ -58,8 +58,8 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		_requestedArt.Clear();
 		_tonePips.Clear();
 		_toneWorldPips.Clear();
-		_toneCheckedTarget = null;
-		_toneVisibilityCheck = 0f;
+		_visibleTrackedTarget = false;
+		ResetTrackerSight();
 		_northstarPips.Clear();
 		_sonarMarkers.Clear();
 		_artKit = (Titanfall2TitanKit.Chassis)(-1);
@@ -97,6 +97,7 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		_toneMarker = Panel.Add.Panel( "tone-world-marker" );
 		for ( var i = 0; i < 3; i++ ) _toneWorldPips.Add( _toneMarker.Add.Panel( "tone-pip" ) );
 
+		_retailCrosshair = Panel.AddChild<Titanfall2CockpitCrosshairPanel>( "retail-crosshair" );
 		_reticle = Panel.Add.Panel( "reticle" );
 		BuildPrimaryReticle();
 
@@ -211,6 +212,8 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 			var other => other
 		};
 	}
+	internal static string FormatRuiKeyLabel( string origin ) =>
+		string.IsNullOrWhiteSpace( origin ) ? "" : FormatKeyLabel( origin );
 	static string Key( string action ) => string.IsNullOrWhiteSpace( action ) ? "未绑定" : FormatKeyLabel( Input.GetButtonOrigin( action ) );
 	static void Fill( Panel panel, float value ) { if ( panel.IsValid() ) panel.Style.Width = Length.Percent( Math.Clamp( value, 0, 1 ) * 100 ); }
 	internal static string Remaining( float seconds ) => seconds <= 0 ? "就绪" : $"{MathF.Ceiling( seconds )}s";
@@ -375,9 +378,7 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		UpdateToneWorldMarker( actor, kit );
 	}
 
-	TimeUntil _toneVisibilityCheck;
-	GameObject _toneCheckedTarget;
-	bool _toneTargetVisible;
+	bool _visibleTrackedTarget;
 
 	void UpdateToneWorldMarker( Titanfall2Npc actor, Titanfall2TitanKit kit )
 	{
@@ -397,16 +398,7 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 			_toneMarker.SetClass( "visible", false );
 			return;
 		}
-		if ( _toneVisibilityCheck <= 0f || _toneCheckedTarget != target )
-		{
-			_toneVisibilityCheck = 0.1f;
-			_toneCheckedTarget = target;
-			var hit = Titanfall2CollisionQueries.Run( Scene.Trace.Ray( cam.WorldPosition, Titanfall2Npc.AimAtInternal( target ) )
-				.IgnoreGameObjectHierarchy( actor.GameObject ).IgnoreGameObjectHierarchy( Seat.LocalPilot.GameObject )
-				.WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );
-			_toneTargetVisible = !hit.StartedSolid && (!hit.Hit || hit.GameObject == target || hit.GameObject?.IsDescendant( target ) == true);
-		}
-		var visible = _toneTargetVisible || Scene.GetSystem<Titanfall2SonarRegistry>()?.IsRevealed( target ) == true;
+		var visible = _visibleTrackedTarget && !_retailCrosshair.IsDrawingTracker( target );
 		_toneMarker.SetClass( "visible", visible );
 		if ( !visible ) return;
 		_toneMarker.Style.Left = Length.Percent( screen.x * 100f );
@@ -465,14 +457,15 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		var isTone = kit is { Kit: Titanfall2TitanKit.Chassis.Tone };
 		if ( _toneLocks.IsValid() )
 		{
-			_toneLocks.Style.Display = isTone ? DisplayMode.Flex : DisplayMode.None;
-			if ( isTone )
+			var aimingAtTracked = isTone && _aimTarget.IsValid() && _aimTarget == kit.TrackedTarget;
+			var nativeLocks = aimingAtTracked && kit.TrackerMarks > 0 && !_retailCrosshair.IsDrawingTracker( kit.TrackedTarget );
+			_toneLocks.Style.Display = nativeLocks ? DisplayMode.Flex : DisplayMode.None;
+			if ( nativeLocks )
 			{
-				var aimingAtTracked = _aimTarget.IsValid() && _aimTarget == kit.TrackedTarget;
 				for ( var i = 0; i < _tonePips.Count; i++ )
 				{
-					_tonePips[i].SetClass( "filled", aimingAtTracked && i < kit.TrackerMarks );
-					_tonePips[i].SetClass( "locked", aimingAtTracked && kit.HasTrackerLock );
+					_tonePips[i].SetClass( "filled", i < kit.TrackerMarks );
+					_tonePips[i].SetClass( "locked", kit.HasTrackerLock );
 				}
 			}
 		}
@@ -480,8 +473,9 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		var isIon = kit is { Kit: Titanfall2TitanKit.Chassis.Ion };
 		if ( _ionBar.IsValid() )
 		{
-			_ionBar.Style.Display = isIon ? DisplayMode.Flex : DisplayMode.None;
-			if ( isIon )
+			var nativeMeter = isIon && !_retailCrosshair.IsDrawing( "ion_energy_bar" ) && !_retailCrosshair.IsDrawing( "ion_energy_bar_fd" );
+			_ionBar.Style.Display = nativeMeter ? DisplayMode.Flex : DisplayMode.None;
+			if ( nativeMeter )
 			{
 				Fill( _ionFill, (float)kit.SharedEnergy / MathF.Max( 1, kit.SharedEnergyMaximum ) );
 				_ionBar.SetClass( "low", kit.SharedEnergy < 250 );
@@ -492,7 +486,8 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		var isNorthstar = kit is { Kit: Titanfall2TitanKit.Chassis.Northstar };
 		if ( _northstarCharge.IsValid() )
 		{
-			var showCharge = isNorthstar && (kit.PrimaryZoomFraction > 0.1f || kit.NorthstarChargeFraction > 0.01f);
+			var showCharge = isNorthstar && !_retailCrosshair.IsDrawing( "crosshair_titan_sniper" )
+				&& (kit.PrimaryZoomFraction > 0.1f || kit.NorthstarChargeFraction > 0.01f);
 			_northstarCharge.Style.Display = showCharge ? DisplayMode.Flex : DisplayMode.None;
 			if ( showCharge )
 			{
@@ -542,7 +537,10 @@ public sealed partial class Titanfall2TitanCockpitHud : Titanfall2MountPanelComp
 		}
 		var target = _aimTarget.IsValid() ? _aimTarget.GetComponent<Titanfall2Npc>() : null;
 		var hostile = target is { IsValid: true, Dead: false } && actor.IsHostileToFaction( target.Faction );
-		_reticle.SetClass( "hostile", Titanfall2TitanReticleRules.ShowHostileColor( hostile, _aimDistance, hostileRange ) );
+		var inHostileRange = Titanfall2TitanReticleRules.ShowHostileColor( hostile, _aimDistance, hostileRange );
+		_reticle.SetClass( "hostile", inHostileRange );
+		var ally = target is { IsValid: true, Dead: false } && !hostile && !Titanfall2Npc.IsNeutralFaction( target.Faction );
+		_reticleTeam = inHostileRange ? Titanfall2RuiCrosshair.Enemy : ally ? Titanfall2RuiCrosshair.Ally : Titanfall2RuiCrosshair.Neutral;
 		_target.Text = target is { IsValid: true, Dead: false } ? $"{(hostile ? "敌方" : "友方")} // {target.DisplayName}"
 			+ (kit?.TrackedTarget == target.GameObject ? $"  [{kit.TrackerMarks}/3]" : "") : "";
 	}

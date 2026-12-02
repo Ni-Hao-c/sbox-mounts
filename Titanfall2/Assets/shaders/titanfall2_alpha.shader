@@ -39,12 +39,13 @@ struct PixelInput
 VS
 {
 	#include "common/vertex.hlsl"
+	#include "titanfall2_cockpit_projection.hlsl"
 
 	PixelInput MainVs( VertexInput v )
 	{
 		PixelInput i = ProcessVertex( v );
 		i.vVertexColor *= float4( SrgbGammaToLinear( v.vColor.rgb ), v.vColor.a );
-		return FinalizeVertex( i );
+		return FinalizeTitanfall2CockpitProjection( i );
 	}
 }
 

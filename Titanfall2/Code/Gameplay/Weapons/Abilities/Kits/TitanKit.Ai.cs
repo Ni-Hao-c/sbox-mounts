@@ -46,7 +46,7 @@ public sealed partial class Titanfall2TitanKit
 	bool AiAutonomous => UseAi && Actor.IsValid()
 		&& !(Actor.Seat is { IsValid: true, SeatPosition: { IsValid: true } } seat && (seat.IsOccupied || seat.IsTransitioning));
 	internal bool AiBlocksPrimary => RoninArcWavePresenting
-		|| AiAutonomous && Titanfall2TitanAiRules.BlocksPrimary( AiAction, AiPhase );
+		|| AiAutonomous && Titanfall2TitanAiRules.BlocksPrimary( AiAction, AiPhase, Kit );
 	internal float AiPreferredRangeOverride => !AiAutonomous ? 0 : Titanfall2TitanAiRules.PreferredRange( Kit,
 		Actor.GetComponent<Titanfall2TitanCore>() is { SwordCoreActive: true }, _aiEvasive,
 		AiProfile?.ChaseStopHeavyDistance ?? Titanfall2TacticsRules.PreferredRange( true, Kit, Actor.CombatStyle, Actor.AttackRange ) );
@@ -449,6 +449,7 @@ public sealed partial class Titanfall2TitanKit
 	internal void CancelAiActions( string reason )
 	{
 		if ( !Networking.IsHost || IsProxy ) return;
+		CancelOffhandAction();
 		FinishAiAction( reason ); _rockets = 0; _volleyTarget = null;
 		if ( _aiWasControlling )
 		{

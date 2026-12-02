@@ -39,8 +39,11 @@ internal sealed class Titanfall2GameplayCache
 	readonly Dictionary<string, Titanfall2WeaponAudio> _weaponAudio = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> _missingWeaponEvents = new( StringComparer.OrdinalIgnoreCase );
 
+	internal Titanfall2WeaponUiCache WeaponUi { get; } = new();
+
 	internal void Reset()
 	{
+		WeaponUi.Reset();
 		_pilotSettings = null;
 		_pilotMeleeSettings = null;
 		_defaultOffhandOrdnance = null;

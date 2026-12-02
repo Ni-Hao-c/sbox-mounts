@@ -40,7 +40,7 @@ internal static class Titanfall2HostDamage
 			&& damage.Attacker == receipt.Attacker && damage.Weapon == receipt.Weapon ) receipt.Damage = damage;
 	}
 
-	static void Complete()
+	static void Complete( bool critical = false )
 	{
 		var receipt = _current;
 		if ( receipt is null ) return;
@@ -60,6 +60,8 @@ internal static class Titanfall2HostDamage
 		var lost = (float)Math.Max( 0, receipt.Target.DamageTakenTotal - receipt.DamageTakenBefore - receipt.NestedLoss );
 		for ( var parent = receipt.Parent; parent is not null; parent = parent.Parent )
 			if ( ReferenceEquals( parent.Target, receipt.Target ) ) parent.NestedLoss += lost;
+		if ( critical && lost > 0 && receipt.Damage is not null && receipt.Source.IsValid() )
+			receipt.Source.NoteCriticalHit();
 		if ( receipt.Damage is not null ) Titanfall2TitanCore.CreditDamage( receipt.Target, receipt.Damage, lost, receipt.AvailableHealth );
 	}
 
@@ -131,7 +133,7 @@ internal static class Titanfall2HostDamage
 	}
 
 	internal static SceneTraceResult ShootBullet( SceneTraceResult hit, float damage, float force,
-		GameObject attacker, GameObject weapon, TagSet tags )
+		GameObject attacker, GameObject weapon, TagSet tags, bool critical = false )
 	{
 		if ( !Networking.IsHost ) return hit;
 		var victim = hit.GameObject?.GetComponentInParent<Component.IDamageable>();
@@ -148,7 +150,7 @@ internal static class Titanfall2HostDamage
 		try
 		{
 			var result = BaseCombatWeapon.ShootBullet( hit, damage, force, attacker, weapon, tags );
-			Complete();
+			Complete( critical );
 			return result;
 		}
 		finally { _current = previous; }

@@ -9,11 +9,14 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		internal MilesSoundLayer Layer;
 		internal string Source;
 		internal string EventName;
+		internal string Bank, AuthoredEventName;
 		internal Titanfall2Mount Mount;
 		internal SoundHandle Handle;
 		internal TimeSince Age = 0;
+		internal TimeSince PlaybackAge;
+		internal double SampleDuration;
 		internal float Delay, VolumeRandom, PitchRandom, InitialSeek, MixGain;
-		internal bool FirstPerson, Sustain, Loop, Started;
+		internal bool FirstPerson, Sustain, Loop, Started, Stopping;
 		internal int Remaining;
 	}
 	readonly List<Voice> _voices = [];
@@ -21,6 +24,9 @@ public sealed class Titanfall2SoundEventEmitter : Component
 	Vector3 _localPosition;
 	float _ammoPercent = 100;
 	bool _transient;
+	GameObject _owner;
+	internal GameObject Owner => _owner ?? GameObject;
+	internal void SetOwner( GameObject owner ) => _owner = owner;
 	internal bool HasSustain => _voices.Any( voice => voice.Sustain );
 	internal int VoiceCount => _voices.Count;
 	internal int LoopVoiceCount => _voices.Count( voice => voice.Loop );
@@ -55,29 +61,69 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		}
 		var context = Context( firstPerson );
 		var accepted = false;
-		foreach ( var layer in definition.Layers )
+		if ( definition.Actions is null )
 		{
-			// Native +4 is a priority/culling hint: zero bypasses culling. It
-			// does not mute the low-ammo or other intentionally uncullable layer.
-			if ( _voices.Count >= 192 ) continue;
+			foreach ( var layer in definition.Layers ) AddPlay( layer, null, definition.Name );
+		}
+		else
+		{
+			foreach ( var action in definition.Actions )
+			{
+				if ( action is MilesSoundPlayAction play ) AddPlay( play.Layer, play.Bank, play.EventName );
+				else if ( action is MilesSoundStopAction stop )
+				{
+					StopOwnedEvent( mount, stop );
+					accepted = true;
+				}
+				else throw new InvalidDataException( "Unsupported parsed Miles sound action" );
+			}
+		}
+		return accepted;
+
+		void AddPlay( MilesSoundLayer layer, string bank, string eventName )
+		{
+			// Native +4 is a priority/culling hint; zero does not mute the layer.
+			if ( _voices.Count >= 192 ) return;
 			var source = _selection.Select( layer.Choice );
-			if ( string.IsNullOrEmpty( source ) || skipSource?.Invoke( source ) == true ) continue;
-			var voice = new Voice { Layer = layer, Source = source, EventName = definition.Name, Mount = mount, FirstPerson = firstPerson, Sustain = sustain,
+			if ( string.IsNullOrEmpty( source ) || skipSource?.Invoke( source ) == true ) return;
+			var voice = new Voice { Layer = layer, Source = source, EventName = definition.Name, Bank = bank, AuthoredEventName = eventName,
+				Mount = mount, FirstPerson = firstPerson, Sustain = sustain,
 				Loop = sustain && (loopSource is null || loopSource( source )),
 				Delay = Math.Clamp( (layer.Delay.Evaluate( context, 0, float.MaxValue ) + RandomSigned( layer.DelayRandom )) / 1000f, 0, 10 ),
 				VolumeRandom = RandomSigned( layer.VolumeRandom ), PitchRandom = RandomSigned( layer.PitchRandom ),
 				Remaining = Math.Clamp( layer.Repeats, 1, 8 ), InitialSeek = float.IsFinite( seekSeconds ) ? MathF.Max( 0, seekSeconds ) : 0,
 				MixGain = float.IsFinite( mixGain ) ? Math.Clamp( mixGain, 0f, 4f ) : 0.65f };
-			if ( !UpdateVoice( voice ) ) continue;
+			if ( !UpdateVoice( voice ) ) return;
 			_voices.Add( voice );
 			accepted = true;
 		}
-		return accepted;
+	}
+
+	void StopOwnedEvent( Titanfall2Mount mount, MilesSoundStopAction stop )
+	{
+		foreach ( var emitter in Scene.GetAllComponents<Titanfall2SoundEventEmitter>() )
+			if ( emitter.Owner == Owner ) emitter.StopEvent( mount, stop );
+	}
+
+	void StopEvent( Titanfall2Mount mount, MilesSoundStopAction stop )
+	{
+		for ( var i = _voices.Count - 1; i >= 0; i-- )
+		{
+			var voice = _voices[i];
+			if ( voice.Mount != mount || voice.Stopping
+				|| !string.Equals( voice.Bank, stop.Bank, StringComparison.OrdinalIgnoreCase )
+				|| !string.Equals( voice.AuthoredEventName, stop.EventName, StringComparison.OrdinalIgnoreCase ) ) continue;
+			if ( !voice.Started || !voice.Handle.IsValid() ) { _voices.RemoveAt( i ); continue; }
+			var fadeMilliseconds = stop.FadeOutMilliseconds ?? voice.Layer.FadeOut.Evaluate( Context( voice.FirstPerson ), 0, float.MaxValue );
+			voice.Handle.Stop( MathF.Max( 0, fadeMilliseconds ) / 1000f );
+			voice.Stopping = true;
+		}
 	}
 
 	static float RandomSigned( float range ) => (Random.Shared.NextSingle() * 2 - 1) * MathF.Abs( range );
 	bool UpdateVoice( Voice voice )
 	{
+		if ( voice.Stopping ) return voice.Handle.IsValid() && !voice.Handle.Finished;
 		if ( voice.Age < voice.Delay ) return true;
 		var context = Context( voice.FirstPerson );
 		var layer = voice.Layer;
@@ -97,8 +143,22 @@ public sealed class Titanfall2SoundEventEmitter : Component
 				// Allow cold unprewarmed sources up to LateDecodeWindowSeconds to finish decoding off the main thread.
 				return pending && (voice.Age - voice.Delay) <= LateDecodeWindowSeconds;
 			}
+			if ( layer.VolumeEnvelope?.Clock == MilesSoundEnvelopeClock.SampleFraction )
+			{
+				file.Preload();
+				voice.SampleDuration = file.Duration;
+				if ( voice.SampleDuration <= 0 )
+				{
+					if ( voice.Age - voice.Delay <= LateDecodeWindowSeconds ) return true;
+					Titanfall2Log.Warning( $"Audio envelope requires loaded sample duration: {voice.Source}" );
+					return false;
+				}
+			}
 			var fadeIn = Math.Clamp( layer.FadeIn.Evaluate( context, 0, float.MaxValue ) / 1000f, 0f, 10f );
-			voice.Handle = Sound.PlayFile( file, volume, pitch, 0, fadeIn );
+			var initialEnvelope = Titanfall2SoundEnvelopeRules.Evaluate( layer.VolumeEnvelope, voice.InitialSeek, voice.SampleDuration, 0 );
+			if ( initialEnvelope.Finished ) return false;
+			voice.Handle = Sound.PlayFile( file, volume * initialEnvelope.Gain, pitch, 0, fadeIn );
+			voice.PlaybackAge = 0;
 			voice.Started = true;
 			if ( !voice.Handle.IsValid() ) return false;
 			if ( voice.InitialSeek > 0 ) { voice.Handle.Time = voice.InitialSeek; voice.InitialSeek = 0; }
@@ -117,14 +177,17 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		}
 		// ListenLocal uses an origin-space listener. A world-space muzzle here
 		// would make a local gun pan/attenuate relative to the map's origin.
+		var envelope = Titanfall2SoundEnvelopeRules.Evaluate( layer.VolumeEnvelope, voice.Handle.Time, voice.SampleDuration, voice.PlaybackAge );
+		if ( envelope.Finished ) return false;
 		voice.Handle.Position = voice.FirstPerson ? Vector3.Zero : SourcePosition;
-		voice.Handle.Volume = volume;
+		voice.Handle.Volume = volume * envelope.Gain;
 		voice.Handle.Pitch = pitch;
 		return true;
 	}
 
 	protected override void OnUpdate()
 	{
+		if ( _owner is not null && (!_owner.IsValid() || !_owner.Active) ) StopAll();
 		for ( var i = _voices.Count - 1; i >= 0; i-- )
 			if ( !UpdateVoice( _voices[i] ) ) { _voices[i].Handle?.Stop( 0 ); _voices.RemoveAt( i ); }
 		if ( _transient && _voices.Count == 0 ) GameObject.Destroy();
@@ -134,9 +197,19 @@ public sealed class Titanfall2SoundEventEmitter : Component
 		for ( var i = _voices.Count - 1; i >= 0; i-- )
 			if ( _voices[i].Sustain ) { _voices[i].Handle?.Stop( 0.025f ); _voices.RemoveAt( i ); }
 	}
+	internal void ReleaseWhenFinished()
+	{
+		_transient = true;
+		if ( _voices.Count == 0 ) GameObject.Destroy();
+	}
+
 	internal void StopAll()
 	{
-		foreach ( var voice in _voices ) voice.Handle?.Stop( 0 );
+		foreach ( var voice in _voices )
+		{
+			voice.Handle?.Stop( 0 );
+			if ( voice.Stopping ) voice.Handle?.Dispose();
+		}
 		_voices.Clear();
 	}
 	protected override void OnDisabled() => StopAll();

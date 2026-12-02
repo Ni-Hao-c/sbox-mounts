@@ -41,9 +41,10 @@ public sealed partial class Titanfall2TitanKit
 			Titanfall2GameplayVisuals.PlayViewSound( Scene, Actor.MountIdent, firstPerson, point );
 			if ( kit == Chassis.Legion )
 				Actor.Seat.CockpitView?.QueuePowerShotMuzzle( legionLongRange );
-			else if ( Titanfall2TitanOffhandCatalog.OffenseBurstKind( kit ) is var offhand
+			else if ( kit is not (Chassis.Monarch or Chassis.Ion)
+				&& Titanfall2TitanOffhandCatalog.OffenseBurstKind( kit ) is var offhand
 				&& offhand != Titanfall2TitanOffhandKind.None )
-				Actor.Seat.CockpitView?.TriggerOffhandBurst( offhand, duration: kit is Chassis.Monarch or Chassis.Tone ? 1.25f : 0.85f );
+				Actor.Seat.CockpitView?.TriggerOffhandBurst( offhand, duration: kit == Chassis.Tone ? 1.25f : 0.85f );
 		}
 		else
 		{

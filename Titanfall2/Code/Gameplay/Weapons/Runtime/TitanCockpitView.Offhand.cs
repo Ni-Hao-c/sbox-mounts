@@ -135,6 +135,8 @@ public sealed partial class Titanfall2TitanCockpitView
 			return;
 		}
 
+		if ( UpdateAuthoritativeOffhand( actor, kit ) ) return;
+
 		var coreActiveOrCharging = core.IsValid() && (core.IsCharging || core.IsActive);
 		var guardActive = kit.GuardRemaining > 0f && (kit.Kit != Chassis.Legion || kit.GunShieldHealth > 0f);
 		var sustainedKind = Titanfall2TitanOffhandCatalog.ActiveSustainedKind( kit.Kit, guardActive, kit.RoninBlocking, coreActiveOrCharging );
@@ -342,11 +344,11 @@ public sealed partial class Titanfall2TitanCockpitView
 				if ( fx.IsValid() ) fx.Enabled = visible;
 		} );
 		if ( ready && Seat?.Actor is { IsValid: true } actor )
-			FlushOffhandEffects( actor );
+			FlushOffhandEffects( actor, viewModelCamera );
 		return ready;
 	}
 
-	void FlushOffhandEffects( Titanfall2Npc actor )
+	void FlushOffhandEffects( Titanfall2Npc actor, in Transform viewModelCamera )
 	{
 		if ( _offhandProfile is null || !_offhandRig.IsValid ) return;
 
@@ -363,8 +365,19 @@ public sealed partial class Titanfall2TitanCockpitView
 			_pendingOffhandCustomFx = null;
 			var anchor = ResolveOffhandAttachment( _offhandProfile, _pendingOffhandAlternate );
 			if ( anchor.IsValid() && !string.IsNullOrEmpty( effect ) )
-				Titanfall2RetailWeaponEffects.Spawn( anchor, actor.MountIdent, effect, firstPerson: true, lifetime: 0.65f );
+			{
+				var rotation = ResolveOffhandParticleRotation( effect, anchor.WorldRotation, viewModelCamera.Rotation );
+				var pose = new Transform( anchor.WorldPosition, rotation, anchor.WorldScale );
+				Titanfall2RetailWeaponEffects.Spawn( anchor, actor.MountIdent, effect, firstPerson: true, lifetime: 0.65f, startOverride: pose );
+			}
 		}
+	}
+
+	internal static Rotation ResolveOffhandParticleRotation( string effect, Rotation attachment, Rotation view )
+	{
+		const string shoulderRocketFlash = "wpn_mflash_xo_rocket_shoulder_FP";
+		// This collection emits along view +X; the retail right pod's muzzle +X points sideways.
+		return effect == shoulderRocketFlash ? view : attachment;
 	}
 
 	void SpawnOffhandSustainedFx( Titanfall2Npc actor )
@@ -427,8 +440,9 @@ public sealed partial class Titanfall2TitanCockpitView
 		}
 		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRefractionRenderer>( true ) )
 		{
-			renderer.RenderOptions.Game = false;
-			renderer.RenderOptions.Overlay = true;
+			// Overlay does not populate FrameBufferCopyTexture; keep refraction in the Game pass so it distorts scene color instead of blending black.
+			renderer.RenderOptions.Game = true;
+			renderer.RenderOptions.Overlay = false;
 		}
 		foreach ( var renderer in go.GetComponentsInChildren<Titanfall2ParticleRopeRenderer>( true ) )
 		{
@@ -449,6 +463,7 @@ public sealed partial class Titanfall2TitanCockpitView
 
 	void ClearOffhandVisual( bool clearCache = false )
 	{
+		ResetAuthoritativeOffhand();
 		ClearOffhandSustainedFx();
 		_offhandRig.Destroy();
 		_offhandClips.Clear();

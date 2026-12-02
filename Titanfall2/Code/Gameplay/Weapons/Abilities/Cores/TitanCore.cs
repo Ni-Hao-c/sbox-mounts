@@ -48,6 +48,9 @@ public sealed class Titanfall2TitanCore : Component
 	GameObject _swingAttacker;
 	TimeUntil _smartScan;
 	GameObject _smartTarget;
+	internal bool SmartCoreLocked => UnlimitedAmmo && _smartTarget.IsValid();
+	[Sync( SyncFlags.FromHost )] internal int SmartCoreKills { get; private set; }
+	int _observedKillSerial;
 	readonly Dictionary<GameObject, float> _smartLockTimes = new();
 	int _smartTargetCursor;
 	TimeSince _lastPrimaryShot;
@@ -70,6 +73,8 @@ public sealed class Titanfall2TitanCore : Component
 	float _flightElapsed;
 	int _flightRockets;
 	TimeUntil _flightRocketCooldown;
+	internal bool HudCoreFiring => IsActive && (Kit == Chassis.Tone ? _salvoBursts > 0 && _salvoElapsed < 20f / 12f
+		: Kit == Chassis.Northstar && _flightRockets > 0 && _flightRocketCooldown > 0);
 	bool _smokeGrantedThisCycle;
 
 	internal static bool Supports( Chassis kit ) => Titanfall2TitanChassisCatalog.Get( kit ).CoreSupported;
@@ -212,7 +217,12 @@ public sealed class Titanfall2TitanCore : Component
 			}
 			ApplyPrimaryPresentation();
 		}
-		else if ( Kit == Chassis.Legion ) Actor.PrepareSmartCore( MagazineCapacity );
+		else if ( Kit == Chassis.Legion )
+		{
+			SmartCoreKills = 0;
+			_observedKillSerial = Actor.HitMarkerKillSerial;
+			Actor.PrepareSmartCore( MagazineCapacity );
+		}
 		else if ( Kit == Chassis.Ronin ) Actor.GetComponent<Titanfall2TitanKit>()?.RefreshAllDashes();
 		else if ( Kit == Chassis.Tone ) { _salvoElapsed = 0; _salvoBursts = 0; }
 		else if ( Kit == Chassis.Northstar ) { _flightElapsed = 0; _flightRockets = 0; }
@@ -244,6 +254,12 @@ public sealed class Titanfall2TitanCore : Component
 		}
 		if ( IsActive )
 		{
+			if ( UnlimitedAmmo && Kit == Chassis.Legion && HasPilot )
+			{
+				var kills = Actor.HitMarkerKillSerial - _observedKillSerial;
+				if ( kills > 0 ) SmartCoreKills += kills;
+				_observedKillSerial = Actor.HitMarkerKillSerial;
+			}
 			if ( Kit == Chassis.Ion && _pulse <= 0 ) { _pulse = 0.1f; PulseLaser(); }
 			if ( Kit == Chassis.Tone )
 			{
@@ -822,7 +838,8 @@ public sealed class Titanfall2TitanCore : Component
 			if ( !_beamVisual.IsValid() )
 			{
 				_beamEffect = effect;
-				_beamVisual = new GameObject( Actor.GameObject, false, "TF2 Laser Core" );
+				// The cockpit excludes the actor hierarchy, not the world-space beam.
+				_beamVisual = new GameObject( Scene, false, "TF2 Laser Core" );
 				_beamVisual.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 				_beamVisual.AddComponent<Titanfall2ParticleControlPoints>();
 				var retail = _beamVisual.AddComponent<Titanfall2PlasmaFlight>(); retail.MountIdent = Actor.MountIdent; retail.EffectName = effect;

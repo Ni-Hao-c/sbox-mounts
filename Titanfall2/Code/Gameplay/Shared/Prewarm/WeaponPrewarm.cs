@@ -3,7 +3,7 @@ using System.Threading;
 
 internal enum Titanfall2WeaponPrewarmKind { Event, Sound, Particle, Model, Impact, Decal, ParticleSprite, WeaponUi, FontGlyph, ParticleTexture, InteractionModel, AnimationSkeleton, AnimationClip }
 internal readonly record struct Titanfall2WeaponPrewarmItem( Titanfall2WeaponPrewarmKind Kind, string Name, bool Loop = false, string Variant = null,
-	int Sequence = 0, float FrameRate = 0, int FontId = 0, float FontSize = 0 );
+	int Sequence = 0, float FrameRate = 0, int FontId = 0, float FontSize = 0, string SoundType = null );
 
 internal sealed class Titanfall2WeaponPrewarmRequest
 {
@@ -50,7 +50,7 @@ public partial class Titanfall2Mount
 	internal Titanfall2WeaponPrewarmRequest QueueWeaponPrewarm( IEnumerable<Titanfall2WeaponPrewarmItem> requested )
 	{
 		var items = requested.Distinct().ToArray();
-		var key = string.Join( "\n", items.Select( item => $"{item.Kind}|{item.Loop}|{item.Name}|{item.Variant}|{item.Sequence}|{item.FrameRate}|{item.FontId}|{item.FontSize}" ).Order() );
+		var key = string.Join( "\n", items.Select( item => $"{item.Kind}|{item.Loop}|{item.Name}|{item.Variant}|{item.Sequence}|{item.FrameRate}|{item.FontId}|{item.FontSize}|{item.SoundType}" ).Order() );
 		if ( _weaponPrewarmRequests.TryGetValue( key, out var previous ) ) return previous;
 		// Retain only bounded metadata, never a weapon, scene, emitter or sound handle.
 		if ( _weaponPrewarmRequests.Count >= 128 )
@@ -70,6 +70,7 @@ public partial class Titanfall2Mount
 		_weaponPrewarmCancel = new();
 		foreach ( var request in _weaponPrewarmRequests.Values ) { request.Cancelled = true; request.Pending.Clear(); }
 		_weaponPrewarmRequests.Clear(); _weaponPrewarmQueue.Clear();
+		_gameplayCache.WeaponUi.ClearRequests();
 		_weaponPrewarmedParticles.Clear();
 		_weaponPrewarmMissingSounds.Clear();
 		InteractionResources.Clear();
@@ -136,6 +137,17 @@ public partial class Titanfall2Mount
 		if ( elapsed > request.LargestMainStepMilliseconds ) { request.LargestMainStepMilliseconds = elapsed; request.LargestMainStepKind = kind.ToString(); }
 	}
 
+	static void ExpandInteractionAudio( ModelLoader loader, Titanfall2WeaponPrewarmItem item, Titanfall2WeaponPrewarmRequest request )
+	{
+		foreach ( var evt in loader.GetInteractionEvents( item.Variant ) )
+		{
+			if ( !Titanfall2InteractionAudioRules.TryClassify( evt, out var cue ) || cue.Kind == Titanfall2InteractionAudioKind.Startup ) continue;
+			if ( Titanfall2InteractionAudioRules.TryResolveSound( cue, item.SoundType, out var sound ) )
+				request.Add( new( Titanfall2WeaponPrewarmKind.Event, sound ) );
+			else request.Fail( $"Typed interaction sound has no authored footstep_type: {item.Variant}/{cue.Name}" );
+		}
+	}
+
 	void ExpandWeaponPrewarmItem( Titanfall2WeaponPrewarmItem item, Titanfall2WeaponPrewarmRequest request )
 	{
 		switch ( item.Kind )
@@ -147,11 +159,7 @@ public partial class Titanfall2Mount
 				if ( item.Kind == Titanfall2WeaponPrewarmKind.InteractionModel ) request.ModelsReady++;
 				if ( item.Kind == Titanfall2WeaponPrewarmKind.AnimationClip && item.Name.LastIndexOf( "/animations/", StringComparison.Ordinal ) is var split && split > 0
 					&& GetByPath( item.Name[..split] ) is ModelLoader loader )
-					foreach ( var evt in loader.GetInteractionEvents( item.Variant ).Where( evt => evt.Name.Equals( "AE_CL_PLAYSOUND", StringComparison.OrdinalIgnoreCase ) ) )
-					{
-						var sound = evt.Options?.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).FirstOrDefault();
-						if ( !string.IsNullOrWhiteSpace( sound ) ) request.Add( new( Titanfall2WeaponPrewarmKind.Event, sound ) );
-					}
+					ExpandInteractionAudio( loader, item, request );
 				break;
 			case Titanfall2WeaponPrewarmKind.Event:
 				if ( TryGetSoundEvent( item.Name, out var soundEvent ) )

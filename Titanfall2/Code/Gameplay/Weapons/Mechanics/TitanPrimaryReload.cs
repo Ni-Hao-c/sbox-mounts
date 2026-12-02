@@ -39,6 +39,8 @@ public sealed partial class Titanfall2Npc
 	/// <summary>For cockpit presentation; use Reloading for visibility.</summary>
 	internal float TitanReloadProgress => Reloading ? TitanReloadState.ProgressAt( Time.NowDouble ) : 0f;
 	internal Titanfall2TitanReloadState ActiveTitanReload => Reloading ? TitanReloadState : default;
+	internal float CockpitReadyFraction => Reloading ? TitanReloadProgress
+		: Math.Clamp( 1f - (float)_nextShot / MathF.Max( 0.05f, ShotInterval ), 0f, 1f );
 
 	float BeginTitanReload( float multiplier )
 	{

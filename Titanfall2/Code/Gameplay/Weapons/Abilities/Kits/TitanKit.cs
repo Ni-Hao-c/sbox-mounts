@@ -114,6 +114,7 @@ public sealed partial class Titanfall2TitanKit : Component
 		EnsureDashInitialized();
 		if ( !Ready ) { CancelAiActions( "actor-unavailable" ); CancelTransientActions(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); return; }
 		TickChargeSafety();
+		TickOffhandAction();
 		TickAiMotion();
 		TickAiSession();
 		TickTrackers();
@@ -136,6 +137,7 @@ public sealed partial class Titanfall2TitanKit : Component
 			_volleyStep = _volleyData?.Interval ?? 0.12f;
 			_rockets--;
 			LaunchOrdnance( CurrentVolleyAim(), _volleyAttacker );
+			if ( _rockets == 0 ) TickOffhandAction();
 		}
 		if ( GuardRemaining > 0 && Kit == Chassis.Scorch && _heatStep <= 0 )
 		{
@@ -229,10 +231,12 @@ public sealed partial class Titanfall2TitanKit : Component
 	public bool TryOffense( Ray aim, GameObject attacker )
 	{
 		LastOffenseFailure = null;
-		if ( !Ready || ActionLocks.BlocksOffense || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Offense ) ) { LastOffenseFailure = "机体无法使用攻击技能"; return false; }
+		var committingArcWave = _aiCommitting && Kit == Chassis.Ronin && RoninArcWavePresenting;
+		var actionLocks = committingArcWave ? EvaluateActionLocks( roninArcWavePresenting: false ) : ActionLocks;
+		if ( !Ready || actionLocks.BlocksOffense || !ValidAim( aim ) || !CanActivateOffhand( Titanfall2TitanAiAction.Offense ) ) { LastOffenseFailure = "机体无法使用攻击技能"; return false; }
 		if ( OffenseRemaining > 0 || _rockets > 0 ) { LastOffenseFailure = "攻击技能冷却中"; return false; }
 		var data = AbilityData();
-		if ( Titanfall2TitanAbilityData.ScriptFor( Kit ) is not null && data is null )
+		if ( data is null && (Titanfall2TitanAbilityData.ScriptFor( Kit ) is not null || Kit is Chassis.Monarch or Chassis.Ion) )
 		{
 			LastOffenseFailure = "缺少原版技能武器配置";
 			return false;
@@ -265,14 +269,24 @@ public sealed partial class Titanfall2TitanKit : Component
 			var cost = npcProfile?.Offense is { Available: true } offense
 				? (int)offense.Number( "shared_energy_cost", ion?.LaserCost ?? 550 ) : ion?.LaserCost ?? 550;
 			if ( ion is null || !_ionEnergy.Spend( cost, npcProfile?.SharedEnergyRegenDelay ?? Titanfall2IonEnergy.RegenDelay ) )
-			{ LastOffenseFailure = "共享能量不足"; return false; }
+			{
+				if ( ion is not null ) NoteEnergyShortfall( cost );
+				LastOffenseFailure = "共享能量不足";
+				return false;
+			}
 			SharedEnergy = _ionEnergy.Count;
 			OffenseRemaining = ion.LaserRecovery;
 		}
 		else OffenseRemaining = EffectiveOffenseCooldown;
-		PresentAcceptedOffenseFire( attacker );
+		if ( Kit != Chassis.Monarch ) PresentAcceptedOffenseFire( attacker );
 		if ( Kit == Chassis.Legion ) { CuePlayerBurstAction( "ai_legion_offense", 0.85f ); FireLegionPowerShot( aim, attacker ); }
-		else if ( Kit == Chassis.Ion ) { Actor.CancelTitanReload(); CuePlayerBurstAction( "ai_ion_offense", 0.55f ); Beam( aim, attacker, siphon: false, data ); }
+		else if ( Kit == Chassis.Ion )
+		{
+			Actor.CancelTitanReload();
+			BeginOffhandAction( Titanfall2TitanAiAction.Offense, data, volley: false );
+			CuePlayerBurstAction( "ai_ion_offense", 0.55f );
+			Beam( aim, attacker, siphon: false, data );
+		}
 		else if ( Kit == Chassis.Ronin ) Titanfall2GroundWave.Launch( Actor, aim.Forward, attacker, flame: false );
 		else
 		{
@@ -282,6 +296,11 @@ public sealed partial class Titanfall2TitanKit : Component
 			_volleyAttacker = attacker;
 			_rockets = Kit == Chassis.Tone ? _volleyTargets.Count : data?.Shots ?? 1;
 			_volleyStep = 0;
+			if ( Kit == Chassis.Monarch )
+			{
+				Actor.CancelTitanReload();
+				BeginOffhandAction( Titanfall2TitanAiAction.Offense, data, volley: true );
+			}
 		}
 		return true;
 	}
@@ -314,13 +333,16 @@ public sealed partial class Titanfall2TitanKit : Component
 			DefenseRemaining = EffectiveDefenseCooldown;
 			return true;
 		}
+		var defenseData = Kit == Chassis.Monarch ? AbilityData( defense: true ) : null;
+		if ( Kit == Chassis.Monarch && defenseData is null ) return false;
 		DefenseRemaining = EffectiveDefenseCooldown;
 		if ( Kit == Chassis.Monarch )
 		{
 			Actor.CancelTitanReload();
-			CuePlayerBurstAction( "ai_monarch_defense", 0.65f );
+			BeginOffhandAction( Titanfall2TitanAiAction.Defense, defenseData, volley: false );
+			CuePlayerBurstAction( "ai_monarch_defense", defenseData.HolsterSeconds );
 			PlayUtilitySoundRpc( "siphon", Eye );
-			Beam( aim, attacker, siphon: true, AbilityData( defense: true ) );
+			Beam( aim, attacker, siphon: true, defenseData );
 		}
 		else if ( Kit is Chassis.Ion or Chassis.Legion ) BeginDefenseVolume();
 		else
@@ -945,9 +967,14 @@ public sealed partial class Titanfall2TitanKit : Component
 		var projectile = Titanfall2Projectile.Launch( Scene, new Ray( origin, launchDir ), settings,
 			_volleyData.Damage, _volleyData.TitanDamage, attacker, GameObject, Actor.GameObject );
 		if ( !projectile.IsValid() ) return;
+		if ( Kit == Chassis.Monarch )
+		{
+			if ( OffhandLastShotAt < 0 ) PresentAcceptedOffenseFire( attacker );
+			RecordOffhandShot( alternatePod );
+		}
 		if ( Kit == Chassis.Tone ) projectile.DesignateHomingTarget( toneTarget );
 		if ( Kit == Chassis.Northstar ) PresentClusterMuzzle();
-		if ( Kit is Chassis.Monarch or Chassis.Tone ) PresentOffhandVolleyPulseRpc( Kit, alternatePod );
+		if ( Kit == Chassis.Tone ) PresentOffhandVolleyPulseRpc( Kit, alternatePod );
 	}
 
 	Vector3 ResolveShoulderPodOrigin( Ray aim, bool alternate, float clearanceRadius )

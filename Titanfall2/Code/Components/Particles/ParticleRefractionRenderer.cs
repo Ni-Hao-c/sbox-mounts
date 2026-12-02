@@ -50,6 +50,13 @@ public sealed class Titanfall2ParticleRefractionRenderer : ParticleRenderer
 		GetComponent<Titanfall2ParticleGeometry>()?.RefreshControlPointLocks(); EnsureObject();
 		if ( !_object.IsValid() || !ParticleEffect.IsValid() ) return;
 		RenderOptions.Apply( _object );
+		// The overlay pass does not populate FrameBufferCopyTexture; keep refraction on the
+		// translucent game layer so SceneColor distorts the world instead of blending black.
+		if ( RenderOptions.Overlay && !RenderOptions.Game )
+		{
+			_object.Flags.OverlayLayer = false;
+			_object.Flags.ExcludeGameLayer = false;
+		}
 		_object.Tags.SetFrom( GameObject.Tags );
 		_object.Flags.WantsFrameBufferCopy = true;
 		lock ( _sync )

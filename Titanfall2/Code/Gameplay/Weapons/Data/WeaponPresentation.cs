@@ -134,7 +134,12 @@ static class Titanfall2RetailWeaponEffects
 		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 		var startPosition = startOverride?.Position ?? anchor.WorldPosition;
 		var startRotation = startOverride?.Rotation ?? anchor.WorldRotation;
-		if ( !end.HasValue ) { go.Parent = anchor; go.LocalTransform = global::Transform.Zero; }
+		if ( !end.HasValue )
+		{
+			go.Parent = anchor;
+			go.LocalTransform = global::Transform.Zero;
+			if ( startOverride is { } pose ) go.WorldTransform = pose;
+		}
 		else { go.WorldPosition = startPosition; go.WorldRotation = startRotation; }
 		var points = go.AddComponent<Titanfall2ParticleControlPoints>();
 		if ( end is { } target ) { points.SetControlPoint( 0, startPosition ); points.SetControlPoint( 1, target ); }

@@ -62,7 +62,14 @@ public sealed partial class Titanfall2TitanCockpitView
 			if ( _weaponReloadClip is null ) return;
 			BindWeaponReloadBodyGroup( actor.WeaponPresentation );
 			PlayWeaponClip( _weaponReloadClip, restart: true );
-			if ( _weaponAnimation is null ) _weaponRenderer.Sequence.PlaybackRate = 0f;
+			if ( _weaponAnimation is null )
+			{
+				_weaponRenderer.Sequence.Blending = false;
+				var clipDuration = _weaponRenderer.Sequence.Duration;
+				_weaponRenderer.Sequence.PlaybackRate = clipDuration > 0.01f
+					? clipDuration / MathF.Max( 0.05f, reload.Duration )
+					: 1f;
+			}
 			_weaponReloadEventCursor = Titanfall2TitanReloadRules.InitialEventCursor( reload, now );
 		}
 		if ( _weaponReloadClip is null ) return;
@@ -70,8 +77,13 @@ public sealed partial class Titanfall2TitanCockpitView
 		// Use the same clock as the host/HUD rather than letting a shortened or late reload finish
 		// on a different frame. Direct sampling also covers very fast core/preset reloads.
 		var cycle = MathF.Max( progress, _weaponReloadEventCursor );
-		if ( _weaponAnimation is null || !_weaponAnimation.SeekAction( _weaponReloadClip, cycle ) )
+		if ( _weaponAnimation is not null && _weaponAnimation.SeekAction( _weaponReloadClip, cycle ) )
+		{
+		}
+		else if ( MathF.Abs( _weaponRenderer.Sequence.TimeNormalized - cycle ) > 0.04f )
+		{
 			_weaponRenderer.Sequence.TimeNormalized = cycle;
+		}
 		if ( _weaponReloadEvents.TryGetValue( _weaponReloadClip, out var events ) )
 		{
 			// Reconstruct persistent visibility even on a late join. Transient cues only fire on
@@ -148,6 +160,8 @@ public sealed partial class Titanfall2TitanCockpitView
 
 	void StopWeaponReloadPresentation()
 	{
+		if ( _weaponAnimation is null && _weaponRenderer.IsValid() )
+			_weaponRenderer.Sequence.Blending = true;
 		SetWeaponReloadClipVisible( true );
 		_pendingWeaponStateParticles.RemoveAll( p => p.IsReload );
 		foreach ( var particle in _weaponReloadParticles ) if ( particle.IsValid() ) particle.Destroy();

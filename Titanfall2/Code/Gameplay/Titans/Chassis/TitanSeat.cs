@@ -201,7 +201,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		EmbarkRemaining = MathF.Max( 0, TransitionDuration - TransitionElapsed );
 		if ( EmbarkRemaining > 0 ) return;
 		var pilot = BoardingPilot;
-		EndBoardingAnimation();
+		CompleteBoardingAnimation();
 		BoardingPilot = null;
 		SeatSerial++;
 		EnsureSession( pilot );
@@ -380,10 +380,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 				{
 					if ( kit.Kit == Titanfall2TitanKit.Chassis.Ronin )
 					{
-						var move = Input.AnalogMove;
-						_dashDirection = (pilot.EyeTransform.Rotation * (move.LengthSquared > 0.01f ? move : Vector3.Forward)).WithZ( 0 ).Normal;
-						_dashTime = 0.28f;
-						_phaseDashActive = true;
+						BeginPhaseDash( pilot );
 					}
 					else if ( kit.Kit == Titanfall2TitanKit.Chassis.Northstar )
 					{
@@ -472,7 +469,8 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 		var hull = DriveHull( IsCrouched );
 		var radius = hull.Maxs.x;
 		var startPosition = WorldPosition;
-		var current = startPosition + Vector3.Up * Titanfall2TitanStanceRules.MoveHullLift;
+		var hullLift = _phaseDashActive ? 0f : Titanfall2TitanStanceRules.MoveHullLift;
+		var current = startPosition + Vector3.Up * hullLift;
 		_driveGrounded = false;
 
 		// Recover cleanly if the chassis began slightly embedded in terrain or a curb.
@@ -498,7 +496,7 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			}
 
 			// Attempt stepping over curbs, stairs, and low rubble before sliding along the obstacle.
-			if ( TryStepUp( hull, current, remaining, step.EndPosition, out var steppedPosition ) )
+			if ( !_phaseDashActive && TryStepUp( hull, current, remaining, step.EndPosition, out var steppedPosition ) )
 			{
 				current = steppedPosition;
 				remaining = Vector3.Zero;
@@ -509,7 +507,22 @@ public sealed partial class Titanfall2TitanSeat : BaseChair, Component.IPressabl
 			remaining = Titanfall2TitanDriveRules.SlideDisplacement( remaining * (1f - step.Fraction), step.Normal );
 		}
 
-		if ( hovering )
+		if ( _phaseDashActive )
+		{
+			var verticalStart = current;
+			var verticalStep = Titanfall2PhaseDashRules.VerticalStep( _verticalVelocity, dt );
+			_verticalVelocity = MathF.Max( -Titanfall2TitanDriveRules.MaxFallSpeed,
+				_verticalVelocity - Titanfall2TitanDriveRules.Gravity * dt );
+			var vertical = TraceHull( hull, verticalStart, verticalStart + Vector3.Up * verticalStep, DrivingMask, phasing );
+			if ( vertical.StartedSolid ) return false;
+			WorldPosition = vertical.EndPosition;
+			if ( vertical.Hit )
+			{
+				_driveGrounded = vertical.Normal.z >= Titanfall2TitanDriveRules.WalkableNormalZ && verticalStep <= 0;
+				if ( _driveGrounded || vertical.Normal.z < 0 ) _verticalVelocity = 0;
+			}
+		}
+		else if ( hovering )
 		{
 			var targetZ = _hoverOriginZ + (flightCore ? 420f : 320f);
 			var desiredStep = Math.Clamp( (targetZ - current.z) * 3.8f, -140f, 450f ) * dt;

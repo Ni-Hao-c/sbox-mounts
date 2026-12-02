@@ -23,7 +23,9 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	[Property] public string MountIdent { get; set; }
 	[Sync( SyncFlags.FromHost )] public int ShotSerial { get; private set; }
 	[Sync( SyncFlags.FromHost )] public int HitMarkerSerial { get; private set; }
+	[Sync( SyncFlags.FromHost )] public int HitMarkerKillSerial { get; private set; }
 	[Sync( SyncFlags.FromHost )] public bool HitMarkerKill { get; private set; }
+	[Sync( SyncFlags.FromHost )] public double LastCriticalHitAt { get; private set; } = -1;
 	[Property, Sync( SyncFlags.FromHost )] public string FireSound { get; set; }
 	[Property, Sync( SyncFlags.FromHost )] public Titanfall2WeaponPresentation WeaponPresentation { get; set; }
 	[Property, Sync( SyncFlags.FromHost )] public Titanfall2WeaponAudio WeaponAudio { get; set; }
@@ -533,13 +535,12 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	internal bool Fire( Ray aim, GameObject attacker, bool piloted )
 	{
 		if ( !Networking.IsHost || IsProxy || !TitanCanAct || !CanFight || IsInTermination || IsTraversing ) return false;
-		if ( !piloted && GetComponent<Titanfall2TitanKit>() is { AiBlocksPrimary: true } ) return false;
 		var core = GetComponent<Titanfall2TitanCore>();
 		// Autonomous Sword Core swings belong to the skill director's range and combo policy.
 		if ( core is { BlocksPrimary: true } ) return piloted && core.TryPrimaryAttack( aim, attacker );
 		var kit = GetComponent<Titanfall2TitanKit>();
 		if ( kit is { BlocksTitanPrimary: true } ) return false;
-		if ( Reloading || MeleeOwnsAction || ThrowingGrenade || _nextShot > 0 || Rounds <= 0 && core is not { UnlimitedAmmo: true } ) return false;
+		if ( Reloading || MeleeOwnsAction || ThrowingGrenade || _nextShot > 0 ) return false;
 		if ( !MeleeOnly && Rounds < Firing.Minimum && core is not { UnlimitedAmmo: true } ) { StartReload(); return false; }
 		var damageMultiplier = core?.PrimaryDamageMultiplier ?? 1;
 		var smartLocked = false;
@@ -622,12 +623,13 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 				var heavyTarget = hitNpc is { IsTitan: true };
 				var damage = shotDamageProfile.Evaluate( ray.Position.Distance( hit.HitPosition ), heavyTarget, !piloted, ShotDamage, TitanShotDamage )
 					* (!shotDamageProfile.Enabled && !piloted && !heavyTarget ? 0.45f : 1) * damageMultiplier;
-				damage *= Titanfall2HostDamage.ResolveCritMultiplier( hit, IsTitan ? 1.5f : 1f );
+				var critMultiplier = Titanfall2HostDamage.ResolveCritMultiplier( hit, IsTitan ? 1.5f : 1f );
+				damage *= critMultiplier;
 				var tags = new TagSet();
 				tags.Add( "bullet" );
 				if ( core is { ArcRoundsActive: true } ) tags.Add( "shock" );
 				var wasAlive = hitNpc is { Dead: false };
-				Titanfall2HostDamage.ShootBullet( hit, damage, 0, attacker, GameObject, tags );
+				Titanfall2HostDamage.ShootBullet( hit, damage, 0, attacker, GameObject, tags, critical: critMultiplier > 1f );
 				if ( piloted && hit.Hit && (hitNpc is not null && IsHostileToFaction( hitNpc.Faction ) || hit.GameObject?.GetComponentInParent<Titanfall2Harvester>() is not null) )
 					NotifyHitMarker( wasAlive && hitNpc is { Dead: true } );
 			}
@@ -648,8 +650,10 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	}
 
 	internal void NotifyShotFired() => ShotSerial = ShotSerial == int.MaxValue ? 1 : ShotSerial + 1;
+	internal void NoteCriticalHit() => LastCriticalHitAt = Time.NowDouble;
 	internal void NotifyHitMarker( bool kill = false )
 	{
+		if ( kill ) HitMarkerKillSerial = HitMarkerKillSerial == int.MaxValue ? 1 : HitMarkerKillSerial + 1;
 		HitMarkerKill = kill;
 		HitMarkerSerial = HitMarkerSerial == int.MaxValue ? 1 : HitMarkerSerial + 1;
 	}
@@ -657,7 +661,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 	internal void StartReload()
 	{
 		if ( !Networking.IsHost || IsProxy || IsInTermination || IsTraversing
-			|| GetComponent<Titanfall2TitanKit>() is { AiBlocksPrimary: true } or { BlocksTitanPrimary: true } ) return;
+			|| GetComponent<Titanfall2TitanKit>() is { ActionLocks.BlocksPrimaryReload: true } ) return;
 		var core = GetComponent<Titanfall2TitanCore>();
 		if ( !TitanCanAct || Reloading || MeleeOwnsAction || ThrowingGrenade
 			|| core is { UnlimitedAmmo: true } or { BlocksPrimary: true }

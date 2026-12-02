@@ -67,7 +67,13 @@ internal static class Titanfall2TitanAiRules
 		|| elapsed >= 0.4f && captured > 0 && visible && !underFire;
 	internal static float PreferredRange( Chassis kit, bool swordCore, bool evasive, float configured )
 		=> swordCore && kit == Chassis.Ronin ? 100f : configured * (evasive ? 1.25f : 1f);
-	internal static bool BlocksPrimary( Titanfall2TitanAiAction action, Titanfall2TitanAiPhase phase )
-		=> phase != Titanfall2TitanAiPhase.Idle && action is Titanfall2TitanAiAction.Offense
-			or Titanfall2TitanAiAction.Melee or Titanfall2TitanAiAction.Utility or Titanfall2TitanAiAction.VortexRelease;
+	internal static bool BlocksPrimary( Titanfall2TitanAiAction action, Titanfall2TitanAiPhase phase, Chassis kit = Chassis.None )
+	{
+		if ( phase == Titanfall2TitanAiPhase.Idle ) return false;
+		if ( action == Titanfall2TitanAiAction.Defense )
+			return kit is Chassis.Monarch or Chassis.Ion or Chassis.Scorch or Chassis.Ronin;
+		if ( action == Titanfall2TitanAiAction.Utility && kit == Chassis.Northstar ) return false;
+		return action is Titanfall2TitanAiAction.Offense or Titanfall2TitanAiAction.Melee
+			or Titanfall2TitanAiAction.Utility or Titanfall2TitanAiAction.VortexRelease;
+	}
 }

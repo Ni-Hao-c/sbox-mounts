@@ -11,6 +11,7 @@ public sealed class Titanfall2WeaponAmmoDisplay : Component
 	[Property] public Titanfall2Weapon Weapon { get; set; }
 
 	const float Supersample = 2f;
+	static readonly BBox ScreenBounds = new( new Vector3( 2, -64, -64 ), new Vector3( 96, 64, 64 ) );
 	static readonly Vector2[] PanelCorners = [new( -0.5f, -0.5f ), new( 0.5f, -0.5f ), new( -0.5f, 0.5f ), new( 0.5f, 0.5f )];
 	static readonly Color CyanNormal = new( 0.242281452f, 0.830771f, 0.99999994f );
 	static readonly Color AmberMedium = new( 0.99999994f, 0.215861f, 0.0512694195f );
@@ -85,8 +86,7 @@ public sealed class Titanfall2WeaponAmmoDisplay : Component
 		internal Mesh Mesh;
 		internal Material Material;
 		internal Texture Target;
-		internal readonly List<Vertex> Vertices = [];
-		internal Titanfall2WeaponScreenData.RuiMesh RuiMesh;
+		internal ScreenMeshState Geometry;
 		internal BoneCollection.Bone Bone;
 		internal int[] BoneChain;
 		internal int Slot;
@@ -193,14 +193,14 @@ public sealed class Titanfall2WeaponAmmoDisplay : Component
 			material.Set( "g_flRuiOpacity", binding.FadeWithZoom ? Math.Clamp( Weapon.HudZoom, 0f, 1f ) : 1f );
 
 			var go = new GameObject( _renderer.GameObject, false, $"TF2 RUI {binding.Slot} ({shortName})" );
-			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked | GameObjectFlags.NoInterpolation;
 
 			var surface = new Surface
 			{
 				Object = go,
 				Material = material,
 				Target = target,
-				RuiMesh = ruiMesh,
+				Geometry = new ScreenMeshState( ruiMesh ),
 				Bone = bone,
 				BoneChain = chain.ToArray(),
 				Slot = binding.Slot,
@@ -217,16 +217,12 @@ public sealed class Titanfall2WeaponAmmoDisplay : Component
 				_uiMountRef = _uiMount
 			};
 
-			var initialPose = TryReadScreenPose( _renderer, surface.BoneChain, out var p ) ? p : global::Transform.Zero;
-			BuildVertices( surface, initialPose );
-
-			var bounds = new BBox( new Vector3( 2, -64, -64 ), new Vector3( 96, 64, 64 ) );
 			surface.Mesh = new Mesh( material );
-			surface.Mesh.CreateVertexBuffer( surface.Vertices.Count, surface.Vertices );
-			surface.Mesh.Bounds = bounds;
+			surface.Mesh.CreateVertexBuffer( surface.Geometry.Vertices.Count, surface.Geometry.Vertices );
+			surface.Mesh.Bounds = ScreenBounds;
 
 			var mr = surface.Renderer = go.AddComponent<ModelRenderer>();
-			mr.Model = Model.Builder.AddMesh( surface.Mesh ).WithViewBounds( bounds ).Create();
+			mr.Model = Model.Builder.AddMesh( surface.Mesh ).WithViewBounds( ScreenBounds ).Create();
 			mr.RenderType = ModelRenderer.ShadowRenderType.Off;
 			MatchLayers( surface );
 
@@ -270,15 +266,47 @@ public sealed class Titanfall2WeaponAmmoDisplay : Component
 			if ( !surface.Object.IsValid() || surface.Mesh is null ) continue;
 			MatchLayers( surface );
 			if ( !TryReadScreenPose( _renderer, surface.BoneChain, out var pose ) ) continue;
-			BuildVertices( surface, pose );
-			surface.Mesh.SetVertexBufferData( surface.Vertices );
+			// PreRender reads interpolated GO space; the skinned SceneModel may still await FinishUpdate.
+			var parent = _renderer.GameObject.WorldTransform;
+			if ( surface.Geometry.Update( pose, parent.Scale ) )
+				surface.Mesh.SetVertexBufferData( surface.Geometry.Vertices );
+			surface.Object.LocalTransform = surface.Geometry.LocalTransform;
+			if ( surface.Renderer.SceneObject is { } target && target.IsValid() )
+				target.Bounds = ScreenRenderBounds( parent );
 		}
 	}
 
-	static void BuildVertices( Surface surface, Transform bone )
+	internal static BBox ScreenRenderBounds( Transform parent ) => ScreenBounds.Transform( parent );
+
+	internal sealed class ScreenMeshState
 	{
-		surface.Vertices.Clear();
-		var mesh = surface.RuiMesh;
+		readonly Titanfall2WeaponScreenData.RuiMesh _mesh;
+		bool _boneBaked;
+		internal List<Vertex> Vertices { get; } = [];
+		internal Transform LocalTransform { get; private set; } = global::Transform.Zero;
+
+		internal ScreenMeshState( Titanfall2WeaponScreenData.RuiMesh mesh )
+		{
+			_mesh = mesh;
+			BuildVertices( _mesh, global::Transform.Zero, Vertices );
+		}
+
+		internal bool Update( Transform bone, Vector3 parentScale )
+		{
+			// TRS composition cannot represent a rotated child under nonuniform parent scale.
+			var uniformParent = parentScale.x == parentScale.y && parentScale.x == parentScale.z;
+			LocalTransform = uniformParent ? bone : global::Transform.Zero;
+			if ( uniformParent && !_boneBaked ) return false;
+
+			BuildVertices( _mesh, uniformParent ? global::Transform.Zero : bone, Vertices );
+			_boneBaked = !uniformParent;
+			return true;
+		}
+	}
+
+	static void BuildVertices( Titanfall2WeaponScreenData.RuiMesh mesh, Transform bone, List<Vertex> vertices )
+	{
+		vertices.Clear();
 		for ( var f = 0; f < mesh.Faces.Length; f++ )
 		{
 			var face = mesh.Faces[f];
@@ -297,12 +325,12 @@ public sealed class Titanfall2WeaponAmmoDisplay : Component
 			var p2 = bone.PointToWorld( c );
 			var p3 = bone.PointToWorld( d );
 
-			surface.Vertices.Add( new Vertex( p0, worldNormal, tangent, face.Uv[0] ) );
-			surface.Vertices.Add( new Vertex( p1, worldNormal, tangent, face.Uv[1] ) );
-			surface.Vertices.Add( new Vertex( p2, worldNormal, tangent, face.Uv[2] ) );
-			surface.Vertices.Add( new Vertex( p0, worldNormal, tangent, face.Uv[0] ) );
-			surface.Vertices.Add( new Vertex( p2, worldNormal, tangent, face.Uv[2] ) );
-			surface.Vertices.Add( new Vertex( p3, worldNormal, tangent, face.Uv[3] ) );
+			vertices.Add( new Vertex( p0, worldNormal, tangent, face.Uv[0] ) );
+			vertices.Add( new Vertex( p1, worldNormal, tangent, face.Uv[1] ) );
+			vertices.Add( new Vertex( p2, worldNormal, tangent, face.Uv[2] ) );
+			vertices.Add( new Vertex( p0, worldNormal, tangent, face.Uv[0] ) );
+			vertices.Add( new Vertex( p2, worldNormal, tangent, face.Uv[2] ) );
+			vertices.Add( new Vertex( p3, worldNormal, tangent, face.Uv[3] ) );
 		}
 	}
 

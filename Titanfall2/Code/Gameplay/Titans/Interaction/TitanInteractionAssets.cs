@@ -29,7 +29,16 @@ internal static class Titanfall2TitanInteractionAssets
 	}
 	static string Size( string family ) => family == "ogre" ? "heavy" : family == "stryder" ? "light" : "medium";
 
-	internal static Titanfall2WeaponPrewarmItem[] Dependencies( string ident, string titanModel, Titanfall2TitanKit.Chassis chassis )
+	internal static string StartupSound( Titanfall2TitanKit.Chassis chassis ) => chassis switch
+	{
+		Titanfall2TitanKit.Chassis.Ion => "ion_power_up", Titanfall2TitanKit.Chassis.Tone => "tone_power_up",
+		Titanfall2TitanKit.Chassis.Scorch => "scorch_power_up", Titanfall2TitanKit.Chassis.Legion => "legion_power_up",
+		Titanfall2TitanKit.Chassis.Ronin => "ronin_power_up", Titanfall2TitanKit.Chassis.Northstar => "northstar_power_up",
+		Titanfall2TitanKit.Chassis.Monarch => "bt_power_up",
+		_ => throw new InvalidDataException( $"No retail startup sound for {chassis}" )
+	};
+
+	internal static Titanfall2WeaponPrewarmItem[] Dependencies( string ident, string titanModel, Titanfall2TitanKit.Chassis chassis, string soundType )
 	{
 		ident = string.IsNullOrWhiteSpace( ident ) ? "titanfall2" : ident;
 		var family = Titanfall2TitanBoardingRules.Subclass( chassis, titanModel );
@@ -38,7 +47,8 @@ internal static class Titanfall2TitanInteractionAssets
 		var items = new List<Titanfall2WeaponPrewarmItem>();
 		void Add( Titanfall2WeaponPrewarmKind kind, string name, string variant = null ) => items.Add( new( kind, name, Variant: variant ) );
 		void Skeleton( string model ) => Add( Titanfall2WeaponPrewarmKind.AnimationSkeleton, model + "/skeleton.skel" );
-		void Clip( string model, string sequence ) => Add( Titanfall2WeaponPrewarmKind.AnimationClip, model + "/animations/" + Uri.EscapeDataString( sequence ) + ".anim", sequence );
+		void Clip( string model, string sequence ) => items.Add( new( Titanfall2WeaponPrewarmKind.AnimationClip,
+			model + "/animations/" + Uri.EscapeDataString( sequence ) + ".anim", Variant: sequence, SoundType: soundType ) );
 		foreach ( var model in new[] { body, arms } ) { Add( Titanfall2WeaponPrewarmKind.InteractionModel, model ); Skeleton( model ); }
 		if ( !string.IsNullOrWhiteSpace( titanModel ) ) Skeleton( titanModel );
 		foreach ( var side in GroundSides )
@@ -46,17 +56,13 @@ internal static class Titanfall2TitanInteractionAssets
 			Clip( body, $"pt_mount_{family}_stand_{side}" );
 			if ( !string.IsNullOrWhiteSpace( titanModel ) ) Clip( titanModel, $"at_mount_stand_{side}" );
 		}
-		Clip( body, $"pt_dismount_{family}_stand" );
-		Clip( arms, $"ptpov_dismount_{family}_stand" );
-		if ( !string.IsNullOrWhiteSpace( titanModel ) ) Clip( titanModel, "at_dismount_stand" );
-		var startup = chassis switch
+		foreach ( var stance in new[] { "stand", "crouch" } )
 		{
-			Titanfall2TitanKit.Chassis.Ion => "ion_power_up", Titanfall2TitanKit.Chassis.Tone => "tone_power_up",
-			Titanfall2TitanKit.Chassis.Scorch => "scorch_power_up", Titanfall2TitanKit.Chassis.Legion => "legion_power_up",
-			Titanfall2TitanKit.Chassis.Ronin => "ronin_power_up", Titanfall2TitanKit.Chassis.Northstar => "northstar_power_up",
-			_ => "bt_power_up"
-		};
-		Add( Titanfall2WeaponPrewarmKind.Event, startup );
+			Clip( body, $"pt_dismount_{family}_{stance}" );
+			Clip( arms, $"ptpov_dismount_{family}_{stance}" );
+			if ( !string.IsNullOrWhiteSpace( titanModel ) ) Clip( titanModel, "at_dismount_" + stance );
+		}
+		Add( Titanfall2WeaponPrewarmKind.Event, StartupSound( chassis ) );
 		// Retail buddy settings explicitly disable rodeo; do not prepare unsupported aliases.
 		if ( family != "buddy" )
 		{

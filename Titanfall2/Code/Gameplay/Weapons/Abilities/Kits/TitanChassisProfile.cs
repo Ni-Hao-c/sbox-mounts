@@ -89,7 +89,7 @@ internal static class Titanfall2TitanChassisCatalog
 			UtilityCooldownSeconds = 10f,
 			MeleeSwingSound = "tone_melee_1p",
 			CockpitModel = MediumCockpitModel,
-			ArmsModel = "models/weapons/arms/pov_titan_medium_wraith.mdl",
+			ArmsModel = "models/weapons/arms/pov_titan_medium_ajax.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/laser_shot",
 			DefenseArt = "rui/titan_loadout/defensive/titan_defensive_vortex",
 			UtilityArt = "rui/titan_loadout/tactical/titan_tactical_laser_trip",
@@ -141,7 +141,7 @@ internal static class Titanfall2TitanChassisCatalog
 			UtilityCooldownSeconds = 15f,
 			MeleeSwingSound = "tone_melee_1p",
 			CockpitModel = MediumCockpitModel,
-			ArmsModel = "models/weapons/arms/pov_titan_medium_ajax.mdl",
+			ArmsModel = "models/weapons/arms/pov_titan_medium_wraith.mdl",
 			OffenseArt = "rui/titan_loadout/ordnance/tracking_rockets",
 			DefenseArt = "rui/titan_loadout/defensive/titan_defensive_particle_wall",
 			UtilityArt = "rui/titan_loadout/tactical/titan_tactical_sonar_pulse",
@@ -243,7 +243,7 @@ internal static class Titanfall2TitanChassisCatalog
 
 	internal static void Reload( Titanfall2ContentSnapshot snapshot )
 	{
-		if ( !Titanfall2RetailScriptReader.TryReadJsonOverlay<List<Titanfall2TitanChassisProfile>>( snapshot, OverlayFile, out var entries ) || entries.Count == 0 )
+		if ( !Titanfall2RetailScriptReader.TryReadJsonOverlay<List<ChassisPatch>>( snapshot, OverlayFile, out var entries ) || entries.Count == 0 )
 		{
 			_active = Defaults;
 			return;
@@ -252,36 +252,55 @@ internal static class Titanfall2TitanChassisCatalog
 		foreach ( var entry in entries )
 		{
 			if ( entry is null || entry.Kit == Chassis.None ) continue;
-			merged[entry.Kit] = Defaults.TryGetValue( entry.Kit, out var baseline ) ? MergeWithDefault( baseline, entry ) : entry;
+			merged[entry.Kit] = entry.ApplyTo( Defaults.GetValueOrDefault( entry.Kit, DefaultProfile ) );
 		}
 		_active = merged;
 	}
 
-	static Titanfall2TitanChassisProfile MergeWithDefault( Titanfall2TitanChassisProfile baseline, Titanfall2TitanChassisProfile overlay ) =>
-		overlay with
+	sealed record ChassisPatch(
+		Chassis Kit, int? MaxDashCharges, float? DashRechargeSeconds, bool? HoldDefense,
+		string OffenseName, float? OffenseCooldownSeconds, string DefenseName, float? DefenseCooldownSeconds,
+		string UtilityName, float? UtilityCooldownSeconds, string MeleeName, string MeleeSwingSound,
+		string CockpitModel, string ArmsModel, string OffenseArt, string DefenseArt, string UtilityArt,
+		string CoreArt, string OffenseScript, string DefenseScript, float? OffenseFallbackSpeed,
+		Titanfall2ProjectileBehavior? OffenseBehavior, string CoreName, bool? CoreSupported,
+		float? CoreBuildSeconds, float? CoreDuration, float? CoreChargeup, bool? CoreBlocksPrimary, bool? CoreUnlimitedAmmo )
+	{
+		internal Titanfall2TitanChassisProfile ApplyTo( Titanfall2TitanChassisProfile baseline ) => baseline with
 		{
-			DashRechargeSeconds = overlay.DashRechargeSeconds > 0f && overlay.DashRechargeSeconds != DefaultProfile.DashRechargeSeconds
-				? overlay.DashRechargeSeconds : baseline.DashRechargeSeconds,
-			HoldDefense = overlay.HoldDefense || baseline.HoldDefense,
-			OffenseCooldownSeconds = overlay.OffenseCooldownSeconds > 0f && overlay.OffenseCooldownSeconds != DefaultProfile.OffenseCooldownSeconds
-				? overlay.OffenseCooldownSeconds : baseline.OffenseCooldownSeconds,
-			DefenseCooldownSeconds = overlay.DefenseCooldownSeconds > 0f && overlay.DefenseCooldownSeconds != DefaultProfile.DefenseCooldownSeconds
-				? overlay.DefenseCooldownSeconds : baseline.DefenseCooldownSeconds,
-			UtilityName = overlay.UtilityName != DefaultProfile.UtilityName && !string.IsNullOrWhiteSpace( overlay.UtilityName )
-				? overlay.UtilityName : baseline.UtilityName,
-			UtilityCooldownSeconds = overlay.UtilityCooldownSeconds > 0f && overlay.UtilityCooldownSeconds != DefaultProfile.UtilityCooldownSeconds
-				? overlay.UtilityCooldownSeconds : baseline.UtilityCooldownSeconds,
-			MeleeSwingSound = overlay.MeleeSwingSound != DefaultProfile.MeleeSwingSound && !string.IsNullOrWhiteSpace( overlay.MeleeSwingSound )
-				? overlay.MeleeSwingSound : baseline.MeleeSwingSound,
-			CockpitModel = overlay.CockpitModel ?? baseline.CockpitModel,
-			ArmsModel = overlay.ArmsModel ?? baseline.ArmsModel,
-			OffenseArt = overlay.OffenseArt ?? baseline.OffenseArt,
-			DefenseArt = overlay.DefenseArt ?? baseline.DefenseArt,
-			UtilityArt = overlay.UtilityArt ?? baseline.UtilityArt,
-			CoreArt = overlay.CoreArt ?? baseline.CoreArt,
-			OffenseScript = overlay.OffenseScript ?? baseline.OffenseScript,
-			DefenseScript = overlay.DefenseScript ?? baseline.DefenseScript
+			Kit = Kit,
+			MaxDashCharges = MaxDashCharges ?? baseline.MaxDashCharges,
+			DashRechargeSeconds = PositiveOrBaseline( DashRechargeSeconds, baseline.DashRechargeSeconds ),
+			HoldDefense = HoldDefense ?? baseline.HoldDefense,
+			OffenseName = OffenseName ?? baseline.OffenseName,
+			OffenseCooldownSeconds = PositiveOrBaseline( OffenseCooldownSeconds, baseline.OffenseCooldownSeconds ),
+			DefenseName = DefenseName ?? baseline.DefenseName,
+			DefenseCooldownSeconds = PositiveOrBaseline( DefenseCooldownSeconds, baseline.DefenseCooldownSeconds ),
+			UtilityName = string.IsNullOrWhiteSpace( UtilityName ) ? baseline.UtilityName : UtilityName,
+			UtilityCooldownSeconds = PositiveOrBaseline( UtilityCooldownSeconds, baseline.UtilityCooldownSeconds ),
+			MeleeName = MeleeName ?? baseline.MeleeName,
+			MeleeSwingSound = string.IsNullOrWhiteSpace( MeleeSwingSound ) ? baseline.MeleeSwingSound : MeleeSwingSound,
+			CockpitModel = CockpitModel ?? baseline.CockpitModel,
+			ArmsModel = ArmsModel ?? baseline.ArmsModel,
+			OffenseArt = OffenseArt ?? baseline.OffenseArt,
+			DefenseArt = DefenseArt ?? baseline.DefenseArt,
+			UtilityArt = UtilityArt ?? baseline.UtilityArt,
+			CoreArt = CoreArt ?? baseline.CoreArt,
+			OffenseScript = OffenseScript ?? baseline.OffenseScript,
+			DefenseScript = DefenseScript ?? baseline.DefenseScript,
+			OffenseFallbackSpeed = OffenseFallbackSpeed ?? baseline.OffenseFallbackSpeed,
+			OffenseBehavior = OffenseBehavior ?? baseline.OffenseBehavior,
+			CoreName = CoreName ?? baseline.CoreName,
+			CoreSupported = CoreSupported ?? baseline.CoreSupported,
+			CoreBuildSeconds = CoreBuildSeconds ?? baseline.CoreBuildSeconds,
+			CoreDuration = CoreDuration ?? baseline.CoreDuration,
+			CoreChargeup = CoreChargeup ?? baseline.CoreChargeup,
+			CoreBlocksPrimary = CoreBlocksPrimary ?? baseline.CoreBlocksPrimary,
+			CoreUnlimitedAmmo = CoreUnlimitedAmmo ?? baseline.CoreUnlimitedAmmo
 		};
+
+		static float PositiveOrBaseline( float? value, float baseline ) => value is > 0f ? value.Value : baseline;
+	}
 
 	internal static void Reset() => _active = Defaults;
 

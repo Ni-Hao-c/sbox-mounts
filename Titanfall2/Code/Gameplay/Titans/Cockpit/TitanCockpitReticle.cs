@@ -25,6 +25,10 @@ internal static class Titanfall2TitanReticleRules
 		_ => new( Titanfall2TitanReticleShape.Generic, 1200f )
 	};
 
+	// Power Shot owns the Predator reticle while ordinary primary fire is locked.
+	internal static bool Blocked( bool coreBlocksPrimary, bool primaryLocked, bool powerShot ) =>
+		coreBlocksPrimary || (primaryLocked && !powerShot);
+
 	internal static Vector2 Gaps( Titanfall2TitanReticleShape shape, float cone, float zoom, float kick, bool longRange )
 	{
 		zoom = Unit( zoom );

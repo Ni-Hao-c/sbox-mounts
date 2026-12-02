@@ -9,13 +9,14 @@ using System.Text;
 internal sealed class Titanfall2RuiAsset
 {
 	internal readonly record struct Transform( int Kind, ushort[] Words );
-	internal readonly record struct Rotation( int Transform, ushort Turns, ushort PivotX, ushort PivotY );
+	internal readonly record struct Rotation( int Transform, ushort Turns, ushort PivotX, ushort PivotY, int BeforeTransform );
 	internal readonly record struct Job( int Type, int Offset, ushort[] Words );
 
 	internal string Name { get; init; }
 	internal string Source { get; init; }
 	internal Vector2 Size { get; init; }
 	internal int DataSize { get; init; }
+	internal int DeclaredJobs { get; init; }
 	internal byte[] Defaults { get; init; }
 	internal IReadOnlyDictionary<string, (int Offset, int Type)> Args { get; init; }
 	/// <summary>Indexed by transform; indices 0..2 are the root canvas.</summary>
@@ -121,11 +122,13 @@ internal static class RpakRuiAssetReader
 				: 2048;
 			if ( opsLength >= 2 && TryReadPagePrefix( archive, opsPtr, opsLength, out var ops ) )
 			{
-				for ( int at = 0, next = 3; at + 2 <= ops.Length && next < transformCount; )
+				for ( int at = 0, next = 3; at + 2 <= ops.Length; )
 				{
 					int op = ops[at];
 					int count = ops[at + 1];
 					at += 2;
+					// Rotation batches reference existing transforms, including after the final allocation.
+					if ( next >= transformCount && op != 0xB ) break;
 					var words = op switch { 4 or 6 => 5, 7 => 10, 0xB => 4, _ => -1 };
 					if ( words < 0 || count == 0 || at + count * words * 2 > ops.Length ) break;
 					for ( var i = 0; i < count; i++, at += words * 2 )
@@ -133,7 +136,7 @@ internal static class RpakRuiAssetReader
 						var entry = new ushort[words];
 						for ( var w = 0; w < words; w++ )
 							entry[w] = BinaryPrimitives.ReadUInt16LittleEndian( ops.AsSpan( at + w * 2, 2 ) );
-						if ( op == 0xB ) rotations.Add( new( entry[0], entry[1], entry[2], entry[3] ) );
+						if ( op == 0xB ) rotations.Add( new( entry[0], entry[1], entry[2], entry[3], next ) );
 						else if ( next < transformCount ) transforms[next++] = new( op == 7 ? 7 : 4, entry );
 					}
 				}
@@ -161,7 +164,7 @@ internal static class RpakRuiAssetReader
 					for ( int i = 0, at = 0; i < jobCount && at + 2 <= jobBytes.Length; i++ )
 					{
 						int type = BinaryPrimitives.ReadUInt16LittleEndian( jobBytes.AsSpan( at, 2 ) );
-						var size = type switch { 0 => 18, 1 => 42, _ => 0 };
+						var size = type switch { 0 => 18, 1 => 42, 2 => 26, _ => 0 };
 						if ( size == 0 || at + size > jobBytes.Length ) break;
 						var words = new ushort[size / 2];
 						for ( var w = 0; w < words.Length; w++ )
@@ -178,6 +181,7 @@ internal static class RpakRuiAssetReader
 				Source = archive.FilePath,
 				Size = canvas,
 				DataSize = dataSize,
+				DeclaredJobs = jobCount,
 				Defaults = defaults,
 				Args = args,
 				Transforms = transforms,

@@ -2,7 +2,7 @@ public sealed partial class Titanfall2Npc
 {
 	Titanfall2Mount _interactionPrewarmMount;
 	Titanfall2WeaponPrewarmRequest _interactionPrewarm;
-	(string Model, Titanfall2TitanKit.Chassis Chassis) _interactionPrewarmSettings;
+	(string Model, Titanfall2TitanKit.Chassis Chassis, string SoundType) _interactionPrewarmSettings;
 	public Titanfall2WeaponPrewarmStatus InteractionPrewarmStatus => _interactionPrewarm?.Status ?? default;
 	internal IReadOnlyList<string> InteractionPrewarmErrors => _interactionPrewarm?.Errors ?? [];
 
@@ -11,12 +11,12 @@ public sealed partial class Titanfall2Npc
 		if ( !IsTitan || !Seat.IsValid() || Dead || Application.IsHeadless || Application.IsDedicatedServer ) return;
 		var path = Titanfall2InteractionAnimationRules.ExistingModelPath( Renderer?.Model?.ResourcePath ?? ModelPath );
 		if ( string.IsNullOrEmpty( path ) ) return;
-		var settings = (Model: path, Chassis: GetComponent<Titanfall2TitanKit>()?.Kit ?? Titanfall2TitanKit.Chassis.None);
+		var settings = (Model: path, Chassis: GetComponent<Titanfall2TitanKit>()?.Kit ?? Titanfall2TitanKit.Chassis.None, SoundType: AiProfile?.FootstepType);
 		if ( _interactionPrewarm is null || _interactionPrewarm.Cancelled || _interactionPrewarmMount?.IsMounted != true || !_interactionPrewarmSettings.Equals( settings ) )
 		{
 			if ( Sandbox.Mounting.Directory.Get( MountIdent ?? "titanfall2" ) is not Titanfall2Mount mount || !mount.IsMounted ) return;
 			_interactionPrewarmMount = mount; _interactionPrewarmSettings = settings;
-			_interactionPrewarm = mount.QueueWeaponPrewarm( Titanfall2TitanInteractionAssets.Dependencies( mount.Ident, settings.Model, settings.Chassis ) );
+			_interactionPrewarm = mount.QueueWeaponPrewarm( Titanfall2TitanInteractionAssets.Dependencies( mount.Ident, settings.Model, settings.Chassis, settings.SoundType ) );
 		}
 		if ( pump ) _interactionPrewarmMount.PumpWeaponPrewarm();
 	}

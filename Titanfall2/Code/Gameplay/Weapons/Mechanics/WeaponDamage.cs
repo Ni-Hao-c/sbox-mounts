@@ -134,7 +134,7 @@ public sealed partial class Titanfall2Weapon
 		for ( var i = 0; i < volley.Length; i++ )
 		{
 			var ray = aim with { Forward = aim.Forward.WithAimCone( spread.x, spread.y ) };
-			var hit = BulletTrace( ray, config.Range, config.Radius ).Run();
+			var hit = TraceBullet( ray, config.Range, config.Radius );
 			if ( !Titanfall2TitanDefense.TryInterceptHitscan( Scene, ref hit, Attacker, GameObject,
 				new Titanfall2DefenseShot( config.Damage, TitanDamage, config.Force, DamageProfile, Range: config.Range ) ) )
 			{

@@ -11,8 +11,14 @@ partial class MapLoader
 	static float WorldRenderCellSize => Titanfall2StreamingSettings.WorldRenderCellSize;
 
 	Titanfall2MaterialPrefetch _materialPrefetch;
+	HashSet<string> _timedWorldMaterials;
+	sealed record WorldMaterialSample( string Path, ulong Frame, double PrefetchWaitMs, double LoadMs, double TotalMs );
+	WorldMaterialSample _slowestFirstRequest;
 	WorldBuildResult BuildWorldModel( Titanfall2BspReader.ParsedBsp parsed, bool createFallbackCollision )
 	{
+		_timedWorldMaterials = Titanfall2Options.GetBool( "SBOX_TITANFALL2_LOAD_TIMINGS", false )
+			? new( StringComparer.OrdinalIgnoreCase ) : null;
+		_slowestFirstRequest = null;
 		var vertexCount = parsed.World.Meshes.Sum( static mesh => mesh?.Vertices.Length ?? 0 );
 		var indexCount = parsed.World.Meshes.Sum( static mesh => mesh?.Indices.Length ?? 0 );
 		if ( vertexCount == 0 || indexCount == 0 ) return null;
@@ -692,10 +698,20 @@ partial class MapLoader
 	{
 		if ( string.IsNullOrWhiteSpace( materialName ) || !Host.TryGetMaterialPath( materialName, out var registeredPath ) )
 			return null;
+		var firstRequest = _timedWorldMaterials?.Add( registeredPath ) == true;
+		var frame = firstRequest ? Application.FrameCount : 0;
+		var timer = firstRequest ? System.Diagnostics.Stopwatch.StartNew() : null;
 		_materialPrefetch?.Wait( registeredPath );
+		var waitMs = timer?.Elapsed.TotalMilliseconds ?? 0;
 		try
 		{
 			var material = Material.Load( $"mount://{Host.Ident}/{registeredPath}.vmat" );
+			if ( timer is not null )
+			{
+				var totalMs = timer.Elapsed.TotalMilliseconds;
+				if ( _slowestFirstRequest is null || totalMs > _slowestFirstRequest.TotalMs )
+					_slowestFirstRequest = new( registeredPath, frame, waitMs, totalMs - waitMs, totalMs );
+			}
 			return material is not null && material.IsValid ? material : null;
 		}
 		finally { _materialPrefetch?.Consumed( registeredPath ); }

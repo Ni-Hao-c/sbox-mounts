@@ -62,6 +62,7 @@ struct PixelInput
 VS
 {
 	#include "common/vertex.hlsl"
+	#include "titanfall2_cockpit_projection.hlsl"
 
 	PixelInput MainVs( VertexInput v )
 	{
@@ -78,7 +79,7 @@ VS
 		i.nT2MaterialId = 0;
 #endif
 		VS_DecodeObjectSpaceNormalAndTangent( v, i.vNormalOs, i.vTangentUOs_flTangentVSign );
-		return FinalizeVertex( i );
+		return FinalizeTitanfall2CockpitProjection( i );
 	}
 }
 

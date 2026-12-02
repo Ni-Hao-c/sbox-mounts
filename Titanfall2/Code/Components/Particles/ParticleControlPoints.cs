@@ -143,7 +143,7 @@ public sealed class Titanfall2ParticleGeometry : ParticleController
 				if ( remap.Field != 1 ) continue;
 				var value = EvaluateScalarRemap( remap, particle );
 				if ( !float.IsFinite( value ) || value <= 0f ) continue;
-				lifespan = Math.Clamp( remap.ScaleInitial ? lifespan * value : value, 0.05f, 120f );
+				lifespan = Math.Clamp( remap.ApplyOutput( value, lifespan, lifespan ), 0.05f, 120f );
 				changed = true;
 			}
 			if ( changed ) particle.DeathTime = particle.BornTime + lifespan;
@@ -257,12 +257,15 @@ public sealed class Titanfall2ParticleGeometry : ParticleController
 				if ( !float.IsFinite( value ) ) continue;
 				if ( remap.Field == 10 )
 				{
-					trailSeconds = MathF.Max( 0f, remap.ScaleInitial ? trailSeconds * value : value );
+					trailSeconds = MathF.Max( 0f, remap.ApplyOutput( value, trailSeconds, trailSeconds ) );
 					continue;
 				}
-				// Alpha2's initial value is one; normal alpha is multiplied below.
-				if ( remap.ScaleInitial && !(remap.InputAttribute >= 0 && remap.Field == 16)
-					&& _initialValues.TryGetValue( particle, out var initial ) ) value *= remap.Field == 3 ? initial.Radius : initial.Alpha;
+				var currentValue = remap.Field switch { 3 => particle.Size.x, 7 => particle.Alpha, _ => 1f };
+				var initialValue = 1f;
+				// Creation-time Alpha2 remaps multiply the independent default of one.
+				if ( !(remap.InputAttribute >= 0 && remap.Field == 16) && _initialValues.TryGetValue( particle, out var initial ) )
+					initialValue = remap.Field == 3 ? initial.Radius : initial.Alpha;
+				value = remap.ApplyOutput( value, initialValue, currentValue );
 				if ( remap.Field == 3 ) particle.Size = Math.Clamp( value, 0f, Titanfall2ParticleFactory.GetRadiusLimit( _definition ) );
 				else if ( remap.Field == 7 ) particle.Alpha = value;
 				else if ( remap.Field == 16 ) particle.Alpha *= value;

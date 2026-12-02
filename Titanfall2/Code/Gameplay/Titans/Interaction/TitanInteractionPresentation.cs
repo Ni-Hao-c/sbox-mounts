@@ -51,7 +51,7 @@ internal static class Titanfall2InteractionAnimationRules
 /// Plays real mounted MDL clips on their own skeletons. Owns presentation only:
 /// the caller owns interaction locks, authority, elapsed time, camera collision and commit.
 /// </summary>
-internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
+internal sealed partial class Titanfall2TitanInteractionPresentation : IDisposable
 {
 	internal const string DefaultPilotModel = "mount://titanfall2/models/humans/pilots/pilot_medium_reaper_m.mdl.visual.vmdl";
 	internal const string DefaultFirstPersonModel = "mount://titanfall2/models/weapons/arms/pov_pilot_medium_reaper_m.mdl.visual.vmdl";
@@ -144,6 +144,7 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 					renderer.Enabled = false;
 				}
 			result._diagnostics.Add( $"retail clip {pilotSequence}; alignment=animated-ref/{result._attachment}; physical pilot motion is caller-owned" );
+			result.InitializeAudio( pilot, titanSequence );
 			result.Tick( 0 );
 			presentation = result;
 			diagnostic = result.Diagnostic;
@@ -200,6 +201,7 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 		Align( _pilotTrack?.Renderer, target );
 		Align( _firstPersonTrack?.Renderer, target );
 		UpdateHandProps();
+		TickAudio( elapsedSeconds );
 	}
 
 	/// <summary>Presentation-only prop; the interaction session drives authored show/hide events.</summary>
@@ -338,6 +340,15 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 		return false;
 	}
 
+	internal void Complete()
+	{
+		if ( _disposed ) return;
+		_titanTrack?.CompleteAudio();
+		_pilotTrack?.CompleteAudio();
+		_firstPersonTrack?.CompleteAudio();
+		Dispose();
+	}
+
 	public void Dispose()
 	{
 		if ( _disposed ) return;
@@ -358,6 +369,9 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 		internal float Duration { get; }
 		readonly Graph _graph, _previousGraph;
 		readonly bool _previousUseGraph;
+		readonly Titanfall2Mdl53Reader.EventInfo[] _audioEvents;
+		Titanfall2InteractionAudioCursor _audioCursor;
+		Titanfall2SoundEventEmitter _audio;
 		bool _disposed;
 		internal Track( SkinnedModelRenderer renderer, string modelPath, string sequence )
 		{
@@ -372,6 +386,9 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 			if ( clip.IsAdditive ) throw new InvalidDataException( $"Interaction {sequence} is additive and cannot serve as a complete body pose" );
 			Renderer = renderer;
 			Duration = clip.Duration;
+			_audioEvents = ReadEvents( modelPath, sequence )
+				.Where( evt => Titanfall2InteractionAudioRules.TryClassify( evt, out _ ) )
+				.OrderBy( evt => evt.Cycle ).ToArray();
 			_previousGraph = renderer.Animation.Graph;
 			_previousUseGraph = renderer.UseAnimGraph;
 			var builder = Graph.Builder;
@@ -388,10 +405,42 @@ internal sealed class Titanfall2TitanInteractionPresentation : IDisposable
 			if ( Renderer.IsValid() && Renderer.Animation.IsValid && Renderer.Animation.Graph == _graph )
 				Renderer.Animation.Parameters.TrySet( "interaction_cycle", Titanfall2InteractionAnimationRules.Cycle( elapsed, Duration, loop ) );
 		}
+		internal void TickAudio( float elapsed, Action<Titanfall2Mdl53Reader.EventInfo> visit )
+		{
+			if ( _disposed ) return;
+			if ( _audio.IsValid() ) _audio.SetSource( Renderer.WorldPosition );
+			_audioCursor.Visit( _audioEvents, elapsed, Duration, visit );
+		}
+
+		internal bool PlayAudio( string mount, string sound, bool firstPerson, GameObject owner )
+		{
+			if ( !_audio.IsValid() )
+			{
+				var root = new GameObject( Renderer.Scene, false, "TF2 interaction audio" );
+				root.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+				_audio = root.AddComponent<Titanfall2SoundEventEmitter>();
+				_audio.SetOwner( owner );
+				root.Enabled = true;
+			}
+			return _audio.Play( mount, sound, firstPerson, Renderer.WorldPosition );
+		}
+
+		internal void CompleteAudio()
+		{
+			if ( _audio.IsValid() ) _audio.ReleaseWhenFinished();
+			_audio = null;
+		}
+
 		public void Dispose()
 		{
 			if ( _disposed ) return;
 			_disposed = true;
+			if ( _audio.IsValid() )
+			{
+				_audio.StopAll();
+				_audio.GameObject.Destroy();
+			}
+			_audio = null;
 			if ( Renderer.IsValid() && Renderer.Animation.Graph == _graph )
 			{
 				Renderer.Animation.Graph = _previousGraph;

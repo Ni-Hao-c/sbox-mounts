@@ -2,12 +2,24 @@
 /// Ported retail Titanfall 2 RUI update functions (from r2/paks/Win64/ui(11).dll).
 /// Each function populates a Titanfall2RuiState data block from bound arguments and elapsed time.
 /// </summary>
-internal static class Titanfall2RuiCode
+internal static partial class Titanfall2RuiCode
 {
 	internal static bool Has( string name ) => Find( name ) is not null;
 
 	internal static Action<Titanfall2RuiState> Find( string name ) => name?.ToLowerInvariant() switch
 	{
+		"crosshair_40mm" => Tone40mm,
+		"crosshair_40mm_burst" => Tone40mmBurst,
+		"crosshair_ion" => IonSplitter,
+		"crosshair_leadwall" => RoninLeadwall,
+		"crosshair_scorch" => ScorchThermite,
+		"crosshair_titan_sniper" => NorthstarRailgun,
+		"crosshair_plus" => MonarchPlus,
+		"crosshair_tri" => MonarchTri,
+		"crosshair_titan_predator_close_range" => PredatorClose,
+		"crosshair_titan_predator_long_range" => PredatorLong,
+		"crosshair_titan_predator_power_shot_close" => PredatorPowerShotClose,
+		"crosshair_titan_predator_power_shot_long" => PredatorPowerShotLong,
 		"r101_ammo_counter" => R101,
 		"kraber_ammo_counter" => s => Rounds( s, new( 0x28, 0x2c, 0x34, 0x70, -1, 0x3c, 0x40, 0x50, 0x68, 0x64, 0x6c, 0x38, 0x74, 0x78, 0x80, 0x60 ),
 				Blue, Orange, Red, true, 3.984375f, (7, 6.984375f), "models/weapons/attachments/50cal_bullet_C_Black", "models/weapons/attachments/50cal_bullet_C" ),
@@ -84,7 +96,7 @@ internal static class Titanfall2RuiCode
 			s.Image( 0x60, "models/weapons/attachments/double_take_milspec_visible" );
 			s.Image( 0x64, "models/weapons/attachments/double_take_milspec" );
 		},
-		_ => null,
+		var key => FindTitanSkill( key ),
 	};
 
 	static float Fraction( Titanfall2RuiState s, int ammo, int clip ) => s.I( ammo ) / Math.Max( (float)s.I( clip ), 1 );

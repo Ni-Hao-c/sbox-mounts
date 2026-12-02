@@ -160,8 +160,8 @@ static class Titanfall2ParticleFactory
 				? 0f : Math.Clamp( (input - remap.InputMin) / (remap.InputMax - remap.InputMin), 0f, 1f );
 			var value = MathX.Lerp( remap.OutputMin, remap.OutputMax, t );
 			if ( !float.IsFinite( value ) || value <= 0f ) continue;
-			minLife = Math.Clamp( remap.ScaleInitial ? minLife * value : value, 0.05f, 120f );
-			maxLife = Math.Clamp( remap.ScaleInitial ? maxLife * value : value, 0.05f, 120f );
+			minLife = Math.Clamp( remap.ApplyOutput( value, minLife, minLife ), 0.05f, 120f );
+			maxLife = Math.Clamp( remap.ApplyOutput( value, maxLife, maxLife ), 0.05f, 120f );
 		}
 		return (MathF.Min( minLife, maxLife ), MathF.Max( minLife, maxLife ));
 	}
@@ -543,7 +543,7 @@ static class Titanfall2ParticleFactory
 	{
 		var graphs = definition.ScalarGraphs.Where( static graph => graph.OutputField == 3 ).ToArray();
 		var radiusLimit = GetRadiusLimit( definition );
-		var minimum = Math.Clamp( definition.RadiusMinimum * definition.RadiusMultiplierMinimum, 0.01f, radiusLimit );
+		var minimum = Math.Clamp( definition.RadiusMinimum * definition.RadiusMultiplierMinimum, 0f, radiusLimit );
 		var maximum = Math.Clamp( definition.RadiusMaximum * definition.RadiusMultiplierMaximum, minimum, radiusLimit );
 		if ( definition.EndCapLifetime || (definition.RadiusScale is null && graphs.Length == 0) ) return Range( minimum, maximum );
 		return new ParticleFloat
@@ -552,10 +552,10 @@ static class Titanfall2ParticleFactory
 			Evaluation = ParticleFloat.EvaluationType.Life,
 			CurveA = CreateComposedCurve( definition.LifetimeMinimum, graphs,
 				time => minimum * EvaluateScale( definition.RadiusScale, time ),
-				GetScaleTimes( definition.RadiusScale ), 0.01f, radiusLimit ),
+				GetScaleTimes( definition.RadiusScale ), 0f, radiusLimit ),
 			CurveB = CreateComposedCurve( definition.LifetimeMaximum, graphs,
 				time => maximum * EvaluateScale( definition.RadiusScale, time ),
-				GetScaleTimes( definition.RadiusScale ), 0.01f, radiusLimit )
+				GetScaleTimes( definition.RadiusScale ), 0f, radiusLimit )
 		};
 	}
 

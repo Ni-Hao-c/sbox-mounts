@@ -28,6 +28,8 @@ titanfall2titancockpithud {
 	.telemetry { font-size: 10px; letter-spacing: 1.5px; color: #88bed6; margin-top: 2px; opacity: 0.85; }
 	.embark-progress { position: absolute; left: 50%; top: 54%; margin-left: -140px; width: 280px; opacity: 0; }
 	.embark-bar { height: 5px; }
+	.retail-crosshair { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+	&.boarding .retail-crosshair { display: none; }
 	.reticle { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
 	.primary-reticle { position: absolute; width: 0; height: 0; transition: opacity 0.08s ease; }
 	.reticle-tick, .reticle-center { position: absolute; background-color: #e4f6ff; box-shadow: 0 0 2px 1px #08121be6; }
@@ -141,7 +143,6 @@ titanfall2titancockpithud {
 	.controls { position: absolute; left: 42%; right: 3.5%; bottom: 2%; text-align: right; font-size: 11px; color: #a5becf; opacity: 0.72; }
 	&.critical .stat, &.critical .cockpit-message { color: #ff786d; }
 	&.critical .hull-bar .bar-art { background-tint: #ff786d; }
-	&.boarding { background-color: #06142777; }
 	&.boarding .embark-progress { opacity: 1; }
 	&.boarding .compass-bar, &.boarding .reticle, &.boarding .integrity, &.boarding .systems, &.boarding .ammunition, &.boarding .dash, &.boarding .controls { opacity: 0; }
 }

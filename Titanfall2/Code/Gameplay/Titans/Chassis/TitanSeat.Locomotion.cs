@@ -1,3 +1,11 @@
+internal static class Titanfall2PhaseDashRules
+{
+	// mp_titanability_phase_dash.nut supplies an impulse; the mount retains its existing gravity and gait braking.
+	internal const float InitialSpeed = 1000f;
+	internal const float InitialLift = 200f;
+	internal static float VerticalStep( float velocity, float dt ) => velocity * dt - 0.5f * Titanfall2TitanDriveRules.Gravity * dt * dt;
+}
+
 public sealed partial class Titanfall2TitanSeat
 {
 	[Property] public string CrouchAction { get; set; } = "duck";
@@ -148,12 +156,24 @@ public sealed partial class Titanfall2TitanSeat
 		CrouchAmount = IsCrouched ? 1f : 0f;
 	}
 
+	void BeginPhaseDash( PlayerController pilot )
+	{
+		var input = Input.AnalogMove.WithZ( 0 );
+		var direction = input.LengthSquared > 0.01f ? input.Normal : Vector3.Forward;
+		_dashDirection = Rotation.FromYaw( pilot.EyeTransform.Rotation.Yaw() ) * direction;
+		_drivePlanarVelocity = _dashDirection * Titanfall2PhaseDashRules.InitialSpeed;
+		_verticalVelocity = Titanfall2PhaseDashRules.InitialLift;
+		_dashTime = 0;
+		_driveGrounded = false;
+		_phaseDashActive = true;
+	}
+
 	void TickDriveLocomotion( PlayerController pilot, Titanfall2TitanKit kit )
 	{
 		var dt = Time.Delta;
 		var core = Actor.GetComponent<Titanfall2TitanCore>();
 		var hovering = kit is { IsHovering: true } || core is { FlightCoreActive: true };
-		var dashing = _dashTime > 0;
+		var dashing = _phaseDashActive || _dashTime > 0;
 		var yielded = _driveInputYielded;
 		var captured = _driveInputCaptured;
 		var input = yielded ? Vector3.Zero : Input.AnalogMove.WithZ( 0 );
@@ -174,12 +194,19 @@ public sealed partial class Titanfall2TitanSeat
 			|| core is { BlocksPrimary: true, SwordCoreActive: false };
 		var wantsSprint = Titanfall2TitanStanceRules.WantsSprint( input, sprintHeld, sprintBlocked );
 		var sprint = false;
-		if ( dashing )
+		if ( _phaseDashActive )
+		{
+			var moved = TryDrive( _drivePlanarVelocity * dt );
+			_drivePlanarVelocity = moved ? DriveVelocity.WithZ( 0 ) : Vector3.Zero;
+			// Phase grants an impulse, not a timed dash. Landing returns the remaining momentum to normal gait braking.
+			if ( _driveGrounded ) _phaseDashActive = false;
+		}
+		else if ( dashing )
 		{
 			_drivePlanarVelocity = Vector3.Zero;
 			var chassis = kit?.Kit ?? Titanfall2TitanKit.Chassis.None;
-			var dashSpeed = _phaseDashActive ? 1250f : Titanfall2TitanDriveRules.ChassisDashSpeed( chassis );
-			if ( !TryDrive( _dashDirection * (dashSpeed * dt) ) ) { _dashTime = 0; _phaseDashActive = false; }
+			var dashSpeed = Titanfall2TitanDriveRules.ChassisDashSpeed( chassis );
+			if ( !TryDrive( _dashDirection * (dashSpeed * dt) ) ) _dashTime = 0;
 		}
 		else
 		{

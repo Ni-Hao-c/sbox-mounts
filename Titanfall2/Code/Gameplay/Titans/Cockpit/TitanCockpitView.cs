@@ -205,6 +205,13 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 		return 2f * MathF.Atan( MathF.Tan( halfRad ) / ReferenceAspectRatio ) * (180f / MathF.PI);
 	}
 
+	internal static float CockpitProjectionScale( float cameraFieldOfView, CameraComponent.Axis axis )
+	{
+		var shellFieldOfView = ResolveCameraFieldOfView( CockpitFieldOfView, axis );
+		var halfDegreesToRadians = MathF.PI / 360f;
+		return MathF.Tan( cameraFieldOfView * halfDegreesToRadians ) / MathF.Tan( shellFieldOfView * halfDegreesToRadians );
+	}
+
 	internal static Transform BuildCockpitTransform( Transform cockpitCamera, Transform localCockpitCamera, float depthScale = CockpitDepthScale )
 	{
 		var localRoot = localCockpitCamera.ToLocal( global::Transform.Zero );
@@ -286,6 +293,7 @@ public sealed partial class Titanfall2TitanCockpitView : Component, ICameraModif
 			// Scale the cockpit radially around the eye so it occupies a strictly closer overlay
 			// depth band than the Titan weapon/arms without altering its screen-space projection.
 			_visual.WorldTransform = BuildCockpitTransform( cockpitCamera, localCockpit );
+			_renderer.Attributes.Set( "T2CockpitProjectionScale", CockpitProjectionScale( view.FieldOfView, camera.FovAxis ) );
 		}
 
 		var kitHolstersPrimary = Seat?.Actor?.GetComponent<Titanfall2TitanKit>() is { ActionLocks.HolstersPrimaryViewModel: true };

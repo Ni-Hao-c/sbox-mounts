@@ -93,6 +93,7 @@ public sealed partial class Titanfall2TitanKit
 			var ion = IonData();
 			if ( ion is null || SharedEnergy < ion.LaserCost )
 			{
+				if ( ion is not null ) NoteEnergyShortfall( ion.LaserCost );
 				LastOffenseFailure = "共享能量不足";
 				return;
 			}
@@ -231,6 +232,7 @@ public sealed partial class Titanfall2TitanKit
 		ClearPrimaryAdsInput();
 		ClearHoldDefenseInput();
 		if ( !Networking.IsHost || IsProxy ) return;
+		CancelOffhandAction();
 		CancelActiveMelee();
 		MeleeActionRemaining = 0f;
 		if ( !includeLifecycle ) return;

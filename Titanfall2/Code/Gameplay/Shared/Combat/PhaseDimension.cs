@@ -14,6 +14,15 @@ internal static class Titanfall2PhaseDimension
 	internal const string PhasedTag = "tf2-phased";
 	internal const string RealspaceTag = "tf2-realspace";
 
+	internal static void UpdateRoninPresentation( Titanfall2Npc actor, bool active )
+	{
+		if ( !actor.IsValid() || Application.IsHeadless || Application.IsDedicatedServer ) return;
+		var presentation = actor.GetComponent<Titanfall2RoninPhasePresentation>();
+		var ronin = actor.GetComponent<Titanfall2TitanKit>() is { Kit: Titanfall2TitanKit.Chassis.Ronin };
+		if ( !presentation.IsValid() && (active || ronin) ) presentation = actor.GameObject.AddComponent<Titanfall2RoninPhasePresentation>();
+		presentation?.SetPhaseActive( actor, active );
+	}
+
 	static readonly Dictionary<CameraComponent, int> _cameraPhaseRefCount = [];
 	static readonly Dictionary<CameraComponent, (bool Realspace, bool Projectile)> _cameraOriginalExclusions = [];
 

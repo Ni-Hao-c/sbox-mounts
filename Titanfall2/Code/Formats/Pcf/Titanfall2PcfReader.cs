@@ -160,8 +160,6 @@ static class Titanfall2PcfReader
 		if ( definition.Burst <= 0f && definition.BurstSpacing <= 0f && definition.EmissionRate <= 0f && definition.EmissionRateOverDistance <= 0f ) definition.Burst = 1f;
 		if ( definition.LifetimeMaximum <= 0f ) definition.LifetimeMaximum = MathF.Max( definition.LifetimeMinimum, 1f );
 		if ( definition.LifetimeMinimum <= 0f ) definition.LifetimeMinimum = definition.LifetimeMaximum;
-		if ( definition.RadiusMaximum <= 0f ) definition.RadiusMaximum = MathF.Max( definition.RadiusMinimum, 1f );
-		if ( definition.RadiusMinimum <= 0f ) definition.RadiusMinimum = definition.RadiusMaximum;
 		definition.Duration = MathF.Max( 0.05f, definition.LifetimeMaximum );
 		return definition;
 	}
@@ -393,7 +391,8 @@ static class Titanfall2PcfReader
 			definition.ScalarRemaps.Add( new( -1, 0, -1, source.GetInt( "output field", 3 ),
 				source.GetFloat( "input minimum", 0f ), source.GetFloat( "input maximum", 1f ),
 				source.GetFloat( "output minimum", 0f ), source.GetFloat( "output maximum", 1f ),
-				source.GetBool( "output is scalar of initial random range", false ), initialOnly, 8 ) );
+				source.GetBool( "output is scalar of initial random range", false ), initialOnly, 8,
+				source.GetBool( "output is scalar of current value", false ) ) );
 			return true;
 		}
 		var distance = function.Equals( "Remap Distance Between Two Control Points to Scalar", StringComparison.OrdinalIgnoreCase );
@@ -406,7 +405,8 @@ static class Titanfall2PcfReader
 			source.GetInt( "output field", 3 ),
 			source.GetFloat( distance ? "distance minimum" : "input minimum", 0f ), source.GetFloat( distance ? "distance maximum" : "input maximum", 1f ),
 			source.GetFloat( "output minimum", 0f ), source.GetFloat( "output maximum", 1f ),
-			source.GetBool( "output is scalar of initial random range", false ), initialOnly ) );
+			source.GetBool( "output is scalar of initial random range", false ), initialOnly,
+			ScaleCurrent: source.GetBool( "output is scalar of current value", false ) ) );
 		return true;
 	}
 
@@ -950,7 +950,11 @@ internal readonly record struct RgbaColor( byte R, byte G, byte B, byte A )
 }
 
 internal readonly record struct ParticleRandomFadeDefinition( float Minimum, float Maximum, float Exponent, bool Proportional );
-internal readonly record struct ParticleControlScalarDefinition( int ControlPoint, int Component, int EndPoint, int Field, float InputMin, float InputMax, float OutputMin, float OutputMax, bool ScaleInitial, bool InitialOnly, int InputAttribute = -1 );
+internal readonly record struct ParticleControlScalarDefinition( int ControlPoint, int Component, int EndPoint, int Field, float InputMin, float InputMax, float OutputMin, float OutputMax, bool ScaleInitial, bool InitialOnly, int InputAttribute = -1, bool ScaleCurrent = false )
+{
+	internal float ApplyOutput( float remapped, float initial, float current ) =>
+		remapped * (ScaleInitial ? initial : ScaleCurrent ? current : 1f);
+}
 internal readonly record struct ParticleCountRemapDefinition( int Field, float InputMin, float InputMax, float OutputMin, float OutputMax, bool ScaleInitial, bool OnlyWithinRange, bool FromEnd );
 internal readonly record struct ParticleFadeDefinition( float FadeInStart, float FadeInEnd, float FadeOutStart, float FadeOutEnd );
 internal readonly record struct ParticleScaleDefinition( float StartTime, float EndTime, float StartScale, float EndScale );

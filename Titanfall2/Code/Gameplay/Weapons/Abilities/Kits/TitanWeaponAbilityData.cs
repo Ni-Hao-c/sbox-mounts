@@ -5,6 +5,10 @@ using System.Text;
 internal sealed record Titanfall2TitanAbilityData( Titanfall2ProjectileSettings Projectile, float Damage,
 	float TitanDamage, float Range, int Shots, float Interval, string Sound, string Tracer )
 {
+	internal float DeploySeconds { get; init; }
+	internal float HolsterSeconds { get; init; }
+	internal bool KeepsPrimaryInHand { get; init; }
+
 	internal Titanfall2ProjectileSettings MountedProjectile( string ident ) => Projectile with
 	{
 		MountIdent = ident,
@@ -84,7 +88,12 @@ internal sealed partial record Titanfall2WeaponData
 			(int)Math.Clamp( Number( "burst_fire_count", 1 ), 1, 12 ),
 			1f / Math.Clamp( Number( "fire_rate", 10 ), 0.1f, 60 ),
 			Get( "fire_sound_1_player_3p" ) is { Length: > 0 } sound ? sound : Get( "burst_or_looping_fire_sound_start_3p" ),
-			Get( "tracer_effect" ) );
+			Get( "tracer_effect" ) )
+		{
+			DeploySeconds = MathF.Max( 0, Number( "deploy_time" ) ),
+			HolsterSeconds = MathF.Max( 0, Number( "holster_time" ) ),
+			KeepsPrimaryInHand = Get( "offhand_keep_primary_in_hand" ) == "1"
+		};
 	}
 }
 
