@@ -9,6 +9,8 @@ Shared combat mechanics, audio emitters/aliases, animation players, and prewarm 
   - `EmpStatus.cs` — Retail Arc Grenade / EMP status (`50%` move slow, `35%` turn slow via `ShortestAngleDelta`, view jitter, fullscreen scanline/vignette HUD, audio, cleansed by Phase Shift).
   - `PhaseDimension.cs` — Shared Phase Shift / Ronin Phase Dash dimension isolation and safe exit overlap resolution.
   - `GroundWave.cs` — Advancing floor-following waves (Scorch Firewall & Ronin Arc Wave) that stop at walls/ledges.
+  - `NpcActionRunner.cs` — `Titanfall2NpcActionRunner`: unified host action clock resolving MDL53 event timing (`AnimationEvent` / `ActivityEndFallback` / `TimingFallback`), at-most-once commit callbacks, and silent cancellation shared by `Npc.Melee`, `Npc.Ordnance`, and `TitanKit.Ai`.
+  - `SceneRegistry.cs` — `Titanfall2SceneRegistry<T>`: per-scene `ConditionalWeakTable`-backed O(1) active-component index (`OnEnabled`/`OnDisabled`/`OnDestroy`) replacing hot `Scene.GetAllComponents<T>()` loops (`Titanfall2TitanKit`, `Titanfall2ParticleWall`, `Titanfall2Npc`, `Titanfall2Projectile`).
 - `Audio/`:
   - `ImpactAudioAliasCatalog.cs` — Data-driven impact sound lookup (`audio_aliases.json` overlay).
   - `SoundEventEmitter.cs`, `DelayedWeaponSound.cs`, `OrdnanceSounds.cs`.

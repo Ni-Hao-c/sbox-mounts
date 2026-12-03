@@ -192,6 +192,21 @@ public sealed class Titanfall2SoundEventEmitter : Component
 			if ( !UpdateVoice( _voices[i] ) ) { _voices[i].Handle?.Stop( 0 ); _voices.RemoveAt( i ); }
 		if ( _transient && _voices.Count == 0 ) GameObject.Destroy();
 	}
+	internal void StopByName( string eventName )
+	{
+		if ( string.IsNullOrWhiteSpace( eventName ) ) return;
+		for ( var i = _voices.Count - 1; i >= 0; i-- )
+		{
+			var voice = _voices[i];
+			if ( voice.Stopping ) continue;
+			if ( !string.Equals( voice.EventName, eventName, StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( voice.AuthoredEventName, eventName, StringComparison.OrdinalIgnoreCase ) ) continue;
+			if ( !voice.Started || !voice.Handle.IsValid() ) { _voices.RemoveAt( i ); continue; }
+			voice.Handle.Stop( 0.025f );
+			voice.Stopping = true;
+		}
+	}
+
 	internal void StopSustain()
 	{
 		for ( var i = _voices.Count - 1; i >= 0; i-- )

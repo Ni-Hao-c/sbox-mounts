@@ -18,6 +18,31 @@ public static class Titanfall2CollisionQueries
 	public static SceneTraceResult Run( SceneTrace trace, uint mask, bool includeOtherObjects = true )
 		=> Run( trace, mask, includeOtherObjects, out _ );
 
+	/// <summary>Multi-hit contents-masked trace sorted nearest-first across all 7-tag batches and ordinary objects.</summary>
+	public static SceneTraceResult[] RunAll( SceneTrace trace, Titanfall2TraceMask mask, bool includeOtherObjects = true )
+		=> RunAll( trace, (uint)mask, includeOtherObjects );
+
+	public static SceneTraceResult[] RunAll( SceneTrace trace, uint mask, bool includeOtherObjects = true )
+	{
+		var chunks = TagsFor( mask );
+		if ( chunks.Length == 0 )
+			return includeOtherObjects ? trace.WithoutTags( ClassifiedTag ).RunAll().ToArray() : [];
+
+		var results = new List<SceneTraceResult>();
+		foreach ( var tags in chunks )
+		{
+			foreach ( var hit in trace.HitTriggers().WithAllTags( ClassifiedTag ).WithAnyTags( tags ).RunAll() )
+				if ( hit.Hit || hit.StartedSolid ) results.Add( hit );
+		}
+		if ( includeOtherObjects )
+		{
+			foreach ( var hit in trace.WithoutTags( ClassifiedTag ).RunAll() )
+				if ( hit.Hit || hit.StartedSolid ) results.Add( hit );
+		}
+		results.Sort( static ( a, b ) => (a.StartedSolid ? 0f : a.Fraction).CompareTo( b.StartedSolid ? 0f : b.Fraction ) );
+		return results.ToArray();
+	}
+
 	// BaseCombatWeapon exposes a trace-builder hook, rather than a result hook.
 	// Select the winning contents batch first, then let its normal volley/claim path
 	// run that builder. This costs one extra trace, but preserves native ammo and RPCs.

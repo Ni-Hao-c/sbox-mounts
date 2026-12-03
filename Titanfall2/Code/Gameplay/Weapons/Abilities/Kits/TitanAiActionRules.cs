@@ -1,37 +1,62 @@
+using Titanfall2.Formats;
 using Chassis = Titanfall2TitanKit.Chassis;
 
 public enum Titanfall2TitanAiAction { None, Offense, Defense, Utility, Smoke, Melee, Core, VortexRelease }
 public enum Titanfall2TitanAiPhase { Idle, Prepare, Active, Recover }
 
-/// <summary>Small host action clock. Effects are committed exactly once; cancellation never commits them.</summary>
+/// <summary>Titan AI action clock backed by <see cref="Titanfall2NpcActionRunner"/>.</summary>
 internal sealed class Titanfall2TitanAiActionClock
 {
+	readonly Titanfall2NpcActionRunner _runner = new();
+
 	internal Titanfall2TitanAiAction Action { get; private set; }
-	internal Titanfall2TitanAiPhase Phase { get; private set; }
-	internal int Serial { get; private set; }
-	internal float Elapsed { get; private set; }
-	internal float PrepareSeconds { get; private set; }
-	internal float RecoverySeconds { get; private set; }
-	internal bool Committed { get; private set; }
-	internal bool Busy => Action != Titanfall2TitanAiAction.None;
+	internal Titanfall2TitanAiPhase Phase => _runner.Phase switch
+	{
+		Titanfall2ActionPhase.Prepare => Titanfall2TitanAiPhase.Prepare,
+		Titanfall2ActionPhase.Active => Titanfall2TitanAiPhase.Active,
+		Titanfall2ActionPhase.Recover => Titanfall2TitanAiPhase.Recover,
+		_ => Titanfall2TitanAiPhase.Idle
+	};
+	internal int Serial => _runner.Serial;
+	internal float Elapsed => _runner.Elapsed;
+	internal float PrepareSeconds => _runner.PrepareSeconds;
+	internal float RecoverySeconds => _runner.RecoverySeconds;
+	internal float VisualDelay => _runner.VisualDelay;
+	internal float VisualDuration => _runner.VisualDuration;
+	internal Titanfall2ActionCommitSource CommitSource => _runner.CommitSource;
+	internal bool Committed => _runner.Committed;
+	internal bool Busy => Action != Titanfall2TitanAiAction.None && _runner.Busy;
+
 	internal bool Start( Titanfall2TitanAiAction action, float prepare, float recovery )
 	{
-		if ( Busy || action == Titanfall2TitanAiAction.None || !float.IsFinite( prepare ) || !float.IsFinite( recovery ) ) return false;
-		Action = action; PrepareSeconds = MathF.Max( 0, prepare ); RecoverySeconds = MathF.Max( 0, recovery );
-		Elapsed = 0; Committed = false; Phase = Titanfall2TitanAiPhase.Prepare; Serial++;
+		if ( action == Titanfall2TitanAiAction.None || !_runner.Start( prepare, recovery ) ) return false;
+		Action = action;
 		return true;
 	}
-	internal bool Advance( float seconds )
+
+	internal bool StartWithClip(
+		Titanfall2TitanAiAction action,
+		float prepare,
+		float recovery,
+		Titanfall2Mdl53Reader.EventInfo[] events,
+		float clipDuration,
+		float prepareClipDuration,
+		float recoverClipDuration,
+		Func<Titanfall2Mdl53Reader.EventInfo, bool> eventFilter,
+		bool allowActivityEndFallback )
 	{
-		if ( !Busy || !float.IsFinite( seconds ) || seconds < 0 ) return false;
-		Elapsed += seconds;
-		if ( Committed || Elapsed < PrepareSeconds ) return false;
-		Committed = true; Phase = Titanfall2TitanAiPhase.Active;
+		if ( action == Titanfall2TitanAiAction.None ) return false;
+		if ( !_runner.Start( prepare, recovery, events, clipDuration, prepareClipDuration, recoverClipDuration,
+			eventFilter, allowActivityEndFallback ) )
+			return false;
+		Action = action;
 		return true;
 	}
-	internal void Recover() { if ( Busy ) { Phase = Titanfall2TitanAiPhase.Recover; Elapsed = 0; } }
-	internal bool RecoveryFinished => Phase == Titanfall2TitanAiPhase.Recover && Elapsed >= RecoverySeconds;
-	internal void Cancel() { Action = Titanfall2TitanAiAction.None; Phase = Titanfall2TitanAiPhase.Idle; Elapsed = 0; Committed = false; }
+
+	internal bool Advance( float seconds ) => Busy && _runner.Advance( seconds );
+	internal void Recover() { if ( Busy ) _runner.EnterRecover(); }
+	internal bool RecoveryFinished => Busy && _runner.RecoveryFinished;
+	internal void Cancel() { Action = Titanfall2TitanAiAction.None; _runner.Cancel(); }
 }
 
 internal static class Titanfall2TitanAiRules
@@ -42,9 +67,12 @@ internal static class Titanfall2TitanAiRules
 	{
 		if ( !float.IsFinite( duration ) || duration <= 0 || !float.IsFinite( cycle ) || cycle is < 0 or > 1 )
 			return new( prepare, recovery, 0, prepare + recovery );
-		var contact = duration * cycle;
-		var delay = MathF.Max( 0, prepare - contact );
-		return new( delay + contact, MathF.Max( recovery, duration - contact ), delay, duration );
+		var resolved = Titanfall2NpcActionRunner.ResolveTiming(
+			prepare, recovery,
+			events: [new Titanfall2Mdl53Reader.EventInfo { Name = "AE_NPC_WEAPON_FIRE", Cycle = cycle }],
+			clipDuration: duration,
+			eventFilter: _ => true );
+		return new( resolved.Prepare, resolved.Recover, resolved.VisualDelay, resolved.VisualDuration );
 	}
 	internal static bool CoreHasBenefit( Chassis kit, int upgradeLevel, float shieldFraction, float distance,
 		float targetHealth, bool targetHeavy, bool groundClear )

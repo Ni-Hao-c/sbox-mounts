@@ -1,3 +1,5 @@
+using Titanfall2.Formats;
+
 /// <summary>
 /// One host director owns autonomous skill decisions. Skill executors remain shared with the cockpit;
 /// an accepted action keeps its target and phase until commit, cancellation or recovery.
@@ -338,7 +340,6 @@ public sealed partial class Titanfall2TitanKit
 	bool StartAiAction( Titanfall2TitanAiAction action, GameObject target, Ray aim, float prepare, float recovery, string reason )
 	{
 		if ( _aiAction.Busy ) return false;
-		_aiVisualDelay = 0; _aiVisualDuration = prepare + recovery;
 		var role = AnimationRoleFor( action );
 		var clips = Actor.AnimationData?.Clips;
 		var clip = clips?.FirstOrDefault( x => x.Role == role );
@@ -348,30 +349,33 @@ public sealed partial class Titanfall2TitanKit
 		var recoverClip = clips?.FirstOrDefault( x => x.Role == role + "_recover" && x.Duration > 0 );
 		_aiPrepareRole = prepareClip?.Role; _aiPrepareClipDuration = prepareClip?.Duration ?? 0;
 		_aiRecoverRole = recoverClip?.Role; _aiRecoverClipDuration = recoverClip?.Duration ?? 0;
-		var evt = clip?.Sequence?.Events?.FirstOrDefault( e => Titanfall2TitanAiRules.IsWeaponFireEvent( e.Name )
-			&& float.IsFinite( e.Cycle ) && e.Cycle is >= 0 and <= 1 );
-		if ( action == Titanfall2TitanAiAction.Offense && clip is { Duration: > 0 } && evt is not null
-			&& (!roninArc || evt.Cycle > 0f || _aiPrepareClipDuration > 0f) )
+
+		var allowEvent = action == Titanfall2TitanAiAction.Offense;
+		var allowActivityEnd = action is not (Titanfall2TitanAiAction.Core or Titanfall2TitanAiAction.Melee);
+		Func<Titanfall2Mdl53Reader.EventInfo, bool> eventFilter = allowEvent
+			? e => Titanfall2TitanAiRules.IsWeaponFireEvent( e.Name ) && (!roninArc || e.Cycle > 0f || _aiPrepareClipDuration > 0f)
+			: null;
+
+		if ( !_aiAction.StartWithClip( action, prepare, recovery, clip?.Sequence?.Events, clip?.Duration ?? 0f,
+			_aiPrepareClipDuration, _aiRecoverClipDuration, eventFilter, allowActivityEnd ) )
+			return false;
+
+		_aiVisualDelay = _aiAction.VisualDelay;
+		_aiVisualDuration = _aiAction.VisualDuration;
+		switch ( _aiAction.CommitSource )
 		{
-			var timing = Titanfall2TitanAiRules.EventTiming( MathF.Max( prepare, _aiPrepareClipDuration + clip.Duration * evt.Cycle ),
-				recovery, clip.Duration, evt.Cycle );
-			prepare = timing.Prepare; recovery = timing.Recover;
-			_aiVisualDelay = timing.VisualDelay; _aiVisualDuration = timing.VisualDuration;
-			recovery += _aiRecoverClipDuration;
-			reason += ":animation-event";
+			case Titanfall2ActionCommitSource.AnimationEvent:
+				reason += ":animation-event";
+				break;
+			case Titanfall2ActionCommitSource.ActivityEndFallback:
+				reason += ":activity-end-fallback";
+				break;
+			default:
+				_aiPrepareRole = null;
+				_aiRecoverRole = null;
+				reason += ":timing-fallback";
+				break;
 		}
-		else if ( action is not (Titanfall2TitanAiAction.Core or Titanfall2TitanAiAction.Melee) && clip is { Duration: > 0 } )
-		{
-			// With no authoritative effect event, finish the authored main activity before committing.
-			// This is an explicit end-of-activity fallback, not an invented event in the retail data.
-			_aiVisualDelay = MathF.Max( 0, MathF.Max( prepare - clip.Duration, _aiPrepareClipDuration ) );
-			_aiVisualDuration = clip.Duration;
-			prepare = _aiVisualDelay + clip.Duration;
-			recovery = MathF.Max( recovery, _aiRecoverClipDuration );
-			reason += ":activity-end-fallback";
-		}
-		else { _aiPrepareRole = null; _aiRecoverRole = null; reason += ":timing-fallback"; }
-		if ( !_aiAction.Start( action, prepare, recovery ) ) return false;
 		if ( action == Titanfall2TitanAiAction.Melee
 			|| action == Titanfall2TitanAiAction.Offense && Kit is Chassis.Ronin or Chassis.Scorch
 			|| action == Titanfall2TitanAiAction.Core && Kit is Chassis.Ion or Chassis.Tone or Chassis.Scorch )
@@ -510,7 +514,7 @@ public sealed partial class Titanfall2TitanKit
 	bool FindIncomingThreat( out Vector3 origin )
 	{
 		origin = default;
-		foreach ( var projectile in Scene.GetAllComponents<Titanfall2Projectile>() )
+		foreach ( var projectile in Titanfall2SceneRegistry<Titanfall2Projectile>.Snapshot( Scene ) )
 		{
 			if ( !projectile.IsInFlight || !ShouldBlock( projectile.CombatAttacker ) ) continue;
 			var offset = projectile.WorldPosition - Eye;

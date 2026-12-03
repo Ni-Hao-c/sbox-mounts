@@ -21,6 +21,8 @@ internal sealed class Titanfall2NpcTacticsController
 	TimeUntil _relocate;
 	Vector3? _combatDestination;
 	Vector3? _failedDestination;
+	Vector3? _pendingRetreat;
+	Vector3? _pendingCover;
 	TimeUntil _avoidFailed;
 	Vector3 _progressPosition;
 	TimeSince _progressAge;
@@ -72,7 +74,7 @@ internal sealed class Titanfall2NpcTacticsController
 			if ( _squadCall <= 0 )
 			{
 				_squadCall = 1;
-				foreach ( var ally in npc.Scene.GetAllComponents<Titanfall2Npc>() )
+				foreach ( var ally in Titanfall2SceneRegistry<Titanfall2Npc>.Snapshot( npc.Scene ) )
 				{
 					if ( ally == npc || ally.Dead || !ally.CanFight || !ally.UsesEngineSchedules || ally.SeesContact
 						|| ally.IsHostileToFaction( npc.Faction ) || Titanfall2Npc.IsNeutralFaction( ally.Faction )
@@ -166,7 +168,7 @@ internal sealed class Titanfall2NpcTacticsController
 		hazardOrigin = default;
 		escapeDistance = 0;
 
-		foreach ( var other in npc.Scene.GetAllComponents<Titanfall2Npc>() )
+		foreach ( var other in Titanfall2SceneRegistry<Titanfall2Npc>.Snapshot( npc.Scene ) )
 		{
 			if ( other == npc || other.Dead || !other.IsNukeHazard ) continue;
 			var radius = MathF.Max( 420f, other.NukeBlastRadius + npc.BodyRadius );
@@ -176,7 +178,7 @@ internal sealed class Titanfall2NpcTacticsController
 			return true;
 		}
 
-		foreach ( var shot in npc.Scene.GetAllComponents<Titanfall2Projectile>() )
+		foreach ( var shot in Titanfall2SceneRegistry<Titanfall2Projectile>.Snapshot( npc.Scene ) )
 		{
 			if ( !shot.IsValid() ) continue;
 			var behavior = shot.Settings.Behavior;
@@ -192,10 +194,95 @@ internal sealed class Titanfall2NpcTacticsController
 		return false;
 	}
 
+	internal void OnMeleeScheduleEnded() => _plan = 0;
+
+	internal void BeginScheduledMove( Titanfall2Npc npc, Vector3 destination, Titanfall2Npc.CombatActions action )
+		=> MoveTo( npc, destination, action );
+
+	internal bool CanStartScheduledMelee( Titanfall2Npc npc, out Ray aim )
+	{
+		aim = default;
+		if ( npc.AiOwnsMovement || npc.GetComponent<Titanfall2TitanKit>().IsValid() || _reaction > 0
+			|| npc.MeleeDamage <= 0 || npc.Reloading || !npc.CanStartMeleeNow ) return false;
+		if ( !_seesContact || !npc.HasLineOfSight( npc.CurrentTarget ) ) return false;
+		var delta = npc.CurrentTarget.WorldPosition - npc.WorldPosition;
+		if ( delta.LengthSquared > npc.MeleeRange * npc.MeleeRange ) return false;
+		var aimPoint = Titanfall2Npc.AimAtInternal( npc.CurrentTarget );
+		aim = new Ray( npc.EyePositionInternal, (aimPoint - npc.EyePositionInternal).Normal );
+		return true;
+	}
+
+	internal bool TrySelectRetreatDestination( Titanfall2Npc npc, out Vector3 destination )
+	{
+		if ( _pendingRetreat.HasValue )
+		{
+			destination = _pendingRetreat.Value;
+			_pendingRetreat = null;
+			return true;
+		}
+		return TryFindHazardEscapeDestination( npc, out destination );
+	}
+
+	internal bool TrySelectCoverDestination( Titanfall2Npc npc, out Vector3 destination )
+	{
+		if ( _pendingCover.HasValue )
+		{
+			destination = _pendingCover.Value;
+			_pendingCover = null;
+			return true;
+		}
+		destination = default;
+		if ( !ShouldTakeCover( npc ) || !_lastContact.HasValue ) return false;
+		return TryPosition( npc, _lastContact.Value, cover: true, retreat: false, out destination );
+	}
+
+	internal bool TickRetreat( Titanfall2Npc npc )
+	{
+		RefreshContact( npc );
+		if ( npc.AiOwnsMovement || !HasCombatContact( npc ) ) return false;
+		CheckProgress( npc );
+		if ( _combatDestination is null || _moveAge >= 2.2f
+			|| npc.Movement?.Status != MovementLayer.MovementStatus.Moving )
+			return false;
+		npc.Animation.SetLookTarget( _lastAimPoint );
+		return true;
+	}
+
+	internal bool TickCoverReload( Titanfall2Npc npc )
+	{
+		RefreshContact( npc );
+		if ( npc.AiOwnsMovement || !HasCombatContact( npc ) ) return false;
+		CheckProgress( npc );
+
+		if ( _plan <= 0 )
+		{
+			_plan = 0.55f;
+			if ( TryFindHazardEscapeDestination( npc, out var escape ) )
+			{
+				_pendingRetreat = escape;
+				return false;
+			}
+		}
+
+		var visible = _seesContact && npc.HasLineOfSight( npc.CurrentTarget );
+		npc.Animation.SetLookTarget( _lastAimPoint );
+		if ( visible )
+		{
+			FaceTarget( npc );
+			TryPrimaryFire( npc );
+		}
+		TryStartLowAmmoReload( npc, visible );
+
+		var stillMoving = _combatDestination.HasValue && npc.Movement?.Status == MovementLayer.MovementStatus.Moving;
+		if ( !ShouldTakeCover( npc ) && !stillMoving ) return false;
+		if ( _moveAge >= 3.2f && !stillMoving ) return false;
+		return true;
+	}
+
 	internal bool Tick( Titanfall2Npc npc )
 	{
 		RefreshContact( npc );
-		if ( npc.IsTraversing || npc.MeleeOwnsAction ) return true;
+		if ( npc.IsTraversing ) return true;
 		if ( !HasCombatContact( npc ) ) return false;
 
 		CheckProgress( npc );
@@ -203,73 +290,65 @@ internal sealed class Titanfall2NpcTacticsController
 		if ( planDue )
 		{
 			_plan = 0.55f;
-			if ( TryPlanHazardEscape( npc ) ) return true;
+			if ( TryFindHazardEscapeDestination( npc, out var escape ) )
+			{
+				_pendingRetreat = escape;
+				return false;
+			}
 		}
-		var retreating = CombatAction == Titanfall2Npc.CombatActions.Retreat && npc.Movement?.IsMoving == true;
-		if ( !retreating && npc.TickNpcOrdnance() ) return true;
+		if ( npc.TickNpcOrdnance() ) return true;
 
 		var visible = _seesContact && npc.HasLineOfSight( npc.CurrentTarget );
 		npc.Animation.SetLookTarget( _lastAimPoint );
 		if ( visible )
 		{
-			var delta = npc.CurrentTarget.WorldPosition - npc.WorldPosition;
-			var planar = delta.WithZ( 0 );
-			if ( planar.LengthSquared > 1 ) npc.WorldRotation = Rotation.Lerp( npc.WorldRotation, Rotation.LookAt( planar ), Math.Clamp( Time.Delta * (npc.IsTitan ? 5.5f : 8f), 0, 1 ) );
-			var aimPoint = Titanfall2Npc.AimAtInternal( npc.CurrentTarget );
-			// An ineligible melee candidate must not consume the shot or invalidate a move order.
-			if ( !retreating && !npc.GetComponent<Titanfall2TitanKit>().IsValid() && _reaction <= 0 && npc.MeleeDamage > 0
-				&& delta.LengthSquared <= npc.MeleeRange * npc.MeleeRange
-				&& npc.TryStartMelee( new Ray( npc.EyePositionInternal, (aimPoint - npc.EyePositionInternal).Normal ), npc.GameObject ) )
-			{
-				_plan = 0; // Replan immediately once the swing releases movement.
-				return true;
-			}
-			if ( !npc.MeleeOnly && _reaction <= 0 && npc.NextShotReady && delta.LengthSquared <= npc.AttackRange * npc.AttackRange )
-			{
-				if ( npc.Projectile.Enabled && npc.Projectile.Speed > 1f ) aimPoint += _seenVelocity * Math.Clamp( npc.PrimaryMuzzlePosition.Distance( aimPoint ) / npc.Projectile.Speed, 0, 0.45f );
-				npc.TryFireAtAiTarget( npc.CurrentTarget, aimPoint );
-			}
+			FaceTarget( npc );
+			if ( CanStartScheduledMelee( npc, out _ ) ) return false;
+			TryPrimaryFire( npc );
 		}
+		TryStartLowAmmoReload( npc, visible );
+
+		if ( planDue )
+		{
+			if ( !npc.MeleeOnly && ShouldTakeCover( npc ) && _lastContact.HasValue
+				&& TryPosition( npc, _lastContact.Value, cover: true, retreat: false, out var cover ) )
+			{
+				_pendingCover = cover;
+				return false;
+			}
+			if ( PlanMoveOrYieldRetreat( npc, visible ) ) return false;
+		}
+		return true;
+	}
+
+	static void FaceTarget( Titanfall2Npc npc )
+	{
+		var delta = npc.CurrentTarget.WorldPosition - npc.WorldPosition;
+		var planar = delta.WithZ( 0 );
+		if ( planar.LengthSquared > 1 )
+			npc.WorldRotation = Rotation.Lerp( npc.WorldRotation, Rotation.LookAt( planar ), Math.Clamp( Time.Delta * (npc.IsTitan ? 5.5f : 8f), 0, 1 ) );
+	}
+
+	void TryPrimaryFire( Titanfall2Npc npc )
+	{
+		var delta = npc.CurrentTarget.WorldPosition - npc.WorldPosition;
+		if ( npc.MeleeOnly || _reaction > 0 || !npc.NextShotReady || delta.LengthSquared > npc.AttackRange * npc.AttackRange ) return;
+		var aimPoint = Titanfall2Npc.AimAtInternal( npc.CurrentTarget );
+		if ( npc.Projectile.Enabled && npc.Projectile.Speed > 1f )
+			aimPoint += _seenVelocity * Math.Clamp( npc.PrimaryMuzzlePosition.Distance( aimPoint ) / npc.Projectile.Speed, 0, 0.45f );
+		npc.TryFireAtAiTarget( npc.CurrentTarget, aimPoint );
+	}
+
+	void TryStartLowAmmoReload( Titanfall2Npc npc, bool visible )
+	{
 		if ( !npc.MeleeOnly && !npc.Reloading && npc.Rounds < npc.MagazineSize
-			&& (npc.Rounds <= Math.Max( 1, npc.MagazineSize / 5 ) || (!visible && _contactAge > 0.8f && npc.Rounds < npc.MagazineSize * 0.6f)) ) npc.StartReload();
-		if ( planDue ) PlanMove( npc, visible );
-		return true;
+			&& (npc.Rounds <= Math.Max( 1, npc.MagazineSize / 5 ) || (!visible && _contactAge > 0.8f && npc.Rounds < npc.MagazineSize * 0.6f)) )
+			npc.StartReload();
 	}
 
-	bool TryPlanHazardEscape( Titanfall2Npc npc )
+	bool ShouldTakeCover( Titanfall2Npc npc )
 	{
-		if ( npc.AiOwnsMovement || !npc.Movement.IsValid() || !npc.Scene.NavMesh.IsEnabled || npc.MoveSpeed <= 0
-			|| !TryFindNearbyHazard( npc, out var hazard, out var escapeDist ) ) return false;
-		var escape = npc.Movement.ProjectPoint( Titanfall2TacticsRules.ComputeEvadePoint( npc.WorldPosition, hazard, escapeDist ) );
-		if ( !escape.HasValue || escape.Value.Distance( hazard ) <= npc.WorldPosition.Distance( hazard ) + 24 ) return false;
-		if ( _avoidFailed > 0 && _failedDestination.HasValue && escape.Value.Distance( _failedDestination.Value ) < 80 ) return false;
-		if ( _combatDestination.HasValue && _combatDestination.Value.Distance( escape.Value ) < 32
-			&& CombatAction == Titanfall2Npc.CombatActions.Retreat && npc.Movement.IsMoving ) return true;
-		var path = npc.Scene.NavMesh.CalculatePath( new CalculatePathRequest { Start = npc.WorldPosition, Target = escape.Value, Agent = npc.Agent } );
-		if ( path.Status != NavMeshPathStatus.Complete ) return false;
-		npc.CancelNpcOrdnance();
-		MoveTo( npc, escape.Value, Titanfall2Npc.CombatActions.Retreat );
-		return true;
-	}
-
-	void PlanMove( Titanfall2Npc npc, bool visible )
-	{
-		if ( npc.AiOwnsMovement ) return;
-		var contact = _lastContact.Value;
-		var distance = contact.Distance( npc.WorldPosition );
-		if ( !npc.Movement.IsValid() || !npc.Scene.NavMesh.IsEnabled || npc.MoveSpeed <= 0 )
-		{
-			CombatAction = visible ? Titanfall2Npc.CombatActions.Attack : Titanfall2Npc.CombatActions.Search;
-			return;
-		}
-
-		if ( npc.MeleeOnly )
-		{
-			if ( !visible || distance > npc.AttackRange * 0.85f ) MoveTo( npc, contact, visible ? Titanfall2Npc.CombatActions.Advance : Titanfall2Npc.CombatActions.Search, MathF.Max( 12, npc.AttackRange * 0.65f ) );
-			else StopMove( npc );
-			return;
-		}
-
+		if ( npc.MeleeOnly || npc.AiOwnsMovement ) return false;
 		var targetIsTitan = npc.CurrentTarget?.GetComponent<Titanfall2Npc>() is { IsTitan: true };
 		var chassis = npc.GetComponent<Titanfall2TitanKit>()?.Kit ?? Titanfall2TitanKit.Chassis.None;
 		var shieldDepleted = npc.MaxShield > 0 && npc.Shield < npc.MaxShield * 0.25f;
@@ -277,15 +356,39 @@ internal sealed class Titanfall2NpcTacticsController
 			&& (npc.Reloading || (_underFire > 0 && (npc.Health < npc.MaxHealth * 0.6f || shieldDepleted || targetIsTitan)));
 		var titanCoverTrigger = npc.IsTitan && chassis is not (Titanfall2TitanKit.Chassis.Ronin or Titanfall2TitanKit.Chassis.Scorch)
 			&& (npc.Reloading || (_underFire > 0 && shieldDepleted && npc.Health < npc.MaxHealth * 0.5f));
+		return infantryCoverTrigger || titanCoverTrigger;
+	}
 
-		if ( infantryCoverTrigger || titanCoverTrigger )
+	bool TryFindHazardEscapeDestination( Titanfall2Npc npc, out Vector3 destination )
+	{
+		destination = default;
+		if ( npc.AiOwnsMovement || !npc.Movement.IsValid() || !npc.Scene.NavMesh.IsEnabled || npc.MoveSpeed <= 0
+			|| !TryFindNearbyHazard( npc, out var hazard, out var escapeDist ) ) return false;
+		var escape = npc.Movement.ProjectPoint( Titanfall2TacticsRules.ComputeEvadePoint( npc.WorldPosition, hazard, escapeDist ) );
+		if ( !escape.HasValue || escape.Value.Distance( hazard ) <= npc.WorldPosition.Distance( hazard ) + 24 ) return false;
+		if ( _avoidFailed > 0 && _failedDestination.HasValue && escape.Value.Distance( _failedDestination.Value ) < 80 ) return false;
+		var path = npc.Scene.NavMesh.CalculatePath( new CalculatePathRequest { Start = npc.WorldPosition, Target = escape.Value, Agent = npc.Agent } );
+		if ( path.Status != NavMeshPathStatus.Complete ) return false;
+		destination = escape.Value;
+		return true;
+	}
+
+	bool PlanMoveOrYieldRetreat( Titanfall2Npc npc, bool visible )
+	{
+		if ( npc.AiOwnsMovement ) return false;
+		var contact = _lastContact.Value;
+		var distance = contact.Distance( npc.WorldPosition );
+		if ( !npc.Movement.IsValid() || !npc.Scene.NavMesh.IsEnabled || npc.MoveSpeed <= 0 )
 		{
-			if ( CombatAction == Titanfall2Npc.CombatActions.TakeCover && _combatDestination.HasValue && _moveAge < 3.2f ) return;
-			if ( TryPosition( npc, contact, cover: true, retreat: false, out var cover ) )
-			{
-				MoveTo( npc, cover, Titanfall2Npc.CombatActions.TakeCover );
-				return;
-			}
+			CombatAction = visible ? Titanfall2Npc.CombatActions.Attack : Titanfall2Npc.CombatActions.Search;
+			return false;
+		}
+
+		if ( npc.MeleeOnly )
+		{
+			if ( !visible || distance > npc.AttackRange * 0.85f ) MoveTo( npc, contact, visible ? Titanfall2Npc.CombatActions.Advance : Titanfall2Npc.CombatActions.Search, MathF.Max( 12, npc.AttackRange * 0.65f ) );
+			else StopMove( npc );
+			return false;
 		}
 
 		if ( !visible )
@@ -294,7 +397,7 @@ internal sealed class Titanfall2NpcTacticsController
 			if ( distance > MathF.Max( 36, npc.BodyRadius * 2 ) ) MoveTo( npc, contact, Titanfall2Npc.CombatActions.Search );
 			else
 			{
-				if ( _combatDestination.HasValue && CombatAction == Titanfall2Npc.CombatActions.Reposition && _moveAge < 2.5f ) return;
+				if ( _combatDestination.HasValue && CombatAction == Titanfall2Npc.CombatActions.Reposition && _moveAge < 2.5f ) return false;
 				if ( _relocate <= 0 && TryPosition( npc, contact, false, false, out var sweep ) )
 				{
 					_relocate = 1.8f;
@@ -302,28 +405,35 @@ internal sealed class Titanfall2NpcTacticsController
 				}
 				else StopMove( npc, Titanfall2Npc.CombatActions.Search );
 			}
-			return;
+			return false;
 		}
 
+		var chassis = npc.GetComponent<Titanfall2TitanKit>()?.Kit ?? Titanfall2TitanKit.Chassis.None;
 		var preferred = PreferredRange( npc );
 		var tooCloseThreshold = Titanfall2TacticsRules.TooCloseRange( npc.IsTitan, chassis, npc.CombatStyle, preferred );
 		var tooClose = tooCloseThreshold > 0 && distance < tooCloseThreshold;
 		var blocked = !npc.HasClearAiShot( npc.CurrentTarget, Titanfall2Npc.AimAtInternal( npc.CurrentTarget ) );
-		if ( _combatDestination.HasValue && (CombatAction is Titanfall2Npc.CombatActions.Reposition or Titanfall2Npc.CombatActions.Retreat) && _moveAge < 2.2f
-			&& npc.Movement.Status == MovementLayer.MovementStatus.Moving ) return;
+		if ( _combatDestination.HasValue && CombatAction == Titanfall2Npc.CombatActions.Reposition && _moveAge < 2.2f
+			&& npc.Movement.Status == MovementLayer.MovementStatus.Moving ) return false;
 
 		if ( (tooClose || blocked || (distance <= npc.AttackRange && _relocate <= 0))
 			&& TryPosition( npc, contact, cover: false, retreat: tooClose, out var position ) )
 		{
 			_relocate = npc.CombatStyle == Titanfall2Npc.CombatStyles.Pilot || chassis == Titanfall2TitanKit.Chassis.Ronin ? 1.1f : 2.3f;
-			MoveTo( npc, position, tooClose ? Titanfall2Npc.CombatActions.Retreat : Titanfall2Npc.CombatActions.Reposition );
-			return;
+			if ( tooClose )
+			{
+				_pendingRetreat = position;
+				return true;
+			}
+			MoveTo( npc, position, Titanfall2Npc.CombatActions.Reposition );
+			return false;
 		}
 
 		var chaseStop = npc.ReaperChaseStopDistance( npc.CurrentTarget );
 		if ( distance > (chaseStop ?? MathF.Min( npc.AttackRange * 0.9f, preferred * 1.35f )) || blocked )
 			MoveTo( npc, contact, Titanfall2Npc.CombatActions.Advance, blocked ? 24 : chaseStop ?? preferred );
 		else StopMove( npc );
+		return false;
 	}
 
 	static float PreferredRange( Titanfall2Npc npc )
@@ -346,15 +456,15 @@ internal sealed class Titanfall2NpcTacticsController
 
 		var squadAllies = new List<Titanfall2Npc>();
 		var allyDirections = new List<Vector3>();
-		foreach ( var ally in npc.Scene.GetAllComponents<Titanfall2Npc>() )
+		Titanfall2SceneRegistry<Titanfall2Npc>.ForEach( npc.Scene, ally =>
 		{
-			if ( ally == npc || ally.Dead || npc.IsHostileToFaction( ally.Faction ) ) continue;
+			if ( ally == npc || ally.Dead || npc.IsHostileToFaction( ally.Faction ) ) return;
 			squadAllies.Add( ally );
 			var allyPos = ally.CombatDestination ?? ally.WorldPosition;
 			var fromTarget = (allyPos - contact).WithZ( 0 );
 			if ( fromTarget.LengthSquared > 16f && allyPos.Distance( npc.WorldPosition ) < 1200f )
 				allyDirections.Add( fromTarget.Normal );
-		}
+		} );
 
 		var targetForward = _seenForward.LengthSquared > 0.01f ? _seenForward : -forward;
 		var chassis = npc.GetComponent<Titanfall2TitanKit>()?.Kit ?? Titanfall2TitanKit.Chassis.None;
@@ -377,7 +487,8 @@ internal sealed class Titanfall2NpcTacticsController
 				if ( retreat && range < npc.WorldPosition.Distance( contact ) + 36 ) continue;
 				if ( !cover && range > npc.AttackRange * 0.95f ) continue;
 				var hull = new BBox( new Vector3( -npc.BodyRadius, -npc.BodyRadius, 4 ), new Vector3( npc.BodyRadius, npc.BodyRadius, npc.BodyHeight - 2 ) );
-				if ( npc.Scene.Trace.Box( hull, point, point ).IgnoreGameObjectHierarchy( npc.GameObject ).WithoutTags( "trigger" ).Run().StartedSolid ) continue;
+				if ( Titanfall2CollisionQueries.Run( npc.Scene.Trace.Box( hull, point, point ).IgnoreGameObjectHierarchy( npc.GameObject ).WithoutTags( "trigger" ),
+					npc.IsTitan ? Titanfall2TraceMask.TitanSolid : Titanfall2TraceMask.NpcSolid ).StartedSolid ) continue;
 				var eye = point + Vector3.Up * npc.EyeHeight;
 				var sight = Titanfall2CollisionQueries.Run( npc.Scene.Trace.Ray( eye, _lastAimPoint ).IgnoreGameObjectHierarchy( npc.GameObject )
 					.IgnoreGameObjectHierarchy( npc.CurrentTarget ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.Shot );

@@ -455,6 +455,7 @@ internal sealed partial class Titanfall2ActorAnimationPlayer : IDisposable
 	static float NormalizedCycle( double cycle, bool loop ) => (float)(loop ? Titanfall2ActorPhaseRules.NormalizePhase( cycle ) : Math.Clamp( cycle, 0, 1 ));
 	public void Dispose()
 	{
+		StopPresentationAudio();
 		RestoreReloadClip();
 		if ( OwnsRenderer ) { _renderer.Animation.Graph = null; _renderer.UseAnimGraph = false; }
 		_graph?.Dispose();

@@ -9,7 +9,7 @@ Translates Titanfall 2 retail contents flags into s&box collider tags and provid
 ## Files
 - `CollisionContents.cs` — Retail contents bit constants and `Titanfall2TraceMask` (`Shot`, `PlayerSolid`, `ShotHull`, etc.).
 - `CollisionFilter.cs` — Maps effective contents (`sprp` solid type + MDL contents - remove mask) to tags (`ttf2_contents`, `ttf2_content_<bit>`, `playerclip`, `titanclip`, `nograpple`, `nowallrun`).
-- `CollisionQueries.cs` — `Titanfall2CollisionQueries.Run(...)` and `SelectTrace(...)` for contents-masked traces over imported geometry and standard scene objects.
+- `CollisionQueries.cs` — `Titanfall2CollisionQueries.Run(...)`, `RunAll(...)`, and `SelectTrace(...)` for contents-masked traces over imported geometry and standard scene objects.
 - `CollisionSource.cs` — Provenance metadata describing whether collision came from rBSP CM, VPHY, hitboxes, or render fallback.
 - `CollisionModelResult.cs` — Result record for generated physics collision models/groups.
 - `CollisionDiagnostics.cs` — Console command `titanfall2_collision_look [distance] [radius]` for inspecting collision source, contents, shapes, and tags.

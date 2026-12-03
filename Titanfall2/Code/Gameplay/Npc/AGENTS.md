@@ -5,7 +5,7 @@ Implements `Titanfall2Npc : BaseCombatNpc, Component.IPressable` supporting grou
 ## Files
 - `Npc.cs` — Core actor component, `Faction`/`Friendly`/`AttackPlayers` relationship matrix, `IsAllyFaction`/`IsNeutralFaction`/`IsHostileToFaction`, follow-leader (`E` key for friendly ground NPCs), target acquisition, hover movement, `Fire()`.
 - `Npc.Subsystems.cs` — Thin `Titanfall2Npc` shell bridge owning `[Property]`/`[Sync]`/`[Rpc]` contracts and delegating mutable state/logic to 6 standalone controllers (`_mortar`, `_frontier`, `_ordnance`, `_tactics`, `_melee`, `_animation`).
-- `Npc.Schedules.cs` — `Titanfall2EngageSchedule` integrating with s&box `SensesLayer` and `NavigationLayer` (`UsesEngineSchedules` for ground non-FD actors).
+- `Npc.Schedules.cs` — `Titanfall2RetreatSchedule` (`Survival`), `Titanfall2MeleeSchedule` (`Combat+2`, non-Titan), `Titanfall2CoverReloadSchedule` (`Combat+1`), and `Titanfall2EngageSchedule` (`Combat`) integrating with s&box `SensesLayer` and `NavigationLayer` (`UsesEngineSchedules` for ground non-FD actors, guarded against `Seat.IsOccupied || Seat.IsEmbarking`).
 - `Npc.Tactics.cs` (`Titanfall2NpcTacticsController`), `NpcTacticsRules.cs` — Cover reload, retreat when too close, squad callouts, last-known search (6s memory), friendly-line-of-sight hold-fire, formation offsets.
 - `Npc.Ordnance.cs` (`Titanfall2NpcOrdnanceController` + `Titanfall2NpcGrenadeData`) — Retail NPC frag grenade throwing with friendly-fire recheck and arc solver.
 - `Npc.Melee.cs` (`Titanfall2NpcMeleeController`) — Telegraph windup + re-swept melee attacks (Reaper groundslam, Stalker swipe, Prowler, Titan melee).

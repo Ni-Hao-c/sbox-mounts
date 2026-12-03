@@ -103,21 +103,27 @@ internal static class Titanfall2TitanDefense
 		selected = null; point = normal = default; bestFraction = 1f;
 		if ( !Networking.IsHost || !start.IsFinite || !end.IsFinite ) return false;
 		var best = 1f;
-		foreach ( var kit in scene.GetAllComponents<Titanfall2TitanKit>() )
+		Titanfall2TitanKit winner = null;
+		Vector3 hitPoint = default;
+		Vector3 hitNormal = default;
+		Titanfall2SceneRegistry<Titanfall2TitanKit>.ForEach( scene, kit =>
 		{
-			if ( !kit.DefenseVolumeActive || !kit.ShouldBlock( attacker ) ) continue;
+			if ( !kit.DefenseVolumeActive || !kit.ShouldBlock( attacker ) ) return;
 			var pose = kit.DefenseTransform;
 			// Retail Vortex Shield, Thermal Shield (HEAT_SHIELD_FOV=120), and Gun Shield (PLAYER_SHIELD_WALL_FOV=120)
 			// all use a 120-degree frontal acceptance cone (cos 60 deg = 0.5).
 			const float dot = 0.5f;
 			if ( !Intersect( start, end, pose.Position, pose.Rotation.Forward, kit.DefenseRadius + MathF.Max( 0, radius ), dot,
-				out var fraction, out var contact ) || fraction > best ) continue;
+				out var fraction, out var contact ) || fraction > best ) return;
 			best = fraction;
-			selected = kit;
-			point = contact;
-			normal = (contact - pose.Position).Normal;
-			if ( normal.LengthSquared < 0.5f ) normal = pose.Rotation.Forward;
-		}
+			winner = kit;
+			hitPoint = contact;
+			hitNormal = (contact - pose.Position).Normal;
+			if ( hitNormal.LengthSquared < 0.5f ) hitNormal = pose.Rotation.Forward;
+		} );
+		selected = winner;
+		point = hitPoint;
+		normal = hitNormal;
 		bestFraction = best;
 		return selected.IsValid();
 	}
@@ -128,15 +134,21 @@ internal static class Titanfall2TitanDefense
 		selected = null; point = normal = default; bestFraction = 1f;
 		if ( !Networking.IsHost || !start.IsFinite || !end.IsFinite ) return false;
 		var best = 1f;
-		foreach ( var wall in scene.GetAllComponents<Titanfall2ParticleWall>() )
+		Titanfall2ParticleWall winner = null;
+		Vector3 bestPoint = default;
+		Vector3 bestNormal = default;
+		Titanfall2SceneRegistry<Titanfall2ParticleWall>.ForEach( scene, wall =>
 		{
-			if ( !wall.IsValid() || !wall.IsActive || !wall.ShouldBlock( attacker ) ) continue;
-			if ( !wall.TryIntersect( start, end, radius, out var frac, out var hitPoint, out var hitNormal ) || frac > best ) continue;
+			if ( !wall.IsActive || !wall.ShouldBlock( attacker ) ) return;
+			if ( !wall.TryIntersect( start, end, radius, out var frac, out var hitPoint, out var hitNormal ) || frac > best ) return;
 			best = frac;
-			selected = wall;
-			point = hitPoint;
-			normal = hitNormal;
-		}
+			winner = wall;
+			bestPoint = hitPoint;
+			bestNormal = hitNormal;
+		} );
+		selected = winner;
+		point = bestPoint;
+		normal = bestNormal;
 		bestFraction = best;
 		return selected.IsValid();
 	}
@@ -170,7 +182,7 @@ internal static class Titanfall2TitanDefense
 		GameObject attacker, GameObject weapon )
 	{
 		if ( !Networking.IsHost || !ValidSource( scene, attacker, weapon ) || radius <= 0 || damage <= 0 ) return;
-		foreach ( var kit in scene.GetAllComponents<Titanfall2TitanKit>().ToArray() )
+		foreach ( var kit in Titanfall2SceneRegistry<Titanfall2TitanKit>.Snapshot( scene ) )
 		{
 			if ( !kit.DefenseVolumeActive || kit.Kit != Titanfall2TitanKit.Chassis.Legion || !kit.ShouldBlock( attacker ) ) continue;
 			var center = kit.DefenseTransform.Position;
@@ -183,7 +195,7 @@ internal static class Titanfall2TitanDefense
 			if ( obstruction.StartedSolid || obstruction.Hit ) continue;
 			kit.DamageGunShield( damage * (1 - distance / radius), point );
 		}
-		foreach ( var wall in scene.GetAllComponents<Titanfall2ParticleWall>().ToArray() )
+		foreach ( var wall in Titanfall2SceneRegistry<Titanfall2ParticleWall>.Snapshot( scene ) )
 		{
 			if ( !wall.IsValid() || !wall.IsActive || !wall.ShouldBlock( attacker ) ) continue;
 			var center = wall.WorldPosition + Vector3.Up * (Titanfall2ParticleWall.Height * 0.5f);

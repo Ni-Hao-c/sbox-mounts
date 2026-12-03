@@ -177,8 +177,9 @@ public sealed partial class Titanfall2Projectile : Component
 		if ( _flightAudio.IsValid() ) _flightAudio.SetSource( WorldPosition );
 	}
 
-	protected override void OnDisabled() => StopFlightAudio();
-	protected override void OnDestroy() => StopFlightAudio();
+	protected override void OnEnabled() => Titanfall2SceneRegistry<Titanfall2Projectile>.Register( this );
+	protected override void OnDisabled() { Titanfall2SceneRegistry<Titanfall2Projectile>.Unregister( this ); StopFlightAudio(); }
+	protected override void OnDestroy() { Titanfall2SceneRegistry<Titanfall2Projectile>.Unregister( this ); StopFlightAudio(); }
 
 	void StopFlightAudio()
 	{

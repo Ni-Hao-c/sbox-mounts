@@ -50,9 +50,9 @@ internal sealed record Titanfall2NpcGrenadeData( Titanfall2ProjectileSettings Pr
 /// <summary>Composed NPC frag-grenade evaluation, squad spacing, arc validation, and windup/release controller.</summary>
 internal sealed class Titanfall2NpcOrdnanceController
 {
+	readonly Titanfall2NpcActionRunner _runner = new();
 	TimeUntil _check;
 	TimeUntil _cooldown;
-	TimeUntil _release;
 	TimeUntil _opportunity;
 	GameObject _observedTarget;
 	Titanfall2NpcGrenadeData _pending;
@@ -74,23 +74,7 @@ internal sealed class Titanfall2NpcOrdnanceController
 		if ( npc.ThrowingGrenade )
 		{
 			npc.StopCombatMove();
-			if ( _release > 0 ) return true;
-			var profile = _pending;
-			Cancel( npc );
-			// Recheck friendly positions and the actual release point. Enemy movement never steers the committed throw.
-			if ( profile is not null && AreaSafe( npc, Landing, profile.Projectile.SplashRadius )
-				&& TryArc( npc, Landing, profile, out var velocity ) )
-			{
-				var settings = profile.Projectile with { MountIdent = npc.MountIdent,
-					ModelPath = profile.Projectile.ModelPath is { } model ? $"mount://{npc.MountIdent ?? "titanfall2"}/{model}.vmdl" : null };
-				if ( Titanfall2Projectile.Launch( npc.Scene, new Ray( GrenadeHand( npc ), velocity.Normal ), settings, 0, 0, npc.GameObject, npc.GameObject, npc.GameObject ) is not null )
-				{
-					npc.IncrementGrenadesThrownHost();
-					npc.DeferPrimaryFire( 0.2f );
-					_cooldown = Math.Clamp( npc.GrenadeCooldown, 4, 120 );
-					npc.BroadcastGrenadeThrowSound();
-				}
-			}
+			_runner.Advance( Time.Delta, autoRecover: true );
 			return true;
 		}
 		if ( npc.SeesContact && _observedTarget != npc.CurrentTarget )
@@ -109,22 +93,57 @@ internal sealed class Titanfall2NpcOrdnanceController
 		return TryStart( npc, position, data );
 	}
 
+	bool ReleaseGrenade( Titanfall2Npc npc )
+	{
+		var profile = _pending;
+		_pending = null;
+		npc.SetThrowingGrenadeHost( false );
+		// Recheck friendly positions and the actual release point. Enemy movement never steers the committed throw.
+		if ( profile is not null && AreaSafe( npc, Landing, profile.Projectile.SplashRadius )
+			&& TryArc( npc, Landing, profile, out var velocity ) )
+		{
+			var settings = profile.Projectile with { MountIdent = npc.MountIdent,
+				ModelPath = profile.Projectile.ModelPath is { } model ? $"mount://{npc.MountIdent ?? "titanfall2"}/{model}.vmdl" : null };
+			if ( Titanfall2Projectile.Launch( npc.Scene, new Ray( GrenadeHand( npc ), velocity.Normal ), settings, 0, 0, npc.GameObject, npc.GameObject, npc.GameObject ) is not null )
+			{
+				npc.IncrementGrenadesThrownHost();
+				npc.DeferPrimaryFire( 0.2f );
+				_cooldown = Math.Clamp( npc.GrenadeCooldown, 4, 120 );
+				npc.BroadcastGrenadeThrowSound();
+			}
+		}
+		return true;
+	}
+
 	internal bool TryStart( Titanfall2Npc npc, Vector3 landing, Titanfall2NpcGrenadeData profile )
 	{
 		if ( !IsReady( npc ) || npc.ThrowingGrenade || npc.Reloading || profile is null || !landing.IsFinite || _cooldown > 0
 			|| npc.GrenadesThrown >= Math.Clamp( npc.GrenadeCount, 0, 8 ) || npc.MeleeOwnsAction ) return false;
 		var distance = landing.Distance( npc.WorldPosition );
 		if ( distance < profile.MinRange || distance > profile.MaxRange || !AreaSafe( npc, landing, profile.Projectile.SplashRadius ) ) return false;
-		var live = npc.Scene.GetAllComponents<Titanfall2Projectile>().Count( shot => shot.Settings.Behavior == Titanfall2ProjectileBehavior.FragGrenade );
-		var pending = npc.Scene.GetAllComponents<Titanfall2Npc>().Count( other => other.ThrowingGrenade );
-		if ( live + pending >= 6 ) return false;
-		// Avoid multiple squadmates throwing grenades at the exact same spot simultaneously.
-		if ( npc.Scene.GetAllComponents<Titanfall2Npc>().Any( ally => ally != npc && ally.ThrowingGrenade
-			&& !npc.IsHostileToFaction( ally.Faction ) && ally.GrenadeLanding.Distance( landing ) < 240f ) ) return false;
+		var live = 0;
+		Titanfall2SceneRegistry<Titanfall2Projectile>.ForEach( npc.Scene, shot =>
+		{
+			if ( shot.Settings.Behavior == Titanfall2ProjectileBehavior.FragGrenade ) live++;
+		} );
+		var pending = 0;
+		var allyOverlap = false;
+		Titanfall2SceneRegistry<Titanfall2Npc>.ForEach( npc.Scene, other =>
+		{
+			if ( !other.ThrowingGrenade ) return;
+			pending++;
+			if ( other != npc && !npc.IsHostileToFaction( other.Faction ) && other.GrenadeLanding.Distance( landing ) < 240f )
+				allyOverlap = true;
+		} );
+		if ( live + pending >= 6 || allyOverlap ) return false;
 		if ( !TryArc( npc, landing, profile, out _ ) ) return false;
 		Landing = landing;
 		_pending = profile;
-		_release = profile.Windup;
+		if ( !_runner.Start( profile.Windup, 0f, onCommit: _ => ReleaseGrenade( npc ) ) )
+		{
+			_pending = null;
+			return false;
+		}
 		npc.SetGrenadeWindupHost( profile.Windup );
 		npc.SetThrowingGrenadeHost( true );
 		npc.StopCombatMove();
@@ -133,6 +152,7 @@ internal sealed class Titanfall2NpcOrdnanceController
 
 	internal void Cancel( Titanfall2Npc npc )
 	{
+		_runner.Cancel();
 		npc.SetThrowingGrenadeHost( false );
 		_pending = null;
 	}

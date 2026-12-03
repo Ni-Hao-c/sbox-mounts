@@ -469,7 +469,7 @@ public sealed partial class Titanfall2Npc : BaseCombatNpc, Component.IPressable
 		if ( movement.LengthSquared < 1 ) return false;
 		var step = movement.Normal * MathF.Min( movement.Length, MoveSpeed * Time.Delta );
 		var hull = new BBox( new Vector3( -BodyRadius + 2, -BodyRadius + 2, 2 ), new Vector3( BodyRadius - 2, BodyRadius - 2, BodyHeight - 1 ) );
-		var trace = Scene.Trace.Box( hull, position, position + step ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ).Run();
+		var trace = Titanfall2CollisionQueries.Run( Scene.Trace.Box( hull, position, position + step ).IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ), Titanfall2TraceMask.NpcSolid );
 		if ( trace.StartedSolid ) return false;
 		WorldPosition = trace.EndPosition;
 		return (WorldPosition - position).LengthSquared > 0.05f;

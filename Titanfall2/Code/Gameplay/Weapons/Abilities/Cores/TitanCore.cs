@@ -540,8 +540,8 @@ public sealed class Titanfall2TitanCore : Component
 	{
 		_swingPending = false;
 		// Retail melee_titan_sword (super_charged): 325u reach, wide cleave hitting all visible hostile actors in the arc.
-		var hits = Scene.Trace.Ray( Eye, Eye + _swingDirection * 325f ).Radius( 48f )
-			.UseHitboxes().UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ).RunAll();
+		var hits = Titanfall2CollisionQueries.RunAll( Scene.Trace.Ray( Eye, Eye + _swingDirection * 325f ).Radius( 48f )
+			.UseHitboxes().UseHitPosition().IgnoreGameObjectHierarchy( Actor.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.ShotHull );
 		var hitVictims = new HashSet<GameObject>();
 		var impactShown = false;
 		foreach ( var hit in hits.OrderBy( h => h.HitPosition.Distance( Eye ) ) )

@@ -154,7 +154,7 @@ internal sealed class Titanfall2NpcFrontierController
 		if ( !_elitePrefersCore || both )
 		{
 			var ahead = npc.WorldPosition + npc.WorldRotation.Forward * 240;
-			var blocked = npc.Scene.Trace.Ray( npc.EyePositionInternal, ahead + Vector3.Up * 20 ).IgnoreGameObjectHierarchy( npc.GameObject ).Run().Hit;
+			var blocked = Titanfall2CollisionQueries.Run( npc.Scene.Trace.Ray( npc.EyePositionInternal, ahead + Vector3.Up * 20 ).IgnoreGameObjectHierarchy( npc.GameObject ).WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.TitanSolid ).Hit;
 			_smokeOrigin = (blocked ? npc.WorldPosition : ahead) + Vector3.Up * 100;
 			npc.SetAbilityHost( Titanfall2Npc.FrontierAbility.ElectricSmoke );
 			_smokeTick = 1;

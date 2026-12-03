@@ -94,8 +94,15 @@ public sealed partial class Titanfall2Npc
 	internal void SetGrenadeWindupHost( float windup ) => GrenadeWindupSeconds = windup;
 	internal void IncrementGrenadesThrownHost() => GrenadesThrown++;
 	internal void BroadcastGrenadeThrowSound() => PlayGrenadeThrowSound();
+	protected override void OnEnabled()
+	{
+		base.OnEnabled();
+		Titanfall2SceneRegistry<Titanfall2Npc>.Register( this );
+	}
+
 	protected override void OnDisabled()
 	{
+		Titanfall2SceneRegistry<Titanfall2Npc>.Unregister( this );
 		CancelNpcActions( "disabled" );
 		_ordnance.OnDisabled( this );
 		base.OnDisabled();
@@ -125,6 +132,13 @@ public sealed partial class Titanfall2Npc
 	internal void RememberCombatContactInternal( GameObject target, Vector3 position, Vector3 aimPoint, bool seen ) => _tactics.RememberContact( this, target, position, aimPoint, seen );
 	void ReactToCombatDamage( GameObject attacker ) => _tactics.ReactToDamage( this, attacker );
 	internal bool TryFindNearbyHazard( out Vector3 hazardOrigin, out float escapeDistance ) => _tactics.TryFindNearbyHazard( this, out hazardOrigin, out escapeDistance );
+	internal bool TrySelectRetreatDestination( out Vector3 destination ) => _tactics.TrySelectRetreatDestination( this, out destination );
+	internal bool TrySelectCoverDestination( out Vector3 destination ) => _tactics.TrySelectCoverDestination( this, out destination );
+	internal bool CanStartScheduledMelee( out Ray aim ) => _tactics.CanStartScheduledMelee( this, out aim );
+	internal void BeginScheduledMove( Vector3 destination, CombatActions action ) => _tactics.BeginScheduledMove( this, destination, action );
+	internal bool TickRetreatTactics() => _tactics.TickRetreat( this );
+	internal bool TickCoverReloadTactics() => _tactics.TickCoverReload( this );
+	internal void OnMeleeScheduleEnded() => _tactics.OnMeleeScheduleEnded();
 	internal bool TickCombatTactics() => _tactics.Tick( this );
 	internal void StopCombatMove( CombatActions action = CombatActions.Attack ) => _tactics.StopMove( this, action );
 	internal void ResetCombatActionIdle() => _tactics.ResetActionIdle();
@@ -132,8 +146,10 @@ public sealed partial class Titanfall2Npc
 	// --- Melee ---
 	internal bool MeleePending => _melee.Pending;
 	internal bool MeleeOwnsAction => _melee.OwnsAction;
+	internal bool CanStartMeleeNow => _melee.CanStart( this );
 	internal float MeleeActionSeconds => Titanfall2NpcMeleeController.ActionSeconds( MeleeWindup, MeleeInterval );
 	internal bool TryStartMelee( Ray aim, GameObject attacker ) => _melee.TryStart( this, aim, attacker );
+	internal void CancelMelee() => _melee.Cancel();
 	void TickMelee() => _melee.Tick( this );
 
 	// --- Animation ---
@@ -191,7 +207,7 @@ public sealed partial class Titanfall2Npc
 	void CueActorAttack( bool melee ) => _animation.CueAttack( melee );
 	void PlayLocomotion() => _animation.PlayLocomotion( this );
 	protected override void OnPreRender() { if ( !Dead ) _animation.UpdateGunPose( this ); }
-	protected override void OnDestroy() { CancelNpcActions( "destroyed" ); _animation.Release(); base.OnDestroy(); }
+	protected override void OnDestroy() { Titanfall2SceneRegistry<Titanfall2Npc>.Unregister( this ); CancelNpcActions( "destroyed" ); _animation.Release(); base.OnDestroy(); }
 
 	// --- Controlled internal state bridges for composed subsystems ---
 	internal GameObject CurrentTarget { get => _target; set => _target = value; }

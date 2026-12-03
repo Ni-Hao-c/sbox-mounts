@@ -10,14 +10,21 @@ public sealed partial class Titanfall2TitanKit : Component
 	[Property] public float DefenseCooldown { get; set; } = 16;
 	[Property] public float SmokeCooldown { get; set; } = 20;
 	[Property] public float TitanMeleeCooldown { get; set; } = 0.8f;
-	[Sync( SyncFlags.FromHost )] public float OffenseRemaining { get; private set; }
-	[Sync( SyncFlags.FromHost )] public float DefenseRemaining { get; private set; }
-	[Sync( SyncFlags.FromHost )] public float SmokeRemaining { get; private set; }
+	[Sync( SyncFlags.FromHost )] double OffenseReadyAt { get; set; }
+	[Sync( SyncFlags.FromHost )] double DefenseReadyAt { get; set; }
+	[Sync( SyncFlags.FromHost )] double SmokeReadyAt { get; set; }
+	[Sync( SyncFlags.FromHost )] double MeleeReadyAt { get; set; }
+	[Sync( SyncFlags.FromHost )] double MeleeActionReadyAt { get; set; }
+	public float OffenseRemaining { get => RemainingFrom( OffenseReadyAt ); private set => OffenseReadyAt = DeadlineFor( value ); }
+	public float DefenseRemaining { get => RemainingFrom( DefenseReadyAt ); private set => DefenseReadyAt = DeadlineFor( value ); }
+	public float SmokeRemaining { get => RemainingFrom( SmokeReadyAt ); private set => SmokeReadyAt = DeadlineFor( value ); }
 	// Retail sv_earn_meter.gnut:463-496: Titans spawn with 0 smoke charges and earn the 1st at 20% core.
 	[Sync( SyncFlags.FromHost )] public int SmokeCharges { get; private set; } = 0;
 	public const int MaxSmokeCharges = 5;
-	[Sync( SyncFlags.FromHost )] public float MeleeRemaining { get; private set; }
-	[Sync( SyncFlags.FromHost )] public float MeleeActionRemaining { get; private set; }
+	public float MeleeRemaining { get => RemainingFrom( MeleeReadyAt ); private set => MeleeReadyAt = DeadlineFor( value ); }
+	public float MeleeActionRemaining { get => RemainingFrom( MeleeActionReadyAt ); private set => MeleeActionReadyAt = DeadlineFor( value ); }
+	static float RemainingFrom( double readyAt ) => readyAt > 0d ? MathF.Max( 0f, (float)(readyAt - Time.NowDouble) ) : 0f;
+	static double DeadlineFor( float seconds ) => float.IsFinite( seconds ) && seconds > 0f ? Time.NowDouble + seconds : 0d;
 	public string LastMeleeFailure { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float GuardRemaining { get; private set; }
 	[Sync( SyncFlags.FromHost )] public float DashRemaining { get; private set; }
@@ -118,11 +125,6 @@ public sealed partial class Titanfall2TitanKit : Component
 		TickAiMotion();
 		TickAiSession();
 		TickTrackers();
-		OffenseRemaining = MathF.Max( 0, OffenseRemaining - Time.Delta );
-		DefenseRemaining = MathF.Max( 0, DefenseRemaining - Time.Delta );
-		SmokeRemaining = MathF.Max( 0, SmokeRemaining - Time.Delta );
-		MeleeRemaining = MathF.Max( 0, MeleeRemaining - Time.Delta );
-		MeleeActionRemaining = MathF.Max( 0, MeleeActionRemaining - Time.Delta );
 		TickTitanMelee();
 		TickUtility();
 		var heldGuard = (Kit == Chassis.Ion && _ionVortexHeld && _ionPilot.IsValid())
@@ -488,11 +490,12 @@ public sealed partial class Titanfall2TitanKit : Component
 		var attacker = _meleeAttacker;
 		var hitVictims = _meleeHitVictims ??= new HashSet<GameObject>();
 
-		var hits = Scene.Trace.Ray( Eye, Eye + forward * reach )
+		var hits = Titanfall2CollisionQueries.RunAll( Scene.Trace.Ray( Eye, Eye + forward * reach )
 			.Radius( radius )
+			.UseHitboxes()
+			.UseHitPosition()
 			.IgnoreGameObjectHierarchy( Actor.GameObject )
-			.WithoutTags( "trigger", "projectile" )
-			.RunAll();
+			.WithoutTags( "trigger", "projectile" ), Titanfall2TraceMask.ShotHull );
 
 		var hitTitanThisStep = false;
 		var landedThisStep = false;
@@ -1070,8 +1073,11 @@ public sealed partial class Titanfall2TitanKit : Component
 		return fallbackStart;
 	}
 
+	protected override void OnEnabled() => Titanfall2SceneRegistry<Titanfall2TitanKit>.Register( this );
+
 	protected override void OnDisabled()
 	{
+		Titanfall2SceneRegistry<Titanfall2TitanKit>.Unregister( this );
 		ClearDefensePresentation();
 		ClearChargePresentation();
 		ClearHoverPresentation();
@@ -1081,5 +1087,5 @@ public sealed partial class Titanfall2TitanKit : Component
 		if ( Networking.IsHost && !IsProxy ) { CancelAiActions( "disabled" ); CancelTransientActions(); ClearPlayerBurstAction(); _rockets = 0; GuardRemaining = 0; ClearUtilityState(); ClearDefenseVolume(); ClearTrackers(); }
 	}
 
-	protected override void OnDestroy() { CancelAiActions( "destroyed" ); ClearDefensePresentation(); ClearChargePresentation(); ClearHoverPresentation(); ReleaseRoninPhaseCamera(); }
+	protected override void OnDestroy() { Titanfall2SceneRegistry<Titanfall2TitanKit>.Unregister( this ); CancelAiActions( "destroyed" ); ClearDefensePresentation(); ClearChargePresentation(); ClearHoverPresentation(); ReleaseRoninPhaseCamera(); }
 }

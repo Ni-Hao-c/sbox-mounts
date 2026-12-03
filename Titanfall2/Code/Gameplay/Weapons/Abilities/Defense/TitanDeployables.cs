@@ -149,8 +149,12 @@ public sealed class Titanfall2ParticleWall : Component
 			GameObject.Destroy();
 	}
 
+	protected override void OnEnabled() => Titanfall2SceneRegistry<Titanfall2ParticleWall>.Register( this );
+	protected override void OnDisabled() => Titanfall2SceneRegistry<Titanfall2ParticleWall>.Unregister( this );
+
 	protected override void OnDestroy()
 	{
+		Titanfall2SceneRegistry<Titanfall2ParticleWall>.Unregister( this );
 		if ( _visual.IsValid() ) _visual.Destroy();
 		_visual = null;
 		_wallControlPoints = null;
