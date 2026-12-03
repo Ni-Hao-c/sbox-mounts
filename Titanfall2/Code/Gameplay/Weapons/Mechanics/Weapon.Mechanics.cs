@@ -196,5 +196,5 @@ public sealed partial class Titanfall2Weapon
 	internal void ResolveHitscanInternal( Ray aim, float zoom, BaseNpc smartTarget = null ) => ResolveHitscan( aim, zoom, smartTarget );
 	internal void PlayHeatWarningInternal() => PlayHeatWarning();
 	internal void PlayHeatVentInternal() => PlayHeatVent();
-	internal void TickHeatReloadInternal() => TickHeatReload();
+	internal void TickHeatReloadInternal() => TickRetailReload();
 }

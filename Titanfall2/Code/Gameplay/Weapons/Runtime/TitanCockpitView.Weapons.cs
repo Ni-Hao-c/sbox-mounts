@@ -451,6 +451,18 @@ public sealed partial class Titanfall2TitanCockpitView
 							active.Destroy();
 					_weaponStateParticles.RemoveAll( p => !p.IsValid() );
 					break;
+				case Titanfall2PilotViewData.EventKind.AddParticleControlPoint:
+					if ( Titanfall2.Formats.Titanfall2AnimEventCodec.TryDecode(
+						new Titanfall2.Formats.Titanfall2Mdl53Reader.EventInfo { Name = "AE_CL_ADD_PARTICLE_EFFECT_CP", Cycle = evt.Cycle, Options = evt.Options },
+						out var cp ) && _weaponRenderer.IsValid() && !string.IsNullOrWhiteSpace( cp.AttachmentName ) )
+					{
+						var anchor = _weaponRenderer.GetAttachmentObject( cp.AttachmentName );
+						if ( anchor.IsValid() )
+							foreach ( var active in _weaponStateParticles )
+								if ( active.IsValid() && active.Name.Equals( cp.PrimaryToken, StringComparison.OrdinalIgnoreCase ) )
+									active.GetOrAddComponent<Titanfall2WeaponParticleFollow>().Set( cp.Index, anchor );
+					}
+					break;
 			}
 		}
 		_weaponEventCursor = cycle;

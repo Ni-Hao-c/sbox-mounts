@@ -17,6 +17,7 @@ Shared combat mechanics, audio emitters/aliases, animation players, and prewarm 
 - `Animation/`:
   - `PilotAnimationPlayer.cs` — 1P weapon/arms sequence player (supports `idle_weight` scaling to suppress hipfire sway in ADS).
   - `ActorAnimationPlayer.cs` / `ActorAnimationPlayer.Events.cs` / `ActorAnimationPlayer.Grunt.cs` — 3P NPC/Titan layered locomotion + aim-grid + fire/reload/flinch sequence player and multi-channel presentation event pump (`_body`, `_reload`, `_action`, `_actionAdditive`).
+  - `PresentationEventSink.cs` — `Titanfall2PresentationEventSink`: reusable client presentation executor for decoded MDL53 events (stoppable audio, `AE_CL_PLAYSOUND_FOR_TYPE`, bounded attachment-bound PCF particles + CP followers, clip bodygroup).
 - `Prewarm/`:
   - `WeaponParticleCatalog.cs` — Maps named weapon/NPC PCF systems (e.g., `P_sup_spectre_death`, `P_plasma_proj_MD_DLight`) to `.pcf` files.
   - `WeaponPrewarm.cs`, `WeaponPrewarm.Resources.cs`, `WeaponFont.cs`.

@@ -347,53 +347,37 @@ partial class ModelLoader
 	internal static bool TryMapPilotViewEvent( string clipName, Titanfall2Mdl53Reader.EventInfo evt, out Titanfall2PilotViewData.ClipEvent mapped )
 	{
 		mapped = null;
-		if ( string.IsNullOrWhiteSpace( evt.Name ) ) return false;
-		var particleEvent = evt.Name switch
-		{
-			"AE_CL_CREATE_PARTICLE_EFFECT" => Titanfall2PilotViewData.EventKind.CreateParticle,
-			"AE_CL_STOP_PARTICLE_EFFECT" => Titanfall2PilotViewData.EventKind.StopParticle,
-			"AE_CL_ADD_PARTICLE_EFFECT_CP" => Titanfall2PilotViewData.EventKind.AddParticleControlPoint,
-			_ => (Titanfall2PilotViewData.EventKind?)null
-		};
-		if ( particleEvent is { } kind && !string.IsNullOrWhiteSpace( evt.Options ) )
-		{ mapped = new( clipName, Math.Clamp( evt.Cycle, 0, 1 ), kind, evt.Options ); return true; }
+		if ( !Titanfall2AnimEventCodec.TryDecode( evt, out var decoded ) ) return false;
 
-		if ( evt.Name.Equals( "AE_CL_PLAYSOUND", StringComparison.OrdinalIgnoreCase )
-			&& !string.IsNullOrWhiteSpace( evt.Options ) )
+		switch ( decoded.Kind )
 		{
-			var sound = evt.Options.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).FirstOrDefault();
-			if ( string.IsNullOrWhiteSpace( sound ) ) return false;
-			mapped = new( clipName, Math.Clamp( evt.Cycle, 0f, 1f ), Titanfall2PilotViewData.EventKind.Sound, sound );
-			return true;
-		}
-
-		if ( evt.Name.Equals( "AE_CL_VSCRIPT_CALLBACK", StringComparison.OrdinalIgnoreCase ) )
-		{
-			if ( evt.Options.Equals( "muzzle_flash", StringComparison.OrdinalIgnoreCase ) )
-			{
-				mapped = new( clipName, Math.Clamp( evt.Cycle, 0f, 1f ), Titanfall2PilotViewData.EventKind.MuzzleFlash, string.Empty );
+			case Titanfall2AnimEventKind.CreateParticle:
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.CreateParticle, evt.Options );
 				return true;
-			}
-			if ( evt.Options.Equals( "shell_eject", StringComparison.OrdinalIgnoreCase ) )
-			{
-				mapped = new( clipName, Math.Clamp( evt.Cycle, 0f, 1f ), Titanfall2PilotViewData.EventKind.ShellEject, string.Empty );
+			case Titanfall2AnimEventKind.StopParticle:
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.StopParticle, evt.Options );
 				return true;
-			}
+			case Titanfall2AnimEventKind.AddParticleControlPoint:
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.AddParticleControlPoint, evt.Options );
+				return true;
+			case Titanfall2AnimEventKind.Sound:
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.Sound, decoded.PrimaryToken );
+				return true;
+			case Titanfall2AnimEventKind.ClientVScript when decoded.PrimaryToken.Equals( "muzzle_flash", StringComparison.OrdinalIgnoreCase ):
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.MuzzleFlash, string.Empty );
+				return true;
+			case Titanfall2AnimEventKind.ClientVScript when decoded.PrimaryToken.Equals( "shell_eject", StringComparison.OrdinalIgnoreCase ):
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.ShellEject, string.Empty );
+				return true;
+			case Titanfall2AnimEventKind.HideClip:
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.HideClip, string.Empty );
+				return true;
+			case Titanfall2AnimEventKind.ShowClip:
+				mapped = new( clipName, decoded.Cycle, Titanfall2PilotViewData.EventKind.ShowClip, string.Empty );
+				return true;
+			default:
+				return false;
 		}
-
-		if ( evt.Name.Equals( "AE_WPN_CLIPBODYGROUP_HIDE", StringComparison.OrdinalIgnoreCase ) )
-		{
-			mapped = new( clipName, Math.Clamp( evt.Cycle, 0f, 1f ), Titanfall2PilotViewData.EventKind.HideClip, string.Empty );
-			return true;
-		}
-
-		if ( evt.Name.Equals( "AE_WPN_CLIPBODYGROUP_SHOW", StringComparison.OrdinalIgnoreCase ) )
-		{
-			mapped = new( clipName, Math.Clamp( evt.Cycle, 0f, 1f ), Titanfall2PilotViewData.EventKind.ShowClip, string.Empty );
-			return true;
-		}
-
-		return false;
 	}
 
 	static Titanfall2Mdl53Reader.SequenceInfo FindSequence( Titanfall2Mdl53Reader.ParsedModel model, string[] preferredLabels, string fallbackActivity )

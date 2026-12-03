@@ -4,7 +4,11 @@ internal enum Titanfall2ActorEventKind
 {
 	FootContact,
 	Sound,
+	TypedSound,
 	StopSound,
+	CreateParticle,
+	StopParticle,
+	AddParticleControlPoint,
 	HideClip,
 	ShowClip
 }
@@ -12,8 +16,7 @@ internal enum Titanfall2ActorEventKind
 /// <summary>Pure deterministic rules for filtering and stepping retail TF2 MDL53 actor presentation events.</summary>
 internal static class Titanfall2ActorEventRules
 {
-	internal static bool IsFootContact( string name ) =>
-		name is "AE_FOOTSTEP_L" or "AE_FOOTSTEP_R" or "AE_GROUND_CONTACT_L" or "AE_GROUND_CONTACT_R";
+	internal static bool IsFootContact( string name ) => Titanfall2AnimEventCodec.IsFootContactName( name );
 
 	internal static bool ShouldRegisterRole( string role ) =>
 		!string.IsNullOrEmpty( role )
@@ -24,48 +27,46 @@ internal static class Titanfall2ActorEventRules
 	{
 		kind = default;
 		soundName = null;
-		if ( !float.IsFinite( evt.Cycle ) || evt.Cycle is < 0 or > 1 || string.IsNullOrWhiteSpace( evt.Name ) )
-			return false;
+		if ( !Titanfall2AnimEventCodec.TryDecode( evt, out var decoded ) ) return false;
 
-		if ( IsFootContact( evt.Name ) )
+		switch ( decoded.Kind )
 		{
-			kind = Titanfall2ActorEventKind.FootContact;
-			return true;
+			case Titanfall2AnimEventKind.FootContact:
+				kind = Titanfall2ActorEventKind.FootContact;
+				return true;
+			case Titanfall2AnimEventKind.HideClip:
+				kind = Titanfall2ActorEventKind.HideClip;
+				return true;
+			case Titanfall2AnimEventKind.ShowClip:
+				kind = Titanfall2ActorEventKind.ShowClip;
+				return true;
+			case Titanfall2AnimEventKind.Sound:
+				kind = Titanfall2ActorEventKind.Sound;
+				soundName = decoded.PrimaryToken;
+				return true;
+			case Titanfall2AnimEventKind.TypedSound:
+				kind = Titanfall2ActorEventKind.TypedSound;
+				soundName = decoded.PrimaryToken;
+				return true;
+			case Titanfall2AnimEventKind.StopSound:
+				kind = Titanfall2ActorEventKind.StopSound;
+				soundName = decoded.PrimaryToken;
+				return true;
+			case Titanfall2AnimEventKind.CreateParticle:
+				kind = Titanfall2ActorEventKind.CreateParticle;
+				soundName = decoded.PrimaryToken;
+				return true;
+			case Titanfall2AnimEventKind.StopParticle:
+				kind = Titanfall2ActorEventKind.StopParticle;
+				soundName = decoded.PrimaryToken;
+				return true;
+			case Titanfall2AnimEventKind.AddParticleControlPoint:
+				kind = Titanfall2ActorEventKind.AddParticleControlPoint;
+				soundName = decoded.PrimaryToken;
+				return true;
+			default:
+				return false;
 		}
-
-		if ( evt.Name.Equals( "AE_WPN_CLIPBODYGROUP_HIDE", StringComparison.OrdinalIgnoreCase ) )
-		{
-			kind = Titanfall2ActorEventKind.HideClip;
-			return true;
-		}
-
-		if ( evt.Name.Equals( "AE_WPN_CLIPBODYGROUP_SHOW", StringComparison.OrdinalIgnoreCase ) )
-		{
-			kind = Titanfall2ActorEventKind.ShowClip;
-			return true;
-		}
-
-		if ( evt.Name.StartsWith( "AE_CL_PLAYSOUND", StringComparison.OrdinalIgnoreCase )
-			&& !string.IsNullOrWhiteSpace( evt.Options ) )
-		{
-			var token = evt.Options.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).FirstOrDefault();
-			if ( string.IsNullOrWhiteSpace( token ) ) return false;
-			kind = Titanfall2ActorEventKind.Sound;
-			soundName = token;
-			return true;
-		}
-
-		if ( evt.Name.Equals( "AE_CL_STOPSOUND", StringComparison.OrdinalIgnoreCase )
-			&& !string.IsNullOrWhiteSpace( evt.Options ) )
-		{
-			var token = evt.Options.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).FirstOrDefault();
-			if ( string.IsNullOrWhiteSpace( token ) ) return false;
-			kind = Titanfall2ActorEventKind.StopSound;
-			soundName = token;
-			return true;
-		}
-
-		return false;
 	}
 
 	internal static Titanfall2Mdl53Reader.EventInfo[] FilterEvents( Titanfall2Mdl53Reader.EventInfo[] events ) =>
@@ -99,9 +100,9 @@ internal sealed partial class Titanfall2ActorAnimationPlayer
 	const float TitanAudibleDistance = 3600f;
 
 	readonly Dictionary<string, Titanfall2Mdl53Reader.EventInfo[]> _presentationEvents = new( StringComparer.OrdinalIgnoreCase );
+	readonly Titanfall2PresentationEventSink _presentationSink = new();
 	bool _reloadClipHidden;
 	Titanfall2Npc _reloadClipNpc;
-	Titanfall2SoundEventEmitter _presentationAudio;
 	internal event Action<Titanfall2Mdl53Reader.EventInfo> PresentationEvent;
 
 	void InitializePresentationEvents()
@@ -135,55 +136,29 @@ internal sealed partial class Titanfall2ActorAnimationPlayer
 	void PlayPresentationEvent( Titanfall2Npc npc, Channel channel, Titanfall2Mdl53Reader.EventInfo evt )
 	{
 		if ( Application.IsDedicatedServer || Application.IsHeadless ) return;
-		if ( !Titanfall2ActorEventRules.TryClassify( evt, out var kind, out var soundName ) ) return;
+		if ( !Titanfall2AnimEventCodec.TryDecode( evt, out var decoded ) ) return;
 
-		if ( kind is Titanfall2ActorEventKind.HideClip or Titanfall2ActorEventKind.ShowClip )
-		{
-			var isReload = channel == _reload || (channel == _body && string.Equals( channel.Clip, ModelLoader.ReloadRole, StringComparison.OrdinalIgnoreCase ));
-			if ( !isReload ) return;
-			SetReloadClipVisible( npc, visible: kind == Titanfall2ActorEventKind.ShowClip );
-			return;
-		}
-
-		if ( kind == Titanfall2ActorEventKind.StopSound )
-		{
-			if ( _presentationAudio.IsValid() ) _presentationAudio.StopByName( soundName );
-			return;
-		}
-
-		var maxDistance = npc.IsTitan ? TitanAudibleDistance : InfantryAudibleDistance;
-		if ( npc.Scene.Camera is { } camera && camera.WorldPosition.DistanceSquared( npc.WorldPosition ) > maxDistance * maxDistance )
+		var isReload = channel == _reload || (channel == _body && string.Equals( channel.Clip, ModelLoader.ReloadRole, StringComparison.OrdinalIgnoreCase ));
+		var suppressThirdPersonAudio = npc.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } };
+		if ( suppressThirdPersonAudio && decoded.Kind is Titanfall2AnimEventKind.Sound or Titanfall2AnimEventKind.TypedSound )
 			return;
 
-		if ( kind == Titanfall2ActorEventKind.Sound )
-		{
-			if ( npc.Seat is { IsValid: true, LocalPilot: { ThirdPerson: false } } ) return;
-			EnsurePresentationAudio( npc )?.Play( npc.MountIdent, soundName, firstPerson: false, npc.WorldPosition );
-			return;
-		}
+		var ctx = new Titanfall2PresentationEventSink.Context(
+			Owner: npc.GameObject,
+			Renderer: npc.Renderer,
+			MountIdent: npc.MountIdent,
+			SoundType: npc.AiProfile?.FootstepType,
+			FirstPerson: false,
+			MaxAudibleDistance: npc.IsTitan ? TitanAudibleDistance : InfantryAudibleDistance,
+			MaxActiveParticles: 8,
+			DefaultParticleLifetime: 12f,
+			SetClipVisible: isReload ? visible => SetReloadClipVisible( npc, visible ) : null,
+			OnFootContact: foot => { if ( !npc.IsAirborne ) PlayFootContact( npc, foot ); } );
 
-		if ( npc.IsAirborne ) return;
-		PlayFootContact( npc, evt.Name );
+		_presentationSink.Execute( ctx, decoded );
 	}
 
-	Titanfall2SoundEventEmitter EnsurePresentationAudio( Titanfall2Npc npc )
-	{
-		if ( !npc.IsValid() || string.IsNullOrWhiteSpace( npc.MountIdent ) ) return null;
-		if ( _presentationAudio.IsValid() ) return _presentationAudio;
-		var go = new GameObject( npc.GameObject, true, "TF2 Actor Presentation Audio" );
-		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		_presentationAudio = go.AddComponent<Titanfall2SoundEventEmitter>();
-		_presentationAudio.SetOwner( npc.GameObject );
-		return _presentationAudio;
-	}
-
-	void StopPresentationAudio()
-	{
-		if ( !_presentationAudio.IsValid() ) { _presentationAudio = null; return; }
-		_presentationAudio.StopAll();
-		_presentationAudio.GameObject.Destroy();
-		_presentationAudio = null;
-	}
+	void StopPresentationAudio() => _presentationSink.Dispose();
 
 	void PlayFootContact( Titanfall2Npc npc, string eventName )
 	{

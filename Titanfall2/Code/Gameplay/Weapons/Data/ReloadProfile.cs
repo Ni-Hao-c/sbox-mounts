@@ -1,3 +1,13 @@
+/// <summary>Authored segmented (shell-by-shell) reload event cycles extracted from 1P viewmodel sequences.</summary>
+public record struct Titanfall2SegmentedReloadEvents
+{
+	public float EnterLoopCycle { get; set; }
+	public float AddAmmoCycle { get; set; }
+	public float LockFireCycle { get; set; }
+	public float CanRestartCycle { get; set; }
+	public readonly bool HasLoopEvents => AddAmmoCycle > 0f;
+}
+
 /// <summary>
 /// Retail whole-magazine and segmented (shell-by-shell) reload durations after WeaponData
 /// inheritance and MP_BASE. Late-stage durations and authored model events are independent inputs.
@@ -12,8 +22,11 @@ public record struct Titanfall2ReloadProfile
 	public float LoopSeconds { get; set; }
 	public float EndSeconds { get; set; }
 	public float EmptyEndSeconds { get; set; }
+	public float[] NormalLateSeconds { get; set; }
 	public float[] EmptyLateSeconds { get; set; }
+	public Titanfall2HeatReloadStage[] NormalStages { get; set; }
 	public Titanfall2HeatReloadStage[] EmptyStages { get; set; }
+	public Titanfall2SegmentedReloadEvents SegmentedEvents { get; set; }
 
 	internal readonly float DurationFor( bool startedEmpty, float fallback )
 	{

@@ -13,33 +13,31 @@ internal static class Titanfall2InteractionAudioRules
 	internal static bool TryClassify( Titanfall2Mdl53Reader.EventInfo evt, out Titanfall2InteractionAudioCue cue )
 	{
 		cue = default;
-		if ( !float.IsFinite( evt.Cycle ) || evt.Cycle is < 0 or > 1 || string.IsNullOrWhiteSpace( evt.Options ) ) return false;
-		if ( evt.Name == "AE_SV_VSCRIPT_CALLBACK" && evt.Options == "play_startup_sound" )
+		if ( !Titanfall2AnimEventCodec.TryDecode( evt, out var decoded ) ) return false;
+		if ( decoded.Kind == Titanfall2AnimEventKind.ServerVScript && decoded.PrimaryToken == "play_startup_sound" )
 		{
-			cue = new( Titanfall2InteractionAudioKind.Startup, evt.Options );
+			cue = new( Titanfall2InteractionAudioKind.Startup, decoded.PrimaryToken );
 			return true;
 		}
-		var kind = evt.Name switch
+		if ( decoded.Kind == Titanfall2AnimEventKind.Sound && evt.Name.Equals( "AE_CL_PLAYSOUND", StringComparison.OrdinalIgnoreCase ) )
 		{
-			"AE_CL_PLAYSOUND" => Titanfall2InteractionAudioKind.Sound,
-			"AE_CL_PLAYSOUND_FOR_TYPE" => Titanfall2InteractionAudioKind.TypedSound,
-			_ => (Titanfall2InteractionAudioKind?)null
-		};
-		if ( kind is null ) return false;
-		var name = evt.Options.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).FirstOrDefault();
-		if ( string.IsNullOrWhiteSpace( name ) ) return false;
-		cue = new( kind.Value, name );
-		return true;
+			cue = new( Titanfall2InteractionAudioKind.Sound, decoded.PrimaryToken );
+			return true;
+		}
+		if ( decoded.Kind == Titanfall2AnimEventKind.TypedSound )
+		{
+			cue = new( Titanfall2InteractionAudioKind.TypedSound, decoded.PrimaryToken );
+			return true;
+		}
+		return false;
 	}
 
 	internal static bool TryResolveSound( Titanfall2InteractionAudioCue cue, string soundType, out string sound )
 	{
 		sound = null;
 		if ( cue.Kind == Titanfall2InteractionAudioKind.Sound ) { sound = cue.Name; return true; }
-		if ( cue.Kind != Titanfall2InteractionAudioKind.TypedSound || string.IsNullOrWhiteSpace( soundType ) ) return false;
-		// AE_CL_PLAYSOUND_FOR_TYPE formats the authored footstep_type and option as "%s.%s".
-		sound = (soundType + "." + cue.Name).Replace( '.', '_' );
-		return true;
+		if ( cue.Kind != Titanfall2InteractionAudioKind.TypedSound ) return false;
+		return Titanfall2AnimEventCodec.TryResolveTypedSound( cue.Name, soundType, out sound );
 	}
 
 	internal static bool IsDriverOnly( string sound ) => sound == "bt_sp_player_1p_dismount";

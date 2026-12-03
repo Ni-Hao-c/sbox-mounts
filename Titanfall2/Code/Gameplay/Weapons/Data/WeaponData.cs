@@ -189,6 +189,7 @@ internal sealed partial record Titanfall2WeaponData( string WorldModel, string V
 					LoopSeconds = Number( "reloadsegment_time_loop", 0 ),
 					EndSeconds = Number( "reloadsegment_time_end", 0 ),
 					EmptyEndSeconds = Number( "reloadsegmentempty_time_end", Number( "reloadsegment_time_end", 0 ) ),
+					NormalLateSeconds = Enumerable.Range( 1, 5 ).Select( i => Number( $"reload_time_late{i}", 0 ) ).ToArray(),
 					EmptyLateSeconds = Enumerable.Range( 1, 5 ).Select( i => Number( $"reloadempty_time_late{i}", 0 ) ).ToArray()
 				},
 				ChargeProfile = charge, HeatProfile = ReadHeatProfile( Get, Number ),

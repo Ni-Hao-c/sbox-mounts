@@ -126,8 +126,19 @@ public partial class Titanfall2Mount
 					weapon = weapon with { RechamberProfile = Titanfall2RechamberProfile.Read( snapshot, weapon.ViewModel ) };
 				if ( weapon.OrdnanceProfile.Enabled && weapon.ViewModel is not null )
 					weapon = weapon with { OrdnanceProfile = Titanfall2OrdnanceData.WithModelTiming( snapshot, weapon.ViewModel, weapon.OrdnanceProfile ) };
-				if ( weapon.HeatProfile.Valid && weapon.ViewModel is not null )
-					weapon = weapon with { ReloadProfile = weapon.ReloadProfile with { EmptyStages = Titanfall2HeatReloadData.ReadStages( snapshot, weapon.ViewModel ) } };
+				if ( weapon.ReloadProfile.Enabled && weapon.ViewModel is not null )
+				{
+					var reloadEvents = Titanfall2HeatReloadData.ReadAllReloadEvents( snapshot, weapon.ViewModel, weapon.ReloadProfile.Segmented, weapon.HeatProfile.Valid );
+					weapon = weapon with
+					{
+						ReloadProfile = weapon.ReloadProfile with
+						{
+							NormalStages = reloadEvents.NormalStages,
+							EmptyStages = reloadEvents.EmptyStages,
+							SegmentedEvents = reloadEvents.SegmentedEvents
+						}
+					};
+				}
 				if ( entry.FallbackSample is not null ) weapon = weapon with { FireSounds = [.. weapon.FireSounds, entry.FallbackSample] };
 				if ( weapon.Projectile is { Enabled: true, ModelPath: not null } flight )
 					weapon = weapon with { Projectile = flight with { ModelPath = models.Contains( flight.ModelPath ) ? flight.ModelPath + ".visual" : null } };

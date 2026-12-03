@@ -39,8 +39,10 @@ public sealed partial class Titanfall2Weapon
 	}
 	int _presentedReloadSerial;
 	[Sync( SyncFlags.FromHost )] public int SavedHeatReloadMilestone { get; private set; }
-	double _heatFullReloadStartedAt;
-	int _heatReloadFilledSerial;
+	[Sync( SyncFlags.FromHost )] public int SavedReloadMilestone { get; private set; }
+	bool _savedReloadWasEmpty;
+	double _fullReloadStartedAt;
+	int _reloadFilledSerial;
 
 	/// <summary>Captured before the host starts reloading; magazine replication cannot change the selected animation.</summary>
 	public bool ReloadStartedEmpty => RetailReload.StartedEmpty;
@@ -70,16 +72,34 @@ public sealed partial class Titanfall2Weapon
 		var segmented = ReloadProfile.Enabled && ReloadProfile.Segmented && !HeatProfile.Valid;
 		var loopDuration = segmented ? ReloadProfile.LoopDurationFor( duration ) : 0f;
 		var endDuration = segmented ? ReloadProfile.EndDurationFor( startedEmpty, 0.55f ) : 0f;
-		var milestone = HeatProfile.Valid ? SavedHeatReloadMilestone : 0;
-		var stage = HeatProfile.Valid ? HeatReloadStage( milestone ) : default;
+
+		var milestone = 0;
+		if ( HeatProfile.Valid )
+			milestone = SavedHeatReloadMilestone;
+		else if ( !segmented && SavedReloadMilestone > 0 && _savedReloadWasEmpty == startedEmpty )
+			milestone = SavedReloadMilestone;
+
+		var stage = !segmented ? ReloadStage( startedEmpty, milestone ) : default;
+		if ( !HeatProfile.Valid && milestone > 0 && stage.FillCycle <= 0f )
+		{
+			milestone = 0;
+			stage = !segmented ? ReloadStage( startedEmpty, 0 ) : default;
+		}
+
 		if ( HeatProfile.Valid && startedEmpty )
 		{
-			if ( milestone == 0 ) _heatFullReloadStartedAt = Time.NowDouble;
-			var late = milestone > 0 && ReloadProfile.EmptyLateSeconds is { } durations && milestone <= durations.Length ? durations[milestone - 1] : duration;
-			duration = Titanfall2HeatReloadData.EffectiveDuration( duration, late, _heatFullReloadStartedAt, Time.NowDouble, milestone );
+			if ( milestone == 0 ) _fullReloadStartedAt = Time.NowDouble;
+			var late = LateDurationFor( startedEmpty: true, milestone, duration );
+			duration = Titanfall2HeatReloadData.EffectiveDuration( duration, late, _fullReloadStartedAt, Time.NowDouble, milestone );
 			if ( duration <= 0 ) return;
 			CanCancelReload = false;
 		}
+		else if ( !segmented && milestone > 0 )
+		{
+			var late = LateDurationFor( startedEmpty, milestone, duration );
+			if ( Titanfall2ReloadProfile.ValidDuration( late ) ) duration = late;
+		}
+
 		RetailReload = new()
 		{
 			Serial = RetailReload.Serial == int.MaxValue ? 1 : RetailReload.Serial + 1,
@@ -93,44 +113,75 @@ public sealed partial class Titanfall2Weapon
 		IncrementalReloading = segmented;
 		if ( segmented )
 		{
-			ReloadStartTime = duration;
+			var seg = ReloadProfile.SegmentedEvents;
+			var enterLoop = duration * (seg.EnterLoopCycle > 0f ? seg.EnterLoopCycle : 1f);
+			ReloadStartTime = seg.HasLoopEvents ? enterLoop + loopDuration * seg.AddAmmoCycle : duration;
 			ReloadTime = loopDuration;
 			CanCancelReload = true;
 		}
 		else
 		{
 			ReloadStartTime = 0f;
-			// L-STAR grants ammo at its model FILL event, then remains reloading
-			// until READY. The base timer ends at READY; the animation keeps its full duration.
-			ReloadTime = duration * (stage.ReadyCycle > 0 ? stage.ReadyCycle : 1);
+			// Event-driven reloads grant ammo at AE_WPN_FILLAMMO and become fire-ready at
+			// AE_WPN_READYTOFIRE; the viewmodel keeps playing the full authored clip duration.
+			ReloadTime = duration * (stage.ReadyCycle > 0 ? stage.ReadyCycle : 1f);
 		}
 		base.Reload();
-		if ( HeatProfile.Valid && IsReloading )
+		if ( IsReloading )
 		{
-			if ( milestone == 0 ) PlayHeatBurnout();
-			TickHeatReload();
+			if ( HeatProfile.Valid && milestone == 0 ) PlayHeatBurnout();
+			TickRetailReload();
 		}
 	}
 
-	Titanfall2HeatReloadStage HeatReloadStage( int milestone ) => ReloadProfile.EmptyStages?.FirstOrDefault( x => x.Milestone == milestone ) ?? default;
-
-	void TickHeatReload()
+	float LateDurationFor( bool startedEmpty, int milestone, float fallback )
 	{
-		if ( !Networking.IsHost || !HeatProfile.Valid || !IsReloading || !RetailReload.Active
-			|| _heatReloadFilledSerial == RetailReload.Serial ) return;
-		var stage = HeatReloadStage( RetailReload.Milestone );
+		if ( milestone <= 0 ) return fallback;
+		var durations = startedEmpty ? ReloadProfile.EmptyLateSeconds : ReloadProfile.NormalLateSeconds;
+		return durations is not null && milestone <= durations.Length && Titanfall2ReloadProfile.ValidDuration( durations[milestone - 1] )
+			? durations[milestone - 1] : fallback;
+	}
+
+	Titanfall2HeatReloadStage ReloadStage( bool startedEmpty, int milestone )
+	{
+		var stages = startedEmpty ? ReloadProfile.EmptyStages : ReloadProfile.NormalStages;
+		return stages?.FirstOrDefault( x => x.Milestone == milestone ) ?? default;
+	}
+
+	void TickRetailReload()
+	{
+		if ( !Networking.IsHost || !IsReloading || !RetailReload.Active ) return;
+
+		if ( RetailReload.Segmented )
+		{
+			if ( ReloadProfile.SegmentedEvents.HasLoopEvents )
+				CanCancelReload = !Titanfall2HeatReloadData.IsSegmentedFireLocked(
+					ReloadProfile.SegmentedEvents, ReloadElapsed, RetailReload.Duration, RetailReload.LoopDuration );
+			return;
+		}
+
+		if ( _reloadFilledSerial == RetailReload.Serial ) return;
+		var stage = ReloadStage( RetailReload.StartedEmpty, RetailReload.Milestone );
+		if ( stage.FillCycle <= 0f ) return;
+
 		var elapsed = ReloadElapsed;
 		foreach ( var item in stage.Events ?? [] )
-			if ( elapsed >= item.Cycle * RetailReload.Duration ) SavedHeatReloadMilestone = item.Milestone;
-		if ( stage.FillCycle <= 0 || elapsed < stage.FillCycle * RetailReload.Duration ) return;
-		// Retail L-STAR has ammo_no_remove_from_stockpile=1. Heat recovery and
-		// the lens replacement never draw ammunition from an inventory reserve.
-		Clip1 = ClipMaxSize; SavedHeatReloadMilestone = 0; _heatReloadFilledSerial = RetailReload.Serial;
+		{
+			if ( elapsed < item.Cycle * RetailReload.Duration ) continue;
+			if ( HeatProfile.Valid ) SavedHeatReloadMilestone = item.Milestone;
+			else { SavedReloadMilestone = item.Milestone; _savedReloadWasEmpty = RetailReload.StartedEmpty; }
+		}
+
+		if ( elapsed < stage.FillCycle * RetailReload.Duration ) return;
+		Clip1 = ClipMaxSize;
+		SavedHeatReloadMilestone = 0;
+		SavedReloadMilestone = 0;
+		_reloadFilledSerial = RetailReload.Serial;
 	}
 
 	public override void CancelReload()
 	{
-		if ( Networking.IsHost ) TickHeatReload();
+		if ( Networking.IsHost ) TickRetailReload();
 		// IsReloading=false invokes OnReloadFinished synchronously even on cancel.
 		// Revoke completion eligibility before the base changes that property.
 		if ( Networking.IsHost && RetailReload.Active ) RetailReload = RetailReload with { Active = false };
@@ -156,7 +207,7 @@ public sealed partial class Titanfall2Weapon
 	/// <summary>Call after base.OnUpdate: presentation waits for both the host state and the weapon model.</summary>
 	internal void TickRetailReloadPresentation()
 	{
-		TickHeatReload();
+		TickRetailReload();
 		if ( Networking.IsHost && IsReloading && (!IsHeld || !IsActive) ) CancelReload();
 		if ( ReloadProfile.Enabled ) TryPresentRetailReload();
 	}
@@ -166,10 +217,12 @@ public sealed partial class Titanfall2Weapon
 		FinishReloadRechamber();
 		// A frame may cross both FILL and READY before our model-event tick.
 		// Base has already filled the clip in that case; do not retain a stale
-		// milestone that would block regeneration or resume the next overheat.
-		if ( Networking.IsHost && HeatProfile.Valid && Clip1 >= ClipMaxSize )
+		// milestone that would block regeneration or resume the next reload.
+		if ( Networking.IsHost && Clip1 >= ClipMaxSize )
 		{
-			SavedHeatReloadMilestone = 0; _heatReloadFilledSerial = RetailReload.Serial;
+			SavedHeatReloadMilestone = 0;
+			SavedReloadMilestone = 0;
+			_reloadFilledSerial = RetailReload.Serial;
 		}
 		if ( Networking.IsHost && RetailReload.Active ) RetailReload = RetailReload with { Active = false };
 		base.OnReloadFinished();

@@ -22,7 +22,7 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 	internal const string Cooldown = "pilot_fp_cooldown";
 	internal const string CooldownAds = "pilot_fp_cooldown_ads";
 	internal static string EmptyReloadLate( int milestone ) => EmptyReload + "_late" + milestone;
-	readonly List<GameObject> _stateParticles = [];
+	readonly Titanfall2PresentationEventSink _presentationSink = new();
 
 	Titanfall2Weapon _owner;
 	HashSet<string> _clips = new( StringComparer.OrdinalIgnoreCase );
@@ -472,38 +472,34 @@ public sealed partial class Titanfall2PilotViewModel : BaseWeaponModel
 	void ParticleEvent( Titanfall2PilotViewData.ClipEvent evt )
 	{
 		if ( !_owner.IsValid() ) return;
-		_stateParticles.RemoveAll( x => !x.IsValid() );
-		var parts = evt.Options.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
-		if ( parts.Length == 0 ) return;
-		if ( evt.Kind == Titanfall2PilotViewData.EventKind.StopParticle )
+		var rawName = evt.Kind switch
 		{
-			foreach ( var particle in _stateParticles.Where( x => x.Name == parts[0] ) ) particle.Destroy();
-			_stateParticles.RemoveAll( x => !x.IsValid() ); return;
-		}
-		if ( evt.Kind == Titanfall2PilotViewData.EventKind.CreateParticle && parts.Length == 3 && parts[1] == "follow_attachment" )
-		{
-			var particle = Titanfall2WeaponStateEffects.Spawn( this, _owner.MountIdent, parts[0], parts[2], true, 15 );
-			if ( particle.IsValid() ) _stateParticles.Add( particle );
+			Titanfall2PilotViewData.EventKind.CreateParticle => "AE_CL_CREATE_PARTICLE_EFFECT",
+			Titanfall2PilotViewData.EventKind.StopParticle => "AE_CL_STOP_PARTICLE_EFFECT",
+			Titanfall2PilotViewData.EventKind.AddParticleControlPoint => "AE_CL_ADD_PARTICLE_EFFECT_CP",
+			_ => null
+		};
+		if ( rawName is null ) return;
+		if ( !Titanfall2.Formats.Titanfall2AnimEventCodec.TryDecode(
+			new Titanfall2.Formats.Titanfall2Mdl53Reader.EventInfo { Name = rawName, Cycle = evt.Cycle, Options = evt.Options },
+			out var decoded ) )
 			return;
-		}
-		if ( evt.Kind == Titanfall2PilotViewData.EventKind.AddParticleControlPoint && parts.Length == 4 && parts[2] == "follow_attachment"
-			&& int.TryParse( parts[1], out var index ) && index is >= 0 and < 64 )
-		{
-			var anchor = Renderer.GetAttachmentObject( parts[3] );
-			if ( !anchor.IsValid() ) return;
-			foreach ( var particle in _stateParticles.Where( x => x.Name == parts[0] ) )
-				particle.GetOrAddComponent<Titanfall2WeaponParticleFollow>().Set( index, anchor );
-		}
+		var ctx = new Titanfall2PresentationEventSink.Context(
+			Owner: GameObject,
+			Renderer: Renderer,
+			MountIdent: _owner.MountIdent,
+			SoundType: null,
+			FirstPerson: true,
+			MaxAudibleDistance: 0f,
+			MaxActiveParticles: 8,
+			DefaultParticleLifetime: 15f );
+		_presentationSink.Execute( ctx, decoded );
 	}
-	internal void StopStateParticles()
-	{
-		foreach ( var particle in _stateParticles ) if ( particle.IsValid() ) particle.Destroy();
-		_stateParticles.Clear();
-	}
+	internal void StopStateParticles() => _presentationSink.StopParticles();
 	protected override void OnDestroy()
 	{
 		SetTraversalPresentation( false );
-		StopStateParticles();
+		_presentationSink.Dispose();
 		_animation?.Dispose();
 		_animation = null;
 		base.OnDestroy();
