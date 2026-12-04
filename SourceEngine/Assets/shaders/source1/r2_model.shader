@@ -11,6 +11,7 @@ Feature( F_ADDITIVE, 0..1, "Rendering" );
 Feature( F_DOUBLE_SIDED, 0..1, "Rendering" );
 Feature( F_LIGHTMAP, 0..1, "Lighting" );
 Feature( F_NO_DEPTH_TEST, 0..1, "Rendering" );
+Feature( F_R2_DECAL, 0..1, "Rendering" );
 
 #include "sbox/shared.slangh"
 
@@ -62,6 +63,11 @@ StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
 #if S_DOUBLE_SIDED
 	RenderState( CullMode, NONE );
 #endif
+
+// Decals lie on the surfaces they mark; Respawn biases their depth so they win, as Source's decals are (see lightmappedgeneric).
+RenderState( DepthBias, F_R2_DECAL ? 250 : 0 );
+RenderState( SlopeScaleDepthBias, F_R2_DECAL ? 0.5 : 0 );
+RenderState( DepthBiasClamp, F_R2_DECAL ? 0.0005 : 0 );
 
 // Drawn over whatever is in front, as the guns' RUI screens are (see AmmoCounter).
 #if S_NO_DEPTH_TEST
