@@ -91,6 +91,8 @@ public sealed class AmmoCounter : Component
 		var bounds = new BBox( new Vector3( 2, -64, -64 ), new Vector3( 96, 64, 64 ) );
 		_built = new Mesh( material );
 		_built.CreateVertexBuffer( _vertices.Count, _vertices );
+		// Borealis only draws indexed meshes.
+		_built.CreateIndexBuffer( _vertices.Count, Enumerable.Range( 0, _vertices.Count ).ToArray() );
 		_built.Bounds = bounds;
 		var renderer = _renderer = AddComponent<ModelRenderer>();
 		renderer.Model = Model.Builder.AddMesh( _built ).WithViewBounds( bounds ).Create();
