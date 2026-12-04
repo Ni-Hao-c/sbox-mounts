@@ -722,6 +722,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// <summary>A model, or null when it's missing or is only atmosphere effect cards (see RespawnAssets.IsEffectCard).</summary>
 	private Model LoadModel( string name )
 	{
+		// Some entities name dev models the game doesn't ship (models/dev/mp_titan_spawn.mdl).
+		if ( Host.GetContentPath( name ) is null )
+			return null;
 		var model = Model.Load( $"mount://{Host.Ident}/{name}.vmdl" );
 		if ( model is not { IsValid: true, IsError: false } )
 			return null;
