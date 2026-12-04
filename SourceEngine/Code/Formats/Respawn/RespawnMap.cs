@@ -200,42 +200,6 @@ internal sealed class RespawnBsp
 		return refs;
 	}
 
-	/// <summary>Cubemap capture points (lump 0x2A, integer origins, 16 bytes each), in the order of the map's cubemap frames.</summary>
-	public Vector3[] Cubemaps()
-	{
-		var data = Lump( 0x2A );
-		var cubemaps = new Vector3[data.Length / 16];
-		for ( var i = 0; i < cubemaps.Length; i++ )
-		{
-			var r = data.AsSpan( i * 16 );
-			cubemaps[i] = new Vector3( BinaryPrimitives.ReadInt32LittleEndian( r ), BinaryPrimitives.ReadInt32LittleEndian( r[4..] ), BinaryPrimitives.ReadInt32LittleEndian( r[8..] ) );
-		}
-		return cubemaps;
-	}
-
-	/// <summary>A file from the map's pakfile (lump 0x28, a zip of stored files), or null.</summary>
-	public byte[] PakFile( string name )
-	{
-		var zip = Lump( 0x28 );
-		var offset = 0;
-		while ( offset + 30 <= zip.Length && BinaryPrimitives.ReadUInt32LittleEndian( zip.AsSpan( offset ) ) == 0x04034B50 )
-		{
-			var header = zip.AsSpan( offset );
-			var method = BinaryPrimitives.ReadUInt16LittleEndian( header[8..] );
-			var size = BinaryPrimitives.ReadInt32LittleEndian( header[18..] );
-			int nameLength = BinaryPrimitives.ReadUInt16LittleEndian( header[26..] );
-			int extraLength = BinaryPrimitives.ReadUInt16LittleEndian( header[28..] );
-			var start = offset + 30 + nameLength + extraLength;
-			if ( size < 0 || start + size > zip.Length )
-				return null;
-			var entry = Encoding.UTF8.GetString( zip, offset + 30, nameLength ).Replace( '\\', '/' );
-			if ( method == 0 && entry.Equals( name, StringComparison.OrdinalIgnoreCase ) )
-				return zip.AsSpan( start, size ).ToArray();
-			offset = start + size;
-		}
-		return null;
-	}
-
 	/// <summary>A world light (lump 0x36, version 3: Source's dworldlight_t plus three fields, 112 bytes).</summary>
 	public readonly record struct WorldLight( Vector3 Origin, Vector3 Intensity, Vector3 Normal, int Type, float StopDot, float StopDot2,
 		float Exponent, float Radius, float Linear, float Quadratic, int Flags );
@@ -331,7 +295,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
-	private readonly List<Texture> _cubemaps = [];
 
 	/// <summary>The 3D skybox: the sky room's bounds, the sky_camera in it and how much bigger the room draws.</summary>
 	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale );
@@ -384,7 +347,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	protected override void BuildScene()
 	{
 		_models.Clear();
-		_cubemaps.Clear();
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var (pakLoads, pakSeconds) = (RespawnAssets.PakLoads, RespawnAssets.PakSeconds);
 		var bsp = new RespawnBsp( Mount, path );
@@ -416,12 +378,11 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		BuildStaticProps( bsp, world, Keep );
 		var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
 		BuildEntities( entities, models, world, Keep );
-		Fog skyFog = null;
 		if ( !skybox )
 		{
 			BuildLightProbeVolumes( bsp, world, skyColor, worldLights, Keep );
-			BuildEnvironmentMaps( bsp, entities, world );
-			skyFog = BuildFog( entities, world );
+			BuildEnvironmentMaps( entities, world );
+			BuildFog( entities, world );
 		}
 		if ( !skybox && sky is { } skyRoom )
 		{
@@ -433,7 +394,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				LocalScale = new Vector3( skyRoom.Scale )
 			};
 			var component = go.AddComponent<Skybox3D>( false );
-			component.FogOverride = skyFog;
 			component.SkyboxScene = SceneFile.Load( skyboxPath ) ?? throw new InvalidOperationException( $"{path}: could not load skybox scene '{skyboxPath}'." );
 			component.Enabled = true;
 		}
