@@ -800,6 +800,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		// keep the cascades on it. Lightmapped world surfaces aren't probe-lit and take it as a dynamic light.
 		light.BakeLightIndex = 0;
 		light.MixedShadows = true;
+		// Mixed shadows skip static casters by default; the lightmaps hold no sun, so static props must still cast into it.
+		light.IncludeStaticShadowCasters = true;
 		// Only what's outside both the lightmaps and the light probe volumes takes this as its ambient.
 		var ambient = sun.AddComponent<AmbientLight>();
 		ambient.Color = sunEntity?.GetValueOrDefault( "_ambient" ) is { } ambientText ? ParseColor( ambientText, LightScale ) : Color.White * 0.2f;
