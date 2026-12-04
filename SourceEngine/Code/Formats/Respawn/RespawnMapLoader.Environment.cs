@@ -197,6 +197,8 @@ partial class RespawnMapLoader
 		var textures = vtf is null ? null : ReadCubemaps( vtf, $"source1/{Host.Ident}/{path}/cubemaps" );
 		if ( textures is null )
 			return;
+		// The built scene is serialized and rebuilt from its file: the probes find their cubemaps again by name while the loader holds them.
+		_cubemaps.AddRange( textures );
 		var root = new GameObject( false, "envmap volumes" ) { Parent = world };
 		foreach ( var volume in volumes )
 		{
@@ -256,7 +258,7 @@ partial class RespawnMapLoader
 				written += cube;
 				source += cube * frames;
 			}
-			cubes[frame] = Texture.CreateCube( width, height, ImageFormat.BC6H ).WithName( $"{name}_{frame}" ).WithData( data ).WithMips( mips ).Finish();
+			cubes[frame] = Texture.CreateCube( width, height, ImageFormat.BC6H ).WithName( $"{name}/{frame}.vtex" ).WithData( data ).WithMips( mips ).Finish();
 		}
 		return cubes;
 	}

@@ -331,6 +331,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
+	private readonly List<Texture> _cubemaps = [];
 
 	/// <summary>The 3D skybox: the sky room's bounds, the sky_camera in it and how much bigger the room draws.</summary>
 	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale );
@@ -363,6 +364,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	protected override void BuildScene()
 	{
 		_models.Clear();
+		_cubemaps.Clear();
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var (pakLoads, pakSeconds) = (RespawnAssets.PakLoads, RespawnAssets.PakSeconds);
 		var bsp = new RespawnBsp( Mount, path );
