@@ -276,7 +276,7 @@ partial class RespawnMapLoader
 			.MaxBy( e => Number( e, "foghalfdisttop" ) );
 		if ( controller is not null )
 			CreateFog( controller, world, true );
-		var camera = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "sky_camera" );
+		var camera = FindSkyCamera( entities );
 		return camera is not null && Number( camera, "useworldfog" ) == 0 && camera.ContainsKey( "fogenable" ) ? CreateFog( camera, world, false ) : null;
 	}
 

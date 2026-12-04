@@ -337,17 +337,37 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale );
 
 	/// <summary>
-	/// The room the sky_camera sits in: the meshes whose bounds hold the camera and lie outside the playable world
-	/// (worldspawn's world_mins/world_maxs), so no level geometry passing under the room is taken for it.
+	/// The level's sky_camera. Maps can carry others for scripted moments (mp_angel_city's skybox_cam_intro); the level's
+	/// is named skybox_cam_level.
 	/// </summary>
-	private static SkyRoom? FindSkyRoom( List<Dictionary<string, string>> entities, BBox[] meshBoxes )
+	private static Dictionary<string, string> FindSkyCamera( List<Dictionary<string, string>> entities )
 	{
-		var camera = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "sky_camera" );
+		var cameras = entities.Where( e => e.GetValueOrDefault( "classname" ) == "sky_camera" ).ToList();
+		return cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" ) == "skybox_cam_level" ) ?? cameras.FirstOrDefault();
+	}
+
+	/// <summary>
+	/// The room the sky_camera sits in: the smallest sky-walled mesh (mesh flag 0x4, the toolsskybox shell) holding the
+	/// camera, which is how mp_angel_city's room is bounded though it pokes into world_mins/world_maxs. Failing that, the
+	/// meshes whose bounds hold the camera and lie outside the playable world, so no level geometry passing under the room
+	/// is taken for it.
+	/// </summary>
+	private static SkyRoom? FindSkyRoom( List<Dictionary<string, string>> entities, BBox[] meshBoxes, RespawnBsp.MeshEntry[] meshes )
+	{
+		var camera = FindSkyCamera( entities );
 		if ( camera is null )
 			return null;
 		var origin = ParseVector( camera.GetValueOrDefault( "origin" ) );
 		var scale = float.TryParse( camera.GetValueOrDefault( "skyscale" ) ?? camera.GetValueOrDefault( "scale" ), System.Globalization.NumberStyles.Float,
 			System.Globalization.CultureInfo.InvariantCulture, out var s ) && s > 0 ? s : 16;
+		var shell = Enumerable.Range( 0, Math.Min( meshBoxes.Length, meshes.Length ) )
+			.Where( m => (meshes[m].Flags & 4) != 0 && meshBoxes[m].Contains( origin ) )
+			.Select( m => meshBoxes[m] )
+			.OrderBy( box => box.Volume )
+			.Cast<BBox?>()
+			.FirstOrDefault();
+		if ( shell is { } walls )
+			return new SkyRoom( walls, origin, scale );
 		var worldspawn = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "worldspawn" );
 		BBox? world = worldspawn?.GetValueOrDefault( "world_mins" ) is { } mins && worldspawn.GetValueOrDefault( "world_maxs" ) is { } maxs
 			? new BBox( ParseVector( mins ), ParseVector( maxs ) ) : null;
@@ -370,7 +390,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var bsp = new RespawnBsp( Mount, path );
 		var entities = bsp.EntityText().SelectMany( RespawnBsp.ParseEntities ).ToList();
 		var meshBoxes = bsp.MeshBoxes();
-		var sky = FindSkyRoom( entities, meshBoxes );
+		var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
 		if ( skybox && sky is null )
 			return;
 		// The map leaves out the sky room, the skybox keeps only it.
