@@ -256,7 +256,7 @@ partial class RespawnMapLoader
 				written += cube;
 				source += cube * frames;
 			}
-			cubes[frame] = Texture.CreateCube( width, height, ImageFormat.BC6H ).WithName( $"{name}_{frame}" ).WithData( data ).WithMips( mips ).Finish();
+			cubes[frame] = Texture.CreateCube( width, height, ImageFormat.BC6H ).WithName( $"{name}_{frame}" ).WithStaticUsage().WithData( data ).WithMips( mips ).Finish();
 		}
 		return cubes;
 	}
