@@ -570,8 +570,28 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	{
 		if ( Mount.LoadExternalMaterial( name ) is { } material )
 			return material;
+		// Its VPK VMT is a "Basic" one, which would now draw; the game draws nothing.
+		if ( name.Equals( "debug/debugempty", StringComparison.OrdinalIgnoreCase ) )
+			return null;
 		var vmt = $"materials/{name}.vmt";
-		return Host.GetContentPath( vmt ) is null ? null : Host.LoadContentMaterial( vmt );
+		return Host.GetContentPath( vmt ) is null ? HoloGrid( name ) : Host.LoadContentMaterial( vmt );
+	}
+
+	/// <summary>
+	/// mp_wargames' holo_map_grid variants are in neither the paks nor the VPKs; only the light blue one has a VMT, so the
+	/// others are it retinted (linear tints, its own being $color2 [1 1.7 2]).
+	/// </summary>
+	private Material HoloGrid( string name )
+	{
+		const string prefix = "world/utility/holo_map_grid_", blue = prefix + "light_blue";
+		if ( !name.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) || name.Equals( blue, StringComparison.OrdinalIgnoreCase )
+			|| LoadWorldMaterial( blue ) is not { } source )
+			return null;
+		if ( name.Contains( "light_blue", StringComparison.OrdinalIgnoreCase ) )
+			return source;
+		var material = source.CreateCopy( $"source1/{Host.Ident}/materials/{name}.vmat" );
+		material.Set( "g_vSourceColorTint", name.Contains( "red", StringComparison.OrdinalIgnoreCase ) ? new Vector3( 4.6f, 0.15f, 0.1f ) : new Vector3( 4.6f, 1.2f, 0.1f ) );
+		return material;
 	}
 
 	private static Texture CreateLightmapTexture( int width, int height, byte[] rgba ) => new Texture2DBuilder()

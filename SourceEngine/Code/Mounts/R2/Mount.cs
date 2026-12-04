@@ -131,6 +131,9 @@ public sealed class Mount : SourceGameMount
 	/// <summary>RPak materials and textures, indexed on first use.</summary>
 	internal RespawnAssets Assets => assets.Value;
 
+	/// <summary>The VPKs' "Basic" VMTs (vista grids and light beams) are a texture, additive or not, drawn unlit.</summary>
+	internal override string ResolveShader( string shader ) => shader == "basic" ? "unlitgeneric" : shader;
+
 	internal override Material LoadExternalMaterial( string name )
 	{
 		var path = $"source1/{Ident}/materials/{RespawnAssets.NormalizeName( name )}.vmat";
