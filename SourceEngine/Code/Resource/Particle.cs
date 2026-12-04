@@ -3,7 +3,7 @@ using System;
 namespace Source1;
 
 /// <summary>Converts a Source particle system definition to the engine's ordinary particle components.</summary>
-internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Element definition ) : ResourceLoader<SourceGameMount>
+internal sealed partial class SourceParticlePrefabLoader( string sourcePath, PcfFile.Element definition ) : ResourceLoader<SourceGameMount>
 {
 	private PrefabFile prefab;
 	private readonly SortedSet<string> unsupported = new( StringComparer.OrdinalIgnoreCase );
@@ -43,6 +43,7 @@ internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Ele
 			? parentEffect : null;
 		foreach ( var child in system.Elements( "children" ) )
 		{
+			if ( ShouldSkipChild( child ) ) continue;
 			if ( child.Attributes.GetValueOrDefault( "child" ) is not PcfFile.Element childSystem ) continue;
 			var built = Build( childSystem, root, delay + child.Number( "delay" ), ancestors, import );
 			if ( landing is null ) continue;
@@ -84,7 +85,7 @@ internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Ele
 	}
 
 	/// <summary>Maps one system's operators. Fallbacks are the Source SDK's unpack defaults.</summary>
-	sealed class SystemImport( SourceParticlePrefabLoader loader, PcfFile.Element system, GameObject root, SystemImport parentImport )
+	sealed partial class SystemImport( SourceParticlePrefabLoader loader, PcfFile.Element system, GameObject root, SystemImport parentImport )
 	{
 		readonly ParticleEffect effect = root.AddComponent<ParticleEffect>();
 		readonly SourceParticleVelocity velocity = new();
@@ -762,7 +763,7 @@ internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Ele
 					distance.Period = op.Number( "operator fade oscillate" );
 					break;
 				default:
-					Skip( op );
+					if ( !TryRespawnOperator( op ) ) Skip( op );
 					break;
 			}
 		}
@@ -844,6 +845,7 @@ internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Ele
 			if ( !alternate && ((int)op.Number( "output op" ) != 1 || field is not (RadiusField or AlphaField))
 				|| !op.Boolean( "graph time is in lifespans", true ) || points.Length == 0 )
 			{
+				if ( TryRespawnGraphScalar( op, field, points ) ) return;
 				Skip( op, $"output op {op.Number( "output op" )} on field {field}, or time in seconds" );
 				return;
 			}
@@ -1195,6 +1197,7 @@ internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Ele
 				ModelRenderer( op );
 				return;
 			}
+			if ( TryRespawnRenderer( op ) ) return;
 			if ( name is not "render_animated_sprites" and not "render_sprite_trail" and not "render_rope" )
 			{
 				Skip( op );
@@ -1274,6 +1277,7 @@ internal sealed class SourceParticlePrefabLoader( string sourcePath, PcfFile.Ele
 			}
 
 			var renderer = AddRenderer( source, parameters, sourceTexture );
+			ConfigureRespawnSpriteRenderer( op, parameters, renderer );
 			if ( SourceMaterialBuilder.SupportsAlpha( source.ShaderName.ToLowerInvariant() ) )
 				effect.Tint = effect.Tint.WithAlpha( Math.Clamp( parameters.Float( "$alpha", 1 ), 0, 1 ) );
 			// Respawn's systems carry an HDR color scale (Titanfall's bright energy glows) on top of the material's overbright.

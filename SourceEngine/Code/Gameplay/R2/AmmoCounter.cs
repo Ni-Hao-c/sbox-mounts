@@ -73,7 +73,7 @@ public sealed class AmmoCounter : Component
 		var material = Material.Create( $"rui_{_state.Asset.Name}_{Id}", "shaders/source1/r2_model.shader" );
 		// Premultiplied, as the canvas is painted: the colour through emissive, coverage through the albedo's alpha.
 		material.SetFeature( "F_TRANSLUCENT", 1 );
-		material.SetFeature( "F_DOUBLE_SIDED", 1 );
+		material.SetFeature( "F_RENDER_BACKFACES", 1 );
 		// Drawn without depth, so it never fights the gun's own screen (ammo_counter_screen_bg) it lies on.
 		material.SetFeature( "F_NO_DEPTH_TEST", 1 );
 		material.Set( "g_flR2Unlit", 1f );

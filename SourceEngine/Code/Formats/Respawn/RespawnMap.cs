@@ -434,6 +434,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			BuildStaticProps( staticProps, world, Keep );
 			var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
 			BuildEntities( entities, models, world, Keep );
+			BuildParticles( entities, world, Keep );
 			var skyFog = skybox ? null : BuildFog( entities, world );
 			if ( !skybox && sky is { } skyRoom )
 			{
@@ -467,6 +468,23 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		[0x600] = (RespawnBsp.VertsUnlitTs, 28),
 	};
 
+	[StructLayout( LayoutKind.Sequential )]
+	private struct WorldVertex
+	{
+		[VertexLayout.Position]
+		public Vector3 Position;
+		[VertexLayout.Normal]
+		public Vector3 Normal;
+		[VertexLayout.Tangent]
+		public Vector4 Tangent;
+		[VertexLayout.TexCoord]
+		public Vector4 TexCoord0;
+		[VertexLayout.TexCoord]
+		public Vector4 TexCoord1;
+		[VertexLayout.Color]
+		public Color32 Color;
+	}
+
 	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
 	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, bool worldRenderMeshCollision, Func<int, bool> includeMesh )
 	{
@@ -495,7 +513,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 		foreach ( var (modelIndex, model) in bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models ).Index() )
 		{
-			var groups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
+			var groups = new Dictionary<(string Name, int Lightmap), (List<WorldVertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
 			var buildCollision = modelIndex != 0 || worldRenderMeshCollision;
 			var collision = (Positions: new List<Vector3>(), Indices: new List<int>());
 			for ( var m = model.FirstMesh; m < model.FirstMesh + model.MeshCount && m < meshes.Length; m++ )
@@ -519,7 +537,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var lightmap = lit && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.ContainsKey( key ) )
-					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
+					variants[key] = lightmap < 0
+						? CreateWorldVertexMaterial( name, material )
+						: CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
 				if ( !groups.TryGetValue( key, out var group ) )
 					groups[key] = group = ([], [], []);
 				for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
@@ -532,12 +552,17 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
 						var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
 						var uv = RespawnBsp.ReadVector2( record[8..] );
+						var color = new Color32( record[16], record[17], record[18], record[19] );
 						var lightmapUv = lit ? RespawnBsp.ReadVector2( record[20..] ) : Vector2.Zero;
 						mapped = group.Vertices.Count;
 						group.Map.Add( vertexKey, mapped );
-						group.Vertices.Add( new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
+						group.Vertices.Add( new WorldVertex
 						{
-							TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 )
+							Position = position,
+							Normal = normal,
+							TexCoord0 = new Vector4( uv.x, uv.y, 0, 0 ),
+							TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 ),
+							Color = color,
 						} );
 					}
 					group.Indices.Add( mapped );
@@ -604,13 +629,25 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// <summary>One lightmap page's textures, and the map's light data its real-time lights index.</summary>
 	private sealed record Lightmap( Texture Color, Texture Direction, Texture LightIds, Texture LightVisibility, Texture Lights );
 
-	/// <summary>An RPak material lit by one baked lightmap page. VMT fallbacks keep dynamic lighting.</summary>
+	private Material CreateWorldVertexMaterial( string name, Material fallback )
+	{
+		if ( fallback.ShaderName?.EndsWith( "r2_model.shader", StringComparison.OrdinalIgnoreCase ) != true )
+			return fallback;
+		var material = Mount.Assets?.LoadMaterial( name, $"source1/{Host.Ident}/{path}/world/{RespawnAssets.NormalizeName( name )}.vmat" );
+		if ( material is null || material.ShaderName?.EndsWith( "r2_model.shader", StringComparison.OrdinalIgnoreCase ) != true )
+			return fallback;
+		material.Set( "g_flR2HasVertexColor", 1f );
+		return material;
+	}
+
+	/// <summary>An RPak material lit by one baked lightmap page. VMT fallbacks and non-R2 shaders keep dynamic lighting.</summary>
 	private Material CreateLightmappedMaterial( string name, int page, Lightmap lightmap, Color skyLight )
 	{
 		var material = Mount.Assets?.LoadMaterial( name, $"source1/{Host.Ident}/{path}/lightmap{page}/{RespawnAssets.NormalizeName( name )}.vmat" );
-		if ( material is null )
-			return null;
-		material.SetFeature( "F_LIGHTMAP", 1 );
+		if ( material is null || material.ShaderName?.EndsWith( "r2_model.shader", StringComparison.OrdinalIgnoreCase ) != true )
+			return material;
+		material.Set( "g_flR2HasVertexColor", 1f );
+		material.Set( "g_flR2Lightmap", 1f );
 		material.Set( "g_tLightmapColor", lightmap.Color );
 		material.Set( "g_tLightmapDirection", lightmap.Direction );
 		material.Set( "g_vSkyLightColor", new Vector3( skyLight.r, skyLight.g, skyLight.b ) );
@@ -696,7 +733,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		.DefaultIfEmpty( Vector3.Zero )
 		.MaxBy( intensity => intensity.x + intensity.y + intensity.z );
 
-	private static void ComputeTangents( Span<Vertex> vertices, List<int> indices )
+	private static void ComputeTangents( Span<WorldVertex> vertices, List<int> indices )
 	{
 		var tangents = new Vector3[vertices.Length];
 		for ( var i = 0; i + 2 < indices.Count; i += 3 )
