@@ -78,22 +78,36 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 			if ( fs.DirectoryExists( loose ) ) yield return new( fs, loose, false, Files: fs.FindFile( loose, recursive: true )
 				.Where( IsAssetPath ).Order( StringComparer.Ordinal ).Select( file => $"{loose}/{file}" ).ToArray() );
 		}
+
+		// Global mod VPKs first so per-map archives never shadow shared overrides, matching retail VPK ordering.
+		var mapScoped = new List<string>();
 		foreach ( var root in ModRoots )
-			foreach ( var archive in GlobalArchives( fs, $"{root}/vpk" ) )
+		{
+			var (global, scoped) = ReadArchives( fs, $"{root}/vpk" );
+			foreach ( var archive in global )
 				yield return new( fs, archive, true, Include: IsAssetPath );
+			mapScoped.AddRange( scoped );
+		}
+		foreach ( var archive in mapScoped )
+			yield return new( fs, archive, true, Include: IsAssetPath );
 	}
 
-	private static IEnumerable<string> GlobalArchives( BaseFileSystem fs, string folder )
+	private static (List<string> Global, List<string> MapScoped) ReadArchives( BaseFileSystem fs, string folder )
 	{
+		var global = new List<string>();
+		var mapScoped = new List<string>();
 		using var config = ReadObject( fs, $"{folder}/vpk.json" );
 		foreach ( var file in fs.FindFile( folder, $"{VpkPrefix}*{VpkSuffix}" ).Order( StringComparer.Ordinal ) )
 		{
 			if ( !IsSegment( file ) ) continue;
 			var stem = file[VpkPrefix.Length..^VpkSuffix.Length];
 			var common = stem.Equals( "client_mp_common", StringComparison.OrdinalIgnoreCase ) || stem.Equals( "client_mp_northstar_common", StringComparison.OrdinalIgnoreCase );
-			if ( config is null ? common : Declares( config, "Preload", file, stem ) && !Declares( config, "MapOnly", file, stem ) )
-				yield return $"{folder}/{file}";
+			var isPreload = config is not null && Declares( config, "Preload", file, stem );
+			var isMapOnly = config is not null && Declares( config, "MapOnly", file, stem );
+			var isGlobal = config is null ? common : isPreload && !isMapOnly;
+			(isGlobal ? global : mapScoped).Add( $"{folder}/{file}" );
 		}
+		return (global, mapScoped);
 	}
 
 	private static bool Declares( JsonDocument config, string section, string file, string stem )
