@@ -117,21 +117,17 @@ internal readonly record struct RespawnFogParameters(
 	internal RespawnFogParameters WithMaxOpacity( float maxOpacity ) =>
 		this with { Density = new Vector4( Density.x, Density.y, Density.z, MathF.Min( Density.w, Math.Clamp( maxOpacity, 0f, 1f ) ) ) };
 
-	/// <summary>Converts world-space fog distances and heights into a miniature 3D skybox scene's coordinates.</summary>
-	internal RespawnFogParameters ForSkybox( Vector3 skyOrigin, float skyScale )
+	/// <summary>
+	/// Shifts the fog height band relative to a 3D skybox camera's Z origin without scaling density by skyscale:
+	/// Titanfall 2 vistas are already authored at ~1000-unit radii matching fog half-distances.
+	/// </summary>
+	internal RespawnFogParameters AtOriginZ( float originZ )
 	{
-		if ( skyScale <= 0f || Density.w <= 0f )
+		if ( Density.w <= 0f )
 			return this;
-		var bottomDensity = Density.x * skyScale;
-		var topDensity = Density.y * skyScale;
-		var zBottom = skyOrigin.z + Height.x / skyScale;
-		var zTop = MathF.Max( zBottom + 0.001f, skyOrigin.z + Height.y / skyScale );
-		return new RespawnFogParameters(
-			new Vector4( bottomDensity, topDensity, topDensity - bottomDensity, Density.w ),
-			new Vector4( Color.x, Color.y, Color.z, Color.w / skyScale ),
-			DirectionalColor,
-			Direction,
-			new Vector4( zBottom, zTop, 1f / (zTop - zBottom), 0f ) );
+		var zBottom = originZ + Height.x;
+		var zTop = MathF.Max( zBottom + 0.001f, originZ + Height.y );
+		return this with { Height = new Vector4( zBottom, zTop, 1f / (zTop - zBottom), 0f ) };
 	}
 
 	internal static RespawnFogParameters FromEntity( IReadOnlyDictionary<string, string> entity, float colorScale = 1f )
@@ -248,21 +244,46 @@ public sealed class RespawnHeightFog : Component, Component.ExecuteInEditor, Com
 		default( RespawnFogParameters ).Apply( Scene?.RenderAttributes );
 	}
 
-	private void Restore()
+	internal static Dictionary<string, string> SelectDefaultController(
+		IReadOnlyList<Dictionary<string, string>> entities,
+		Vector3 samplePosition )
 	{
-		if ( _volumes is not null || string.IsNullOrEmpty( EncodedEntities ) )
-			return;
-		var entities = JsonSerializer.Deserialize<Dictionary<string, string>[]>( EncodedEntities ) ?? [];
-		var controllers = entities.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "env_fog_controller", StringComparison.OrdinalIgnoreCase ) ).ToArray();
-		_fallback = null;
+		var controllers = entities
+			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "env_fog_controller", StringComparison.OrdinalIgnoreCase ) )
+			.ToArray();
+		if ( controllers.Length == 0 )
+			return null;
+
+		var volumes = BuildVolumes( entities, controllers );
+		foreach ( var (shape, controller) in volumes )
+		{
+			if ( shape.Contains( samplePosition ) )
+				return controller;
+		}
+		return SelectFallbackController( controllers );
+	}
+
+	private static Dictionary<string, string> SelectFallbackController( Dictionary<string, string>[] controllers )
+	{
+		Dictionary<string, string> master = null;
 		foreach ( var controller in controllers )
 		{
-			var isMaster = int.TryParse( controller.GetValueOrDefault( "spawnflags" ), out var flags ) && (flags & 1) != 0;
-			if ( _fallback is null || isMaster )
-				_fallback = controller;
+			if ( int.TryParse( controller.GetValueOrDefault( "spawnflags" ), out var flags ) && (flags & 1) != 0 )
+				master = controller;
 		}
+		if ( master is not null )
+			return master;
 
-		_volumes = entities
+		// Maps like mp_wargames put intro dropship fog controllers before env_fog_controller_1 with spawnflags 0.
+		return controllers.FirstOrDefault( c =>
+			c.GetValueOrDefault( "targetname" ) is not { } name
+			|| !name.Contains( "intro", StringComparison.OrdinalIgnoreCase ) )
+			?? controllers.FirstOrDefault();
+	}
+
+	private static (RespawnEntityVolume Shape, Dictionary<string, string> Controller)[] BuildVolumes(
+		IReadOnlyList<Dictionary<string, string>> entities,
+		Dictionary<string, string>[] controllers ) => entities
 			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "fog_volume", StringComparison.OrdinalIgnoreCase ) )
 			.OrderByDescending( e => int.TryParse( e.GetValueOrDefault( "priority" ), out var priority ) ? priority : 0 )
 			.Select( e =>
@@ -274,6 +295,17 @@ public sealed class RespawnHeightFog : Component, Component.ExecuteInEditor, Com
 			} )
 			.Where( pair => pair.Item1.IsValid && pair.Item2 is not null )
 			.ToArray();
+
+	private void Restore()
+	{
+		if ( _volumes is not null || string.IsNullOrEmpty( EncodedEntities ) )
+			return;
+		var entities = JsonSerializer.Deserialize<Dictionary<string, string>[]>( EncodedEntities ) ?? [];
+		var controllers = entities
+			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "env_fog_controller", StringComparison.OrdinalIgnoreCase ) )
+			.ToArray();
+		_fallback = SelectFallbackController( controllers );
+		_volumes = BuildVolumes( entities, controllers );
 		_initialized = false;
 	}
 

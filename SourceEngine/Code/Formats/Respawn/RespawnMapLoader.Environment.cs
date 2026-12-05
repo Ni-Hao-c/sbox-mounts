@@ -324,10 +324,18 @@ partial class RespawnMapLoader
 	/// </summary>
 	private static void BuildHeightFog( List<Dictionary<string, string>> entities, RespawnBsp.ModelEntry[] bspModels, GameObject world )
 	{
-		var masterController = SelectWorldFogController( entities );
+		PopulateFogVolumeBounds( entities, bspModels );
+		var masterController = RespawnHeightFog.SelectDefaultController( entities, Vector3.Zero );
 		if ( masterController is null )
 			return;
 
+		var fogObject = new GameObject( true, "r2 height fog" ) { Parent = world };
+		fogObject.AddComponent<RespawnHeightFog>().Configure( entities, LightScale );
+		CreateNativeFog( masterController, world );
+	}
+
+	private static void PopulateFogVolumeBounds( List<Dictionary<string, string>> entities, RespawnBsp.ModelEntry[] bspModels )
+	{
 		// Fill AABB bounds from BSP inline brush models for fog_volumes that omit *trigger_bounds_*.
 		foreach ( var entity in entities )
 		{
@@ -340,24 +348,6 @@ partial class RespawnMapLoader
 			entity["*trigger_bounds_mins"] = $"{box.Mins.x.ToString( "R", System.Globalization.CultureInfo.InvariantCulture )} {box.Mins.y.ToString( "R", System.Globalization.CultureInfo.InvariantCulture )} {box.Mins.z.ToString( "R", System.Globalization.CultureInfo.InvariantCulture )}";
 			entity["*trigger_bounds_maxs"] = $"{box.Maxs.x.ToString( "R", System.Globalization.CultureInfo.InvariantCulture )} {box.Maxs.y.ToString( "R", System.Globalization.CultureInfo.InvariantCulture )} {box.Maxs.z.ToString( "R", System.Globalization.CultureInfo.InvariantCulture )}";
 		}
-
-		var fogObject = new GameObject( true, "r2 height fog" ) { Parent = world };
-		fogObject.AddComponent<RespawnHeightFog>().Configure( entities, LightScale );
-		CreateNativeFog( masterController, world );
-	}
-
-	private static Dictionary<string, string> SelectWorldFogController( List<Dictionary<string, string>> entities )
-	{
-		Dictionary<string, string> master = null;
-		foreach ( var candidate in entities )
-		{
-			if ( !string.Equals( candidate.GetValueOrDefault( "classname" ), "env_fog_controller", StringComparison.OrdinalIgnoreCase ) )
-				continue;
-			var isMaster = int.TryParse( candidate.GetValueOrDefault( "spawnflags" ), out var flags ) && (flags & 1) != 0;
-			if ( master is null || isMaster )
-				master = candidate;
-		}
-		return master;
 	}
 
 	private static void CreateNativeFog( Dictionary<string, string> entity, GameObject world )
@@ -395,19 +385,21 @@ partial class RespawnMapLoader
 		go.Enabled = true;
 	}
 
-	private static RespawnFogParameters ResolveSkyboxFog( List<Dictionary<string, string>> entities, SkyRoom sky )
+	private static RespawnFogParameters ResolveSkyboxFog( List<Dictionary<string, string>> entities, RespawnBsp.ModelEntry[] bspModels, SkyRoom sky )
 	{
 		const float SkyboxMaxOpacity = 0.65f;
 		var skyCamera = sky.Camera;
 		var useWorldFog = skyCamera is null || IsFlagTrue( skyCamera.GetValueOrDefault( "useworldfog" ) );
-		var worldController = useWorldFog ? SelectWorldFogController( entities ) : null;
+		if ( useWorldFog )
+			PopulateFogVolumeBounds( entities, bspModels );
+		var worldController = useWorldFog ? RespawnHeightFog.SelectDefaultController( entities, Vector3.Zero ) : null;
 		var fogEntity = worldController ?? skyCamera;
 		if ( fogEntity is null )
 			return default;
 		var parameters = RespawnFogParameters.FromEntity( fogEntity, LightScale ).WithMaxOpacity( SkyboxMaxOpacity );
 		if ( parameters.Density.w <= 0.001f )
 			return default;
-		return worldController is not null ? parameters.ForSkybox( sky.Origin, sky.Scale ) : parameters;
+		return parameters.AtOriginZ( sky.Origin.z );
 	}
 
 	private static float Number( Dictionary<string, string> entity, string key, float fallback = 0 ) =>

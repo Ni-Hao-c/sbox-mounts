@@ -383,7 +383,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( skybox )
 		{
 			world.Tags.Add( "skybox" );
-			world.AddComponent<RespawnSkyboxProjection>().ConfigureFog( ResolveSkyboxFog( entities, sky.Value ) );
+			world.AddComponent<RespawnSkyboxProjection>().ConfigureFog( ResolveSkyboxFog( entities, bspModels, sky.Value ) );
 		}
 		var worldLights = bsp.WorldLights();
 		var skyColor = SkyColor( worldLights );

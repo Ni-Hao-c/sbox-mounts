@@ -26,14 +26,15 @@ public sealed class RespawnSkyboxProjection : Component, Component.ExecuteInEdit
 
 	protected override void OnEnabled() => Apply();
 
+	protected override void OnUpdate() => Apply();
+
 	protected override void OnPreRender() => Apply();
 
 	protected override void OnDisabled()
 	{
 		if ( !Scene.IsValid() )
 			return;
-		Scene.RenderAttributes.Set( "R2SkyProjectionNear", 0f );
-		default( RespawnFogParameters ).Apply( Scene.RenderAttributes );
+		ApplyToScene( 0f, default );
 	}
 
 	private void Apply()
@@ -41,7 +42,21 @@ public sealed class RespawnSkyboxProjection : Component, Component.ExecuteInEdit
 		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() )
 			return;
 		var fog = new RespawnFogParameters( FogDensity, FogColor, FogDirectionalColor, FogDirection, FogHeight );
-		Scene.RenderAttributes.Set( "R2SkyProjectionNear", SkyProjectionNear );
+		ApplyToScene( SkyProjectionNear, fog );
+	}
+
+	private void ApplyToScene( float projectionNear, RespawnFogParameters fog )
+	{
+		// SceneSkybox3D renders this SceneWorld from the main camera without binding this Scene's RenderAttributes,
+		// so push skybox projection and fog onto every skybox ModelRenderer's SceneObject attributes directly.
+		Scene.RenderAttributes.Set( "R2SkyProjectionNear", projectionNear );
 		fog.Apply( Scene.RenderAttributes );
+		foreach ( var renderer in Scene.GetAllComponents<ModelRenderer>() )
+		{
+			if ( !renderer.IsValid() || !renderer.SceneObject.IsValid() )
+				continue;
+			renderer.SceneObject.Attributes.Set( "R2SkyProjectionNear", projectionNear );
+			fog.Apply( renderer.SceneObject.Attributes );
+		}
 	}
 }

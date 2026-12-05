@@ -37,7 +37,7 @@ float g_flR2SkyProjectionNear < Attribute( "R2SkyProjectionNear" ); Default( 0.0
 	o.vR2LightmapUv = v.vTexCoord2;
 	o = FinalizeVertex( o );
 	if ( g_flR2SkyProjectionNear > 0.0 && o.vPositionPs.w > 0.0 )
-		o.vPositionPs.z = min( o.vPositionPs.z, o.vPositionPs.w * ( 1.0 - g_flR2SkyProjectionNear ) );
+		o.vPositionPs.z = min( g_flR2SkyProjectionNear, o.vPositionPs.w * ( 1.0 - g_flR2SkyProjectionNear ) );
 	return o;
 }
 #endif
