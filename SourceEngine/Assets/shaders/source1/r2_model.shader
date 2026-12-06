@@ -257,6 +257,7 @@ float4 g_vR2Uv3RotScale < Default4( 1.0, 0.0, 0.0, 1.0 ); >;       // c_uv3RotSc
 float3 g_vR2Uv3Translate < Default3( 0.0, 0.0, 0.0 ); >;           // c_uv3Translate, 1 when it's a scroll rate
 float4 g_vR2SurfaceUvChannels < Default4( -1.0, -1.0, -1.0, -1.0 ); >; // color, normal, gloss, specular
 float4 g_vR2AuxUvChannels < Default4( -1.0, -1.0, -1.0, -1.0 ); >;     // occlusion, cavity, emissive, opacity
+float g_flR2EmissiveMultiply < Default( 0.0 ); >;
 float g_flR2EmissiveMultiplyUvChannel < Default( -1.0 ); >;
 
 float2 R2TransformUv( float2 meshUv, float4 rotScale, float3 translate )
@@ -295,8 +296,9 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r
 		* Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r;
 	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, meshUv, g_vR2AuxUvChannels.z ) ).rgb
-		* Tex2DS( g_tEmissiveMultiply, g_sSampler, R2SampleUv( meshUv, meshUv, g_flR2EmissiveMultiplyUvChannel ) ).rgb
 		* g_vR2EmissiveTint.rgb;
+	if ( g_flR2EmissiveMultiply > 0.5 )
+		emissive *= Tex2DS( g_tEmissiveMultiply, g_sSampler, R2SampleUv( meshUv, meshUv, g_flR2EmissiveMultiplyUvChannel ) ).rgb;
 	float opacity = ( g_flUseColorAlpha > 0.5 ? color.a : 1.0 )
 		* Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r
 		* g_vR2AlbedoTint.a;

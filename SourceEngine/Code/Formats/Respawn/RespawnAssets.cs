@@ -418,6 +418,8 @@ internal sealed partial class RespawnAssets
 		foreach ( var attribute in new[] { "g_tColor", "g_tOcclusion", "g_tCavity", "g_tOpacity", "g_tEmissiveMultiply" } )
 			if ( !boundSlots.ContainsKey( attribute ) )
 				material.Set( attribute, Texture.White );
+		if ( boundSlots.ContainsKey( "g_tEmissiveMultiply" ) )
+			material.Set( "g_flR2EmissiveMultiply", 1f );
 		ApplyRenderState( material, guid, boundSlots.ContainsKey( "g_tOpacity" ) );
 		ApplyShaderFeatures( material, guid, shaderSetName, features, rawHandles, boundSlots );
 		return material;
