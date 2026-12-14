@@ -191,11 +191,11 @@ internal sealed class RespawnBsp
 	public (int Width, int Height, byte[] Color, byte[] Direction)[] LightmapPages() => Pages( 0x62 );
 
 	/// <summary>
-	/// The real-time-light lightmap (lump 0x69), laid out like the sky one: per page the texels' light IDs, a uint each
-	/// (a page index in the top byte, four 6-bit slots below it, 63 for empty; slots index lump 0x7A), then those four
-	/// lights' baked visibilities, RGBA8 (the world shader's lightmapTexture_RealTimeLightIDs and _RealTimeLightVisibilities).
+	/// The real-time-light lightmap (lump 0x69): per page the texels' light IDs, a uint each (a page index in the top byte,
+	/// four 6-bit slots below it, 63 for empty; slots index lump 0x7A), then those four lights' baked visibilities (RGBA8),
+	/// followed by an unused half-resolution RealTimeC plane that must be skipped between pages.
 	/// </summary>
-	public (int Width, int Height, byte[] Color, byte[] Direction)[] RealTimeLightPages() => Pages( 0x69 );
+	public (int Width, int Height, byte[] Color, byte[] Direction)[] RealTimeLightPages() => Pages( 0x69, skipHalfPlane: true );
 
 	/// <summary>World light indices for each real-time-light page's 63 slots (lump 0x7A, s_realTimeLightIDs).</summary>
 	public ushort[] RealTimeLightTable() => Lump<ushort>( 0x7A );
@@ -242,7 +242,7 @@ internal sealed class RespawnBsp
 		return lights;
 	}
 
-	private (int Width, int Height, byte[] Color, byte[] Direction)[] Pages( int lump )
+	private (int Width, int Height, byte[] Color, byte[] Direction)[] Pages( int lump, bool skipHalfPlane = false )
 	{
 		var headers = Lump( 0x53 );
 		var data = Lump( lump );
@@ -252,11 +252,19 @@ internal sealed class RespawnBsp
 		{
 			int width = BinaryPrimitives.ReadUInt16LittleEndian( headers.AsSpan( i + 4 ) );
 			int height = BinaryPrimitives.ReadUInt16LittleEndian( headers.AsSpan( i + 6 ) );
+			if ( width == 0 || height == 0 )
+				continue;
 			var plane = width * height * 4;
-			if ( offset + plane * 2 > data.Length )
+			if ( (long)offset + plane * 2 > data.Length )
 				break;
 			pages.Add( (width, height, data.AsSpan( offset, plane ).ToArray(), data.AsSpan( offset + plane, plane ).ToArray()) );
 			offset += plane * 2;
+			if ( skipHalfPlane )
+			{
+				var halfPlane = Math.Max( 1, width / 2 ) * Math.Max( 1, height / 2 ) * 4;
+				if ( (long)offset + halfPlane <= data.Length )
+					offset += halfPlane;
+			}
 		}
 		return pages.ToArray();
 	}
@@ -1002,13 +1010,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			BuildSky2D( world );
 
 		var dynamic = new GameObject( true, "entities" ) { Parent = world };
+		var propsByGuid = new Dictionary<string, GameObject>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var entity in entities )
 		{
 			var classname = entity.GetValueOrDefault( "classname" ) ?? "";
 			var model = entity.GetValueOrDefault( "model" );
 			var isIgnoredEntity = classname.StartsWith( "trigger_", StringComparison.OrdinalIgnoreCase )
 				|| classname.StartsWith( "func_window_hint", StringComparison.OrdinalIgnoreCase )
-				|| classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase )
 				|| classname.StartsWith( "info_", StringComparison.OrdinalIgnoreCase )
 				|| classname.Equals( "script_ref", StringComparison.OrdinalIgnoreCase );
 			if ( string.IsNullOrEmpty( model ) || isIgnoredEntity
@@ -1022,6 +1030,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				BuildNpc( entity, dynamic, classname, model );
 				continue;
 			}
+
+			var isDynamicProp = IsDynamicPropClass( classname );
+			var isFuncBrush = classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase );
+			if ( (isDynamicProp || isFuncBrush) && IsHiddenEntity( entity ) )
+				continue;
+
 			Model resource;
 			if ( model.StartsWith( '*' ) )
 				resource = int.TryParse( model.AsSpan( 1 ), out var index ) && index > 0 && index < models.Length ? models[index] : null;
@@ -1031,6 +1045,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				continue;
 			if ( resource is null )
 				continue;
+
 			var a = ParseVector( entity.GetValueOrDefault( "angles" ) );
 			var go = new GameObject( true, entity.GetValueOrDefault( "targetname" ) ?? classname )
 			{
@@ -1038,21 +1053,124 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				WorldPosition = ParseVector( entity.GetValueOrDefault( "origin" ) ),
 				WorldRotation = new Angles( a.x, a.y, a.z ).ToRotation(),
 			};
-			if ( float.TryParse( entity.GetValueOrDefault( "modelscale" ), System.Globalization.CultureInfo.InvariantCulture, out var scale ) && scale > 0 )
+			if ( TryParseScale( entity, out var scale ) )
 				go.WorldScale = scale;
-			go.AddComponent<ModelRenderer>().Model = resource;
-			if ( !skybox )
+			var sequence = isDynamicProp && (resource.BoneCount > 0 || ModelClips.Of( resource ).Count > 0)
+				? SelectDynamicPropSequence( entity, resource )
+				: null;
+			ModelRenderer renderer = sequence is not null ? go.AddComponent<SkinnedModelRenderer>() : go.AddComponent<ModelRenderer>();
+			renderer.Model = resource;
+			if ( TryParseInt( entity, "skin", out var skin ) && skin > 0 )
+				renderer.MaterialGroup = $"Skin {skin}";
+			if ( IsEntityTrue( entity.GetValueOrDefault( "disableshadows" ) ) )
+				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+			if ( sequence is not null )
+				go.AddComponent<PropAnimation>().Sequence = sequence;
+
+			if ( !skybox && ShouldAddCollider( entity, isDynamicProp, isFuncBrush ) )
 				go.AddComponent<ModelCollider>().Model = resource;
+
+			if ( entity.TryGetValue( "link_guid", out var guid ) && !string.IsNullOrWhiteSpace( guid ) )
+				propsByGuid[guid.Trim()] = go;
 		}
 
+		BuildRotators( entities, propsByGuid, keep );
+		BuildRopes( entities, world, keep );
 		if ( !skybox )
-			BuildAudio( entities, world, keep );
-
-		if ( !skybox && entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) is "info_spawnpoint_human_start" or "info_spawnpoint_human" or "info_player_start" ) is { } spawn )
 		{
-			var a = ParseVector( spawn.GetValueOrDefault( "angles" ) );
-			new GameObject( true, "spawn" ) { Parent = world, WorldPosition = ParseVector( spawn.GetValueOrDefault( "origin" ) ), WorldRotation = new Angles( 0, a.y, 0 ).ToRotation() }
-				.AddComponent<SpawnPoint>();
+			BuildAudio( entities, world, keep );
+			BuildSpawns( entities, models, world, keep );
+		}
+	}
+
+	private static bool IsDynamicPropClass( string classname ) =>
+		classname.Equals( "prop_dynamic", StringComparison.OrdinalIgnoreCase )
+		|| classname.Equals( "prop_dynamic_lightweight", StringComparison.OrdinalIgnoreCase )
+		|| classname.Equals( "prop_dynamic_override", StringComparison.OrdinalIgnoreCase );
+
+	private static bool IsHiddenEntity( Dictionary<string, string> entity ) =>
+		IsEntityTrue( entity.GetValueOrDefault( "StartDisabled" ) )
+		|| (TryParseInt( entity, "rendermode", out var renderMode ) && renderMode == 10);
+
+	private static bool ShouldAddCollider( Dictionary<string, string> entity, bool isDynamicProp, bool isFuncBrush )
+	{
+		if ( isFuncBrush && TryParseInt( entity, "Solidity", out var solidity ) && solidity == 1 )
+			return false;
+		if ( isDynamicProp && TryParseInt( entity, "solid", out var solid ) && solid == 0
+			&& !IsEntityTrue( entity.GetValueOrDefault( "collide_human" ) )
+			&& !IsEntityTrue( entity.GetValueOrDefault( "collide_titan" ) ) )
+			return false;
+		return true;
+	}
+
+	private static string SelectDynamicPropSequence( Dictionary<string, string> entity, Model model )
+	{
+		var clips = ModelClips.Of( model );
+		if ( clips.Count == 0 )
+			return null;
+
+		var sequences = ModelSequences.Of( model );
+		foreach ( var key in new[] { "DefaultAnim", "animation", "sequence" } )
+		{
+			var requested = entity.GetValueOrDefault( key );
+			if ( string.IsNullOrWhiteSpace( requested ) )
+				continue;
+			if ( sequences.Get( requested.Trim() ) is { } matched && clips.ContainsKey( matched.Name ) )
+				return matched.Name;
+		}
+
+		var candidates = sequences.All
+			.Where( s => !s.Delta && clips.ContainsKey( s.Name ) && !s.Name.Equals( "bindpose", StringComparison.OrdinalIgnoreCase ) )
+			.ToArray();
+		var preferred = candidates.FirstOrDefault( s =>
+			s.Name.Contains( "idle", StringComparison.OrdinalIgnoreCase )
+			|| s.Name.Contains( "spin", StringComparison.OrdinalIgnoreCase )
+			|| s.Name.Contains( "loop", StringComparison.OrdinalIgnoreCase ) );
+		return (preferred ?? candidates.FirstOrDefault())?.Name;
+	}
+
+	private static void BuildRotators( List<Dictionary<string, string>> entities, Dictionary<string, GameObject> propsByGuid, Func<Vector3, bool> keep )
+	{
+		if ( propsByGuid.Count == 0 )
+			return;
+
+		foreach ( var entity in entities )
+		{
+			if ( !TryParseFloat( entity, "rotate_forever_speed", out var speed ) || MathF.Abs( speed ) <= 0.001f )
+				continue;
+
+			var isRotator = string.Equals( entity.GetValueOrDefault( "editorclass" ), "script_rotator", StringComparison.OrdinalIgnoreCase )
+				|| (string.Equals( entity.GetValueOrDefault( "classname" ), "script_mover_lightweight", StringComparison.OrdinalIgnoreCase )
+					&& entity.ContainsKey( "rotation_axis" ));
+			if ( !isRotator || !entity.ContainsKey( "origin" ) )
+				continue;
+
+			var pivot = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			if ( !keep( pivot ) )
+				continue;
+
+			var angles = ParseVector( entity.GetValueOrDefault( "angles" ) );
+			var moverRotation = new Angles( angles.x, angles.y, angles.z ).ToRotation();
+			var axisName = entity.GetValueOrDefault( "rotation_axis" ) ?? "yaw";
+			var delay = TryParseFloat( entity, "start_delay", out var parsedDelay ) ? parsedDelay : 0f;
+			var useLocalRotation = IsEntityTrue( entity.GetValueOrDefault( "use_local_rotation" ) );
+
+			foreach ( var (key, value) in entity )
+			{
+				if ( !key.StartsWith( "link_to_guid_", StringComparison.OrdinalIgnoreCase ) || string.IsNullOrWhiteSpace( value ) )
+					continue;
+				if ( !propsByGuid.TryGetValue( value.Trim(), out var target ) || !target.IsValid() )
+					continue;
+
+				var basis = useLocalRotation ? target.WorldRotation : moverRotation;
+				var axis = axisName.ToLowerInvariant() switch
+				{
+					"pitch" => basis.Right,
+					"roll" => basis.Forward,
+					_ => basis.Up,
+				};
+				target.AddComponent<RespawnRotator>().Configure( pivot, axis, speed, delay );
+			}
 		}
 	}
 
@@ -1114,11 +1232,245 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			.Configure( emitters, zones );
 	}
 
+	private static readonly Color DefaultRopeColor = new( 0.22f, 0.22f, 0.24f );
+
+	private void BuildRopes( List<Dictionary<string, string>> entities, GameObject world, Func<Vector3, bool> keep )
+	{
+		var targetsByName = new Dictionary<string, Dictionary<string, string>>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var entity in entities )
+		{
+			if ( entity.TryGetValue( "targetname", out var name ) && !string.IsNullOrWhiteSpace( name ) )
+				targetsByName[name.Trim()] = entity;
+		}
+
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var textures = new Dictionary<string, Texture>( StringComparer.OrdinalIgnoreCase );
+		GameObject ropesRoot = null;
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" );
+			if ( !string.Equals( classname, "move_rope", StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( classname, "keyframe_rope", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+
+			var next = entity.GetValueOrDefault( "NextKey" )?.Trim();
+			if ( string.IsNullOrEmpty( next ) || !targetsByName.TryGetValue( next, out var target ) )
+				continue;
+			if ( !entity.ContainsKey( "origin" ) || !target.ContainsKey( "origin" ) )
+				continue;
+
+			var start = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			var end = ParseVector( target.GetValueOrDefault( "origin" ) );
+			if ( !keep( start ) && !keep( end ) )
+				continue;
+
+			var delta = end - start;
+			if ( delta.Length < 1f )
+				continue;
+
+			var dedupKey = $"{MathF.Round( start.x, 1 )},{MathF.Round( start.y, 1 )},{MathF.Round( start.z, 1 )}->{next}";
+			if ( !seen.Add( dedupKey ) )
+				continue;
+
+			var width = TryParseFloat( entity, "Width", out var parsedWidth ) ? parsedWidth : 2f;
+			if ( width <= 0f )
+				continue;
+
+			var isZipline = IsEntityTrue( entity.GetValueOrDefault( "Zipline" ) );
+			var slack = TryParseFloat( entity, "Slack", out var parsedSlack ) ? parsedSlack : 0f;
+			var tautZipline = isZipline && slack <= 0f;
+			var restLength = tautZipline ? delta.Length : MathF.Max( 0f, (int)delta.Length + slack - 100f );
+			var localPoints = tautZipline ? [Vector3.Zero, delta] : HangingCable( delta, slack );
+
+			ropesRoot ??= new GameObject( true, "ropes" ) { Parent = world };
+			var go = new GameObject( ropesRoot, false, entity.GetValueOrDefault( "targetname" ) ?? (isZipline ? "zipline" : "cable") )
+			{
+				WorldPosition = start,
+			};
+			var line = go.AddComponent<LineRenderer>();
+			line.UseVectorPoints = true;
+			line.Width = width * 0.5f;
+			line.Opaque = true;
+			line.CastShadows = true;
+
+			var materialName = entity.GetValueOrDefault( "RopeMaterial" ) ?? ((TryParseInt( entity, "RopeShader", out var shader ) ? shader : 0) switch
+			{
+				0 => "cable/cable",
+				1 => "cable/rope",
+				_ => "cable/chain",
+			});
+			var texture = TryLoadRopeTexture( materialName, textures );
+			if ( texture.IsValid() )
+			{
+				var textureScale = TryParseFloat( entity, "TextureScale", out var ts ) ? ts : 4f;
+				var scrollSpeed = TryParseFloat( entity, "ScrollSpeed", out var ss ) ? ss : 0f;
+				line.Color = Color.White;
+#pragma warning disable CS0618
+				line.Texturing = line.Texturing with
+				{
+					Texture = texture,
+					WorldSpace = true,
+					UnitsPerTexture = MathF.Max( 0.1f, textureScale ) * texture.Height / 4f,
+					Scroll = scrollSpeed,
+				};
+#pragma warning restore CS0618
+			}
+			else
+			{
+				line.Color = DefaultRopeColor;
+			}
+
+			var cable = go.AddComponent<SourceMapCable>();
+			cable.NoWind = isZipline || IsEntityTrue( entity.GetValueOrDefault( "NoWind" ) );
+			cable.Collide = !isZipline && IsEntityTrue( entity.GetValueOrDefault( "Collide" ) );
+			cable.RestLength = restLength;
+			cable.NodeCount = tautZipline ? 2 : (TryParseInt( entity, "Type", out var ropeType ) ? ropeType : -1) switch { -1 => 5, 0 => 10, 1 => 4, _ => 2 };
+			cable.LocalPoints = localPoints;
+			cable.Subdivision = tautZipline ? 0 : Math.Clamp( TryParseInt( entity, "Subdiv", out var subdiv ) ? subdiv : 2, 0, 7 );
+
+			if ( isZipline && !skybox )
+			{
+				go.Tags.Add( "r2_zipline" );
+				var zipline = go.AddComponent<RespawnZipline>();
+				zipline.Start = start;
+				zipline.End = end;
+				zipline.AutoDetachDistance = Math.Clamp( TryParseFloat( entity, "ZiplineAutoDetachDistance", out var detach ) ? detach : 150f, 0f, 1000f );
+			}
+
+			go.Enabled = true;
+		}
+	}
+
+	private Texture TryLoadRopeTexture( string materialName, Dictionary<string, Texture> cache )
+	{
+		if ( string.IsNullOrWhiteSpace( materialName ) )
+			return null;
+		var vmtPath = VmtFile.NormalizePath( materialName, ".vmt" );
+		if ( cache.TryGetValue( vmtPath, out var cached ) )
+			return cached;
+
+		Texture loaded = null;
+		if ( Host.GetContentPath( vmtPath ) is not null )
+		{
+			try
+			{
+				var vmt = VmtFile.Load( vmtPath, file => Host.OpenContentFile( file ) );
+				var parameters = new VmtParameters( VmtFile.SelectParameters( vmt ), vmtPath );
+				var baseTexture = parameters.String( "$basetexture" );
+				if ( !string.IsNullOrWhiteSpace( baseTexture ) )
+				{
+					var resource = Host.GetContentPath( VmtFile.NormalizePath( baseTexture, ".vtf" ) );
+					if ( resource is not null )
+					{
+						var texture = Texture.Load( $"{resource}.vtex", false );
+						if ( texture.IsValid() )
+							loaded = texture;
+					}
+				}
+			}
+			catch ( Exception e ) when ( e is IOException or InvalidDataException )
+			{
+				Log.Trace( $"{path}: rope material '{materialName}' was not loaded: {e.Message}" );
+			}
+		}
+
+		cache[vmtPath] = loaded;
+		return loaded;
+	}
+
+	private static List<Vector3> HangingCable( Vector3 delta, float slack )
+	{
+		double length = (int)delta.Length + slack - 100;
+		double horizontal = Math.Sqrt( (double)delta.x * delta.x + (double)delta.y * delta.y );
+		if ( length <= delta.Length || horizontal < 0.001 )
+			return [Vector3.Zero, delta];
+
+		double ratio = Math.Sqrt( length * length - (double)delta.z * delta.z ) / horizontal;
+		double low = 0, high = 1;
+		while ( Math.Sinh( high ) / high < ratio )
+			high *= 2;
+		for ( var i = 0; i < 32; i++ )
+		{
+			var mid = (low + high) * 0.5;
+			if ( Math.Sinh( mid ) / mid < ratio ) low = mid;
+			else high = mid;
+		}
+		double a = horizontal / (low + high);
+		double center = horizontal * 0.5 - a * Math.Atanh( delta.z / length );
+		double offset = Math.Cosh( center / a );
+		List<Vector3> points = [Vector3.Zero];
+		for ( var i = 1; i < 32; i++ )
+		{
+			var t = i / 32f;
+			points.Add( new Vector3( delta.x * t, delta.y * t, (float)(a * (Math.Cosh( (horizontal * t - center) / a ) - offset)) ) );
+		}
+		points.Add( delta );
+		return points;
+	}
+
+	private static void BuildSpawns( List<Dictionary<string, string>> entities, Model[] models, GameObject world, Func<Vector3, bool> keep )
+	{
+		var seen = new HashSet<(float X, float Y, float Z)>();
+		var count = 0;
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" );
+			if ( !string.Equals( classname, "info_spawnpoint_human_start", StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( classname, "info_spawnpoint_human", StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( classname, "info_player_start", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			if ( !entity.ContainsKey( "origin" ) )
+				continue;
+
+			var origin = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			if ( !keep( origin ) )
+				continue;
+			if ( !seen.Add( (MathF.Round( origin.x, 1 ), MathF.Round( origin.y, 1 ), MathF.Round( origin.z, 1 )) ) )
+				continue;
+
+			var a = ParseVector( entity.GetValueOrDefault( "angles" ) );
+			new GameObject( true, entity.GetValueOrDefault( "targetname" ) ?? classname )
+			{
+				Parent = world,
+				WorldPosition = origin,
+				WorldRotation = new Angles( a.x, a.y, a.z ).ToRotation(),
+			}.AddComponent<SpawnPoint>();
+			count++;
+		}
+
+		if ( count > 0 )
+			return;
+
+		var fallback = models.Length > 0 && models[0] is { } worldModel
+			? worldModel.Bounds.Center + Vector3.Up * 128f
+			: Vector3.Up * 128f;
+		new GameObject( true, "spawn_fallback" ) { Parent = world, WorldPosition = fallback }.AddComponent<SpawnPoint>();
+	}
+
+	private static bool IsEntityTrue( string value ) =>
+		value is "1" || string.Equals( value, "true", StringComparison.OrdinalIgnoreCase );
+
+	private static bool TryParseScale( Dictionary<string, string> entity, out float scale )
+	{
+		if ( TryParseFloat( entity, "modelscale", out scale ) && scale > 0f )
+			return true;
+		return TryParseFloat( entity, "scale", out scale ) && scale > 0f;
+	}
+
 	private static bool TryParseFloat( Dictionary<string, string> entity, string key, out float value )
 	{
 		value = 0f;
 		return entity.TryGetValue( key, out var text )
 			&& float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value )
 			&& float.IsFinite( value );
+	}
+
+	private static bool TryParseInt( Dictionary<string, string> entity, string key, out int value )
+	{
+		value = 0;
+		return entity.TryGetValue( key, out var text )
+			&& int.TryParse( text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value );
 	}
 }
