@@ -7,10 +7,16 @@ partial class RespawnMapLoader
 {
 	private readonly List<PhysicsGroupDescription> _worldPhysics = [];
 
+	private static bool NeedsClipRules( uint contents )
+	{
+		var channels = MapClipRules.Classify( contents );
+		return MapClipRules.IsClip( channels ) || (channels == MapClipRules.Channels.None && (contents & BspContents.TitanClip) != 0);
+	}
+
 	private void BuildWorldCollision( RespawnBsp bsp, GameObject world, IReadOnlyDictionary<uint, RespawnWorldCollision.Group> groups )
 	{
-		if ( groups.Keys.Any( contents => MapClipRules.IsClip( MapClipRules.Classify( contents ) ) ) )
-			world.AddComponent<MapClipRules>();
+		if ( groups.Keys.Any( NeedsClipRules ) )
+			world.GetOrAddComponent<MapClipRules>();
 
 		var textureNames = bsp.TextureNames();
 		var surfaceCache = new Dictionary<int, Surface>();
@@ -59,12 +65,14 @@ partial class RespawnMapLoader
 		RespawnWorldCollision.Group group, Func<int, Surface> resolveSurface )
 	{
 		var channels = MapClipRules.Classify( contents );
-		var isFluid = channels == MapClipRules.Channels.None && (contents & BspContents.FluidMask) != 0;
+		var isTitanClip = (contents & BspContents.TitanClip) != 0;
+		var isSolid = channels != MapClipRules.Channels.None || isTitanClip;
+		var isFluid = !isSolid && (contents & BspContents.FluidMask) != 0;
 		var isSlime = (contents & BspContents.Slime) != 0;
 
 		PhysicsGroupDescription physics;
 		Surface fluidSurface = null;
-		if ( channels == MapClipRules.Channels.None )
+		if ( !isSolid )
 		{
 			// Trigger-only groups (fluids and non-blocking volumes) need neither Mass nor per-face surface lookup.
 			var triggerSurface = isFluid ? (fluidSurface = Host.GetSurface( isSlime ? "slime" : "water", path )) : Host.GetSurface( "default", path );
@@ -148,9 +156,20 @@ partial class RespawnMapLoader
 		body.AddMesh( CollectionsMarshal.AsSpan( vertices ), indices, materials );
 	}
 
+	private static void AddRespawnTags( GameObject child, uint contents )
+	{
+		if ( (contents & BspContents.NoGrapple) != 0 ) child.Tags.Add( "r2_nograpple" );
+		if ( (contents & BspContents.NoClimb) != 0 ) child.Tags.Add( "r2_nowallrun" );
+		if ( (contents & BspContents.BlockLos) != 0 ) child.Tags.Add( "r2_blocklos" );
+		if ( (contents & BspContents.OperatorClip) != 0 ) child.Tags.Add( "r2_operatorclip" );
+	}
+
 	private void ClassifyCollision( GameObject child, PhysicsCollider collider, uint contents,
 		MapClipRules.Channels channels, Surface fluidSurface, bool isSlime )
 	{
+		AddRespawnTags( child, contents );
+		var isTitanClip = (contents & BspContents.TitanClip) != 0;
+
 		if ( channels == MapClipRules.AllChannels )
 		{
 			child.Tags.Add( "world" );
@@ -161,6 +180,12 @@ partial class RespawnMapLoader
 		{
 			// IgnoreTraces would also hide the clip from the player controller's hull sweeps.
 			child.Tags.Add( MapClipRules.ClipTag( channels ) );
+			child.Tags.Add( "passaudio" );
+			return;
+		}
+		if ( isTitanClip )
+		{
+			child.Tags.Add( MapClipRules.TitanClip );
 			child.Tags.Add( "passaudio" );
 			return;
 		}

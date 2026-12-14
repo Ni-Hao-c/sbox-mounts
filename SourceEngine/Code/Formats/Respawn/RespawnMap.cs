@@ -261,7 +261,7 @@ internal sealed class RespawnBsp
 		return pages.ToArray();
 	}
 
-	public readonly record struct StaticProp( Vector3 Origin, Angles Angles, float Scale, int Model, int Skin );
+	public readonly record struct StaticProp( Vector3 Origin, Angles Angles, float Scale, int Model, int Skin, byte SolidType, byte Flags, uint CollisionFlagsRemove );
 
 	/// <summary>Static props from the "sprp" game lump (version 13: names, then three counts, then 64-byte props).</summary>
 	public (string[] Models, StaticProp[] Props) StaticProps()
@@ -294,7 +294,8 @@ internal sealed class RespawnBsp
 				var angles = ReadVector3( prop[12..] );
 				result[p] = new StaticProp( origin, new Angles( angles.x, angles.y, angles.z ),
 					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ), BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ),
-					BinaryPrimitives.ReadInt16LittleEndian( prop[32..] ) );
+					BinaryPrimitives.ReadInt16LittleEndian( prop[32..] ),
+					prop[30], prop[31], BinaryPrimitives.ReadUInt32LittleEndian( prop[60..] ) );
 			}
 			return (names, result);
 		}
@@ -751,6 +752,18 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 	}
 
+	private const byte StaticPropFlagNoShadow = 0x10;
+
+	// Retail static-prop contents expansion (engine.dll 0x1801affc4..0x1801b0007).
+	private static uint StaticPropContents( uint modelContents, uint flagsRemove )
+	{
+		var contents = modelContents;
+		if ( contents == 0 || (contents & 1) != 0 ) contents = (contents & ~1u) | 0x00EB0280u;
+		if ( (contents & 2) != 0 ) contents = (contents & 0xFFF7FFFDu) | 0x00E30240u;
+		if ( (contents & 8) != 0 ) contents = (contents & 0xFFB7FFF7u) | 0x00A30240u;
+		return contents & ~flagsRemove;
+	}
+
 	/// <summary>Static props, lit by the map's light probe volumes like everything else without lightmaps.</summary>
 	private void BuildStaticProps( RespawnBsp bsp, GameObject world, Func<Vector3, bool> keep )
 	{
@@ -759,6 +772,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			return;
 		var parent = new GameObject( true, "static_props" ) { Parent = world, IsStatic = true };
 		var loaded = new Dictionary<int, Model>();
+		var needsClipRules = false;
 		for ( var p = 0; p < props.Length; p++ )
 		{
 			var prop = props[p];
@@ -780,8 +794,36 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			renderer.Model = model;
 			if ( prop.Skin > 0 )
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
-			go.AddComponent<ModelCollider>().Model = model;
+			if ( (prop.Flags & StaticPropFlagNoShadow) != 0 )
+				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+			if ( prop.SolidType == 0 )
+				continue;
+			if ( prop.CollisionFlagsRemove != 0 )
+			{
+				var contents = StaticPropContents( 0, prop.CollisionFlagsRemove );
+				var channels = MapClipRules.Classify( contents );
+				var isTitanClip = (contents & BspContents.TitanClip) != 0;
+				if ( channels == MapClipRules.Channels.None && !isTitanClip )
+					continue;
+				go.AddComponent<ModelCollider>().Model = model;
+				if ( MapClipRules.IsClip( channels ) )
+				{
+					go.Tags.Add( MapClipRules.ClipTag( channels ) );
+					needsClipRules = true;
+				}
+				else if ( channels == MapClipRules.Channels.None && isTitanClip )
+				{
+					go.Tags.Add( MapClipRules.TitanClip );
+					needsClipRules = true;
+				}
+			}
+			else
+			{
+				go.AddComponent<ModelCollider>().Model = model;
+			}
 		}
+		if ( needsClipRules )
+			world.GetOrAddComponent<MapClipRules>();
 	}
 
 	/// <summary>A model, or null when it's missing or is only atmosphere effect cards (see RespawnAssets.IsEffectCard).</summary>

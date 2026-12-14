@@ -15,6 +15,7 @@ public sealed class MapClipRules : Component
 	internal const string Debris = "source1_debris";
 	internal const string CableKnot = "source1_cableknot";
 	internal const string WeaponPickup = "source1_weapon";
+	internal const string TitanClip = "r2_titanclip";
 
 	private const uint ActorSolid = BspContents.Solid | BspContents.Window | BspContents.Grate | BspContents.Moveable | BspContents.Monster;
 	private const uint ShotSolid = BspContents.Solid | BspContents.Window | BspContents.Moveable | BspContents.BulletClip | BspContents.Monster | BspContents.Debris | BspContents.Hitbox;
@@ -69,6 +70,10 @@ public sealed class MapClipRules : Component
 			Pairs[(Debris, Debris)] = Result.Ignore;
 			// A weapon can touch the player for pickup without pushing either physics body.
 			Pairs[(WeaponPickup, "player")] = Result.Trigger;
+			// Titan-only clips block titans (which also carry "player" or "npc") while letting pilots, NPCs, props, and bullets pass.
+			// Explicit Ignore pairs for "player"/"npc" are omitted because CollisionRules.LeastColliding lets Ignore override Collide.
+			Defaults[TitanClip] = Result.Ignore;
+			Pairs[(TitanClip, "titan")] = Result.Collide;
 			OnValidate();
 		}
 
