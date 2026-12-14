@@ -392,6 +392,11 @@ internal sealed partial class RespawnAssets
 		foreach ( var attribute in new[] { "g_tColor", "g_tOcclusion", "g_tCavity", "g_tOpacity" } )
 			if ( !bound.Contains( attribute ) )
 				material.Set( attribute, Texture.White );
+		material.Set( "g_flR2HasOpacity", bound.Contains( "g_tOpacity" ) ? 1f : 0f );
+		material.Set( "g_flR2HasEmissive", bound.Contains( "g_tEmissive" ) ? 1f : 0f );
+		material.Set( "g_flR2HasOcclusion", bound.Contains( "g_tOcclusion" ) ? 1f : 0f );
+		material.Set( "g_flR2HasCavity", bound.Contains( "g_tCavity" ) ? 1f : 0f );
+		material.Set( "g_flR2HasUvTransform", 0f );
 		ApplyRenderState( material, guid, bound.Contains( "g_tOpacity" ) );
 		ApplyShaderFeatures( material, guid );
 		return material;
@@ -430,6 +435,7 @@ internal sealed partial class RespawnAssets
 			material.Set( "g_flR2AlphaReference", F( 152 ) );
 		if ( features.FirstOrDefault( f => f.StartsWith( "Uv1" ) ) is { } uv )
 		{
+			material.Set( "g_flR2HasUvTransform", 1f );
 			material.Set( "g_vR2UvRotScale", new Vector4( F( 0 ), F( 4 ), F( 8 ), F( 12 ) ) );
 			material.Set( "g_vR2UvTranslate", new Vector3( F( 16 ), F( 20 ), uv.Contains( 'a' ) ? 1 : 0 ) );
 		}

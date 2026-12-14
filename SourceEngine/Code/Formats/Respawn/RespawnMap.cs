@@ -412,14 +412,19 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var skyColor = SkyColor( worldLights );
 		// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
 		var lightData = worldLights.Length > 0 ? CreateWorldLightTexture( worldLights ) : null;
-		var models = BuildModels( bsp, skyColor, worldLights, lightData, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
+		var models = BuildModels( bsp, skyColor, worldLights, lightData, meshBoxes, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ), out var worldAggregates );
 		var worldSeconds = timer.Elapsed.TotalSeconds;
-		if ( models.Length > 0 && models[0] is { } worldModel )
+		if ( (models.Length > 0 && models[0] is not null) || worldAggregates.Count > 0 )
 		{
 			var geometry = new GameObject( true, "world" ) { Parent = world, IsStatic = true };
 			geometry.Tags.Add( "world" );
-			geometry.AddComponent<ModelRenderer>().Model = worldModel;
-			geometry.AddComponent<ModelCollider>().Model = worldModel;
+			if ( models.Length > 0 && models[0] is { } worldModel )
+			{
+				if ( worldModel.MeshCount > 0 )
+					geometry.AddComponent<ModelRenderer>().Model = worldModel;
+				geometry.AddComponent<ModelCollider>().Model = worldModel;
+			}
+			BuildWorldAggregates( geometry, worldAggregates );
 		}
 
 		BuildStaticProps( bsp, world, Keep );
@@ -456,9 +461,31 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		[0x600] = (RespawnBsp.VertsUnlitTs, 28),
 	};
 
-	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
-	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, Func<int, bool> includeMesh )
+	private const float WorldAggregateChunkSize = 1024f;
+	private readonly record struct WorldAggregate( Model Model, List<AggregateFragmentInfo> Fragments );
+
+	private static void BuildWorldAggregates( GameObject geometry, List<WorldAggregate> aggregates )
 	{
+		foreach ( var aggregate in aggregates )
+		{
+			var child = new GameObject( true, aggregate.Model.ResourceName )
+			{
+				Parent = geometry,
+				IsStatic = true
+			};
+			child.Tags.Add( "world" );
+			var renderer = child.AddComponent<AggregateRenderer>( false );
+			renderer.Fragments = aggregate.Fragments;
+			renderer.Model = aggregate.Model;
+			renderer.Enabled = true;
+		}
+	}
+
+	/// <summary>Every BSP model; opaque world geometry is spatially chunked into <see cref="AggregateRenderer"/> fragments for GPU culling.</summary>
+	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, BBox[] meshBoxes, Func<int, bool> includeMesh,
+		out List<WorldAggregate> worldAggregates )
+	{
+		worldAggregates = [];
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
 		var lightData = realTime.Length > 0 && lightTable.Length > 0 ? worldLightData : null;
@@ -484,7 +511,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 		foreach ( var (modelIndex, model) in bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models ).Index() )
 		{
+			var useAggregates = !skybox && modelIndex == 0;
 			var groups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
+			var aggregateGroups = new Dictionary<(string Name, int Lightmap), Dictionary<(int X, int Y), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>>();
 			var collision = (Positions: new List<Vector3>(), Indices: new List<int>());
 			for ( var m = model.FirstMesh; m < model.FirstMesh + model.MeshCount && m < meshes.Length; m++ )
 			{
@@ -506,10 +535,24 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var lit = type is 0x000 or 0x200;
 				var lightmap = lit && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
-				if ( !variants.ContainsKey( key ) )
-					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
-				if ( !groups.TryGetValue( key, out var group ) )
+				if ( !variants.TryGetValue( key, out var variant ) )
+					variants[key] = variant = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
+
+				(List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map) group;
+				if ( useAggregates && !variant.Flags.IsTranslucent && m < meshBoxes.Length )
+				{
+					var center = meshBoxes[m].Center;
+					var cell = ((int)MathF.Floor( center.x / WorldAggregateChunkSize ), (int)MathF.Floor( center.y / WorldAggregateChunkSize ));
+					if ( !aggregateGroups.TryGetValue( key, out var cells ) )
+						aggregateGroups[key] = cells = [];
+					if ( !cells.TryGetValue( cell, out group ) )
+						cells[cell] = group = ([], [], []);
+				}
+				else if ( !groups.TryGetValue( key, out group ) )
+				{
 					groups[key] = group = ([], [], []);
+				}
+
 				for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
 				{
 					var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
@@ -534,10 +577,78 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						(group.Indices[^1], group.Indices[^2]) = (group.Indices[^2], group.Indices[^1]);
 				}
 			}
-			if ( groups.Count == 0 )
+			if ( groups.Count == 0 && aggregateGroups.Count == 0 )
 			{
 				result.Add( null );
 				continue;
+			}
+
+			// Pack opaque world chunks into AggregateRenderer models (matching Source 1 Map.World.cs) for GPU culling.
+			var maxFragments = AggregateRenderer.MaxFragments;
+			var aggregateIndex = 0;
+			foreach ( var (key, cells) in aggregateGroups )
+			{
+				var chunks = cells.Values.Where( c => c.Vertices.Count > 0 && c.Indices.Count > 0 ).ToArray();
+				for ( var offset = 0; offset < chunks.Length; offset += maxFragments )
+				{
+					var batch = chunks.AsSpan( offset, Math.Min( maxFragments, chunks.Length - offset ) );
+					var totalVerts = 0;
+					var totalIndices = 0;
+					foreach ( var chunk in batch )
+					{
+						totalVerts += chunk.Vertices.Count;
+						totalIndices += chunk.Indices.Count;
+					}
+					var mergedVerts = new Vertex[totalVerts];
+					var mergedIndices = new int[totalIndices];
+					var fragments = new List<AggregateFragmentInfo>( batch.Length );
+					BBox? totalBounds = null;
+					var vertOffset = 0;
+					var idxOffset = 0;
+					foreach ( var chunk in batch )
+					{
+						var chunkSpan = CollectionsMarshal.AsSpan( chunk.Vertices );
+						ComputeTangents( chunkSpan, chunk.Indices );
+						chunkSpan.CopyTo( mergedVerts.AsSpan( vertOffset ) );
+						CollectionsMarshal.AsSpan( chunk.Indices ).CopyTo( mergedIndices.AsSpan( idxOffset ) );
+						var chunkBounds = new BBox( chunkSpan[0].Position, chunkSpan[0].Position );
+						var colStart = collision.Positions.Count;
+						foreach ( var v in chunkSpan )
+						{
+							chunkBounds = chunkBounds.AddPoint( v.Position );
+							collision.Positions.Add( v.Position );
+						}
+						foreach ( var idx in chunk.Indices )
+							collision.Indices.Add( colStart + idx );
+						totalBounds = totalBounds?.AddBBox( chunkBounds ) ?? chunkBounds;
+						fragments.Add( new AggregateFragmentInfo( chunkBounds ) );
+						vertOffset += chunk.Vertices.Count;
+						idxOffset += chunk.Indices.Count;
+					}
+
+					var mat = variants[key];
+					var aggMesh = new Mesh( mat );
+					aggMesh.CreateVertexBuffer( mergedVerts.Length, mergedVerts );
+					aggMesh.CreateIndexBuffer( mergedIndices.Length, mergedIndices );
+					aggMesh.Bounds = totalBounds!.Value;
+					aggMesh.SetVertexRange( 0, batch[0].Vertices.Count );
+					aggMesh.SetIndexRange( 0, batch[0].Indices.Count );
+					vertOffset = batch[0].Vertices.Count;
+					idxOffset = batch[0].Indices.Count;
+					for ( var i = 1; i < batch.Length; i++ )
+					{
+						aggMesh.AddSubMesh( mat, idxOffset, batch[i].Indices.Count, vertOffset, batch[i].Vertices.Count );
+						vertOffset += batch[i].Vertices.Count;
+						idxOffset += batch[i].Indices.Count;
+					}
+					var aggModel = Model.Builder
+						.WithName( $"source1/{Host.Ident}/{path}/world_agg_{aggregateIndex++}.vmdl" )
+						.AddMesh( aggMesh )
+						.WithViewBounds( totalBounds.Value )
+						.Create();
+					_models.Add( aggModel );
+					worldAggregates.Add( new WorldAggregate( aggModel, fragments ) );
+				}
 			}
 
 			// A .vmdl resource name lets the serialized scene find the model again; the loader keeps it alive.
@@ -561,9 +672,11 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				foreach ( var index in group.Indices )
 					collision.Indices.Add( start + index );
 			}
-			builder.AddCollisionMesh( collision.Positions, collision.Indices );
-			var created = builder.Create();
-			_models.Add( created );
+			if ( collision.Indices.Count > 0 )
+				builder.AddCollisionMesh( collision.Positions, collision.Indices );
+			var created = groups.Count > 0 || collision.Indices.Count > 0 ? builder.Create() : null;
+			if ( created is not null )
+				_models.Add( created );
 			result.Add( created );
 		}
 		return result.ToArray();
@@ -622,7 +735,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		material.Set( "g_tLightmapDirection", lightmap.Direction );
 		material.Set( "g_vSkyLightColor", new Vector3( skyLight.r, skyLight.g, skyLight.b ) );
 		material.Set( "g_flLightmapScale", LightScale );
-		if ( lightmap.LightIds is not null )
+		var hasRealTime = lightmap.LightIds is not null;
+		material.Set( "g_flR2HasRealTimeLights", hasRealTime ? 1f : 0f );
+		if ( hasRealTime )
 		{
 			material.Set( "R2RealTimeLightIds", lightmap.LightIds );
 			material.Set( "R2RealTimeLightVisibility", lightmap.LightVisibility );
@@ -735,7 +850,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 	private const byte SolidNone = 0;
 	private const byte StaticPropNoShadow = 0x10;
-	private const int MinInstancedPropsPerModel = 8;
+	private const int MinInstancedPropsPerModel = 2;
+	private const float MinShadowCastingPropSize = 64f;
 	private const float PropInstanceChunkSize = 1024f;
 	private const float DrawDistanceBucketStep = 500f;
 	private const float DefaultGrassMaxDrawDistance = 2200f;
@@ -786,10 +902,27 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			if ( !skybox && IsInstanceEligible( prop, names.Length ) && eligibleCounts[prop.Model] >= MinInstancedPropsPerModel )
 			{
 				if ( !loadedInstanced.TryGetValue( prop.Model, out var instancedModel ) )
-					loadedInstanced[prop.Model] = instancedModel = LoadInstancedModel( names[prop.Model] );
+					loadedInstanced[prop.Model] = instancedModel = LoadInstancedModel( names[prop.Model], includePhysics: true );
 				if ( instancedModel is not null )
 				{
-					AddInstancedProp( chunks, prop, names[prop.Model], instancedModel, scale, castShadows );
+					var propShadows = castShadows && ShouldPropCastShadows( instancedModel, scale );
+					AddInstancedProp( chunks, prop, names[prop.Model], instancedModel, scale, propShadows );
+					if ( prop.SolidType != SolidNone )
+					{
+						var colliderModel = instancedModel.Physics is { Parts.Count: > 0 } ? instancedModel : LoadModel( names[prop.Model] );
+						if ( colliderModel is not null )
+						{
+							var colGo = new GameObject( true, System.IO.Path.GetFileNameWithoutExtension( names[prop.Model] ) )
+							{
+								Parent = parent,
+								IsStatic = true,
+								WorldPosition = prop.Origin,
+								WorldRotation = prop.Angles.ToRotation(),
+								WorldScale = scale,
+							};
+							colGo.AddComponent<ModelCollider>().Model = colliderModel;
+						}
+					}
 					continue;
 				}
 			}
@@ -809,11 +942,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			};
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
-			if ( !castShadows )
+			if ( !castShadows || !ShouldPropCastShadows( model, scale ) )
 				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 			if ( prop.Skin > 0 )
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
-			go.AddComponent<ModelCollider>().Model = model;
+			if ( prop.SolidType != SolidNone )
+				go.AddComponent<ModelCollider>().Model = model;
 		}
 
 		if ( chunks.Count == 0 )
@@ -839,7 +973,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	}
 
 	private static bool IsInstanceEligible( RespawnBsp.StaticProp prop, int modelCount ) =>
-		(uint)prop.Model < modelCount && prop.SolidType == SolidNone && prop.Skin == 0;
+		(uint)prop.Model < modelCount && prop.Skin == 0;
+
+	private static bool ShouldPropCastShadows( Model model, float scale )
+	{
+		var size = model.Bounds.Size * scale;
+		return MathF.Max( size.x, MathF.Max( size.y, size.z ) ) >= MinShadowCastingPropSize;
+	}
 
 	private static bool IsGrassModel( string modelPath ) =>
 		modelPath.StartsWith( "models/foliage/grass", StringComparison.OrdinalIgnoreCase )
@@ -877,16 +1017,19 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		builder.BoundsMaxs = Vector3.Max( builder.BoundsMaxs, prop.Origin + extent );
 	}
 
-	/// <summary>A rigid (unskinned, zero-bone) model for <see cref="R2.RespawnPropInstancer"/> GPU instancing.</summary>
-	private Model LoadInstancedModel( string name )
+	/// <summary>A rigid (unskinned, zero-bone) opaque model for <see cref="R2.RespawnPropInstancer"/> GPU instancing.</summary>
+	private Model LoadInstancedModel( string name, bool includePhysics = false )
 	{
 		if ( Host.GetContentPath( name ) is null )
 			return null;
 		var source = Host.ReadSourceModel( name, animated: false );
-		var model = source.BuildRigid( $"source1/{Host.Ident}/{path}/instanced/{name}.vmdl" );
+		var model = source.BuildRigid( $"source1/{Host.Ident}/{path}/instanced/{name}.vmdl", includePhysics: includePhysics );
 		if ( model is not { IsValid: true, IsError: false, MeshCount: > 0 } )
 			return null;
 		if ( Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) )
+			return null;
+		// SceneModelInstances only renders opaque meshes; fall back to ModelRenderer for translucent or native-water props.
+		if ( model.Materials.Any( m => m.Flags.IsTranslucent || m.ShaderName == "shaders/water.shader" ) )
 			return null;
 		_models.Add( model );
 		return model;

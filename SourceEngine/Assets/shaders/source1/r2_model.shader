@@ -49,6 +49,11 @@ StaticCombo( S_LIGHTMAP, F_LIGHTMAP, Sys( ALL ) );
 StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
 StaticCombo( S_R2_HIDDEN, F_R2_HIDDEN, Sys( ALL ) );
 
+ComboRule( Requires0( S_ALPHA_TEST, S_TRANSLUCENT ) );
+ComboRule( Requires0( S_ALPHA_TEST, S_ADDITIVE ) );
+ComboRule( Requires0( S_R2_HIDDEN, S_ALPHA_TEST ) );
+ComboRule( Requires0( S_R2_HIDDEN, S_LIGHTMAP ) );
+
 #if S_ADDITIVE
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
@@ -249,6 +254,12 @@ float4 g_vR2AlphaEdgeFade < Default4( 0.0, 1.0, 1.0, 0.0 ); >;     // exponent, 
 float3 g_vR2AlphaDistanceFade < Default3( 0.0, 1.0, 0.0 ); >;      // scale, bias, enabled
 float4 g_vR2UvRotScale < Default4( 1.0, 0.0, 0.0, 1.0 ); >;        // c_uv1RotScaleX, c_uv1RotScaleY
 float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Translate, 1 when it's a scroll rate
+float g_flR2HasUvTransform < Default( 1.0 ); >;
+float g_flR2HasOpacity < Default( 1.0 ); >;
+float g_flR2HasEmissive < Default( 1.0 ); >;
+float g_flR2HasOcclusion < Default( 1.0 ); >;
+float g_flR2HasCavity < Default( 1.0 ); >;
+float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
@@ -258,8 +269,10 @@ float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Trans
 #else
 	// The material's UV transform, scrolling with time for "Uv1at" shaders; the emissive texture keeps the mesh's UVs.
 	float2 meshUv = i.vTextureCoords.xy;
-	float2 uv = float2( dot( meshUv, g_vR2UvRotScale.xy ), dot( meshUv, g_vR2UvRotScale.zw ) )
-		+ g_vR2UvTranslate.xy * ( g_vR2UvTranslate.z > 0.5 ? g_flTime : 1.0 );
+	float2 uv = g_flR2HasUvTransform > 0.5
+		? float2( dot( meshUv, g_vR2UvRotScale.xy ), dot( meshUv, g_vR2UvRotScale.zw ) )
+			+ g_vR2UvTranslate.xy * ( g_vR2UvTranslate.z > 0.5 ? g_flTime : 1.0 )
+		: meshUv;
 
 	#if S_MODE_DEPTH && !S_ALPHA_TEST
 		if ( DepthNormals::WantsDepthNormals() )
@@ -279,7 +292,9 @@ float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Trans
 	// Evaluate opacity and alpha-test clip before sampling PBR and lightmap textures.
 	float4 color = float4( 1.0, 1.0, 1.0, 1.0 );
 	bool colorSampled = false;
-	float opacity = Tex2DS( g_tOpacity, g_sSampler, uv ).r * g_vR2AlbedoTint.a;
+	float opacity = g_vR2AlbedoTint.a;
+	if ( g_flR2HasOpacity > 0.5 )
+		opacity *= Tex2DS( g_tOpacity, g_sSampler, uv ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
 		color = Tex2DS( g_tColor, g_sSampler, uv );
@@ -329,7 +344,9 @@ float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Trans
 	if ( !colorSampled )
 		color = Tex2DS( g_tColor, g_sSampler, uv );
 	color.rgb *= g_vR2AlbedoTint.rgb;
-	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, meshUv ).rgb * g_vR2EmissiveTint.rgb;
+	float3 emissive = g_flR2HasEmissive > 0.5
+		? Tex2DS( g_tEmissive, g_sSampler, meshUv ).rgb * g_vR2EmissiveTint.rgb
+		: 0.0;
 
 	// Emissive unaffected by alpha unless the material asks for it (c_useAlphaModulateEmissive).
 	float emissiveAlpha = g_vR2EmissiveTint.w > 0.5 ? opacity : 1.0;
@@ -354,7 +371,8 @@ float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Trans
 	float2 xy = Tex2DS( g_tNormal, g_sSampler, uv ).rg * 2.0 - 1.0;
 	float gloss = Tex2DS( g_tGloss, g_sSampler, uv ).r;
 	float3 specular = Tex2DS( g_tSpecular, g_sSampler, uv ).rgb;
-	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, uv ).r * Tex2DS( g_tCavity, g_sSampler, uv ).r;
+	float occlusion = ( g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sSampler, uv ).r : 1.0 )
+		* ( g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sSampler, uv ).r : 1.0 );
 
 	// Specular/gloss to metal/roughness: a spec/gloss metal has bright specular over a dark albedo. Requiring both
 	// keeps moderately shiny dielectrics (foliage, paint) out of the metal path.
@@ -374,8 +392,11 @@ float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Trans
 		float3 direction = Tex2DS( g_tLightmapDirection, g_sLightmapSampler, i.vR2LightmapUv ).rgb * 2.007874 - 1.0;
 		float3 indirect = baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( m.Normal, normalize( i.vNormalWs ) ) )
 			+ g_vSkyLightColor * SkyVisibility( m.Normal, direction );
-		float3 lightingWs = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
-		m.Emission += m.Albedo * ( 1.0 - metalness ) * RealTimeLights( lightingWs, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
+		if ( g_flR2HasRealTimeLights > 0.5 )
+		{
+			float3 lightingWs = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
+			m.Emission += m.Albedo * ( 1.0 - metalness ) * RealTimeLights( lightingWs, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
+		}
 	#endif
 	m.Opacity = opacity;
 	m.Transmission = 0;
