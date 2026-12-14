@@ -81,7 +81,8 @@ RenderState( DepthBiasClamp, F_R2_DECAL ? 0.0005 : 0 );
 	RenderState( DepthEnable, false );
 #endif
 
-SamplerState g_sSampler < Filter( Anisotropic ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState g_sSampler < Filter( Anisotropic ); MaxAniso( 4 ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState g_sAuxSampler < Filter( Bilinear ); AddressU( WRAP ); AddressV( WRAP ); >;
 
 CreateInputTexture2D( Color, Srgb, 8, "None", "_col", ",0/,0/0", Default4( 1.0, 1.0, 1.0, 1.0 ) );
 Texture2D g_tColor < Channel( RGBA, Box( Color ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
@@ -294,7 +295,7 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 	bool colorSampled = false;
 	float opacity = g_vR2AlbedoTint.a;
 	if ( g_flR2HasOpacity > 0.5 )
-		opacity *= Tex2DS( g_tOpacity, g_sSampler, uv ).r;
+		opacity *= Tex2DS( g_tOpacity, g_sAuxSampler, uv ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
 		color = Tex2DS( g_tColor, g_sSampler, uv );
@@ -371,8 +372,8 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 	float2 xy = Tex2DS( g_tNormal, g_sSampler, uv ).rg * 2.0 - 1.0;
 	float gloss = Tex2DS( g_tGloss, g_sSampler, uv ).r;
 	float3 specular = Tex2DS( g_tSpecular, g_sSampler, uv ).rgb;
-	float occlusion = ( g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sSampler, uv ).r : 1.0 )
-		* ( g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sSampler, uv ).r : 1.0 );
+	float occlusion = ( g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sAuxSampler, uv ).r : 1.0 )
+		* ( g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sAuxSampler, uv ).r : 1.0 );
 
 	// Specular/gloss to metal/roughness: a spec/gloss metal has bright specular over a dark albedo. Requiring both
 	// keeps moderately shiny dielectrics (foliage, paint) out of the metal path.
