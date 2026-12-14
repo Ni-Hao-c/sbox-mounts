@@ -773,24 +773,31 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 
 		var loaded = new Dictionary<int, Model>();
+		var loadedInstanced = new Dictionary<int, Model>();
 		var chunks = new Dictionary<ChunkKey, ChunkBuilder>();
 		for ( var p = 0; p < props.Length; p++ )
 		{
 			var prop = props[p];
 			if ( (uint)prop.Model >= names.Length || !keep( prop.Origin ) )
 				continue;
-			if ( !loaded.TryGetValue( prop.Model, out var model ) )
-				loaded[prop.Model] = model = LoadModel( names[prop.Model] );
-			if ( model is null )
-				continue;
 
 			var scale = prop.Scale > 0 ? prop.Scale : 1f;
 			var castShadows = (prop.Flags & StaticPropNoShadow) == 0;
 			if ( !skybox && IsInstanceEligible( prop, names.Length ) && eligibleCounts[prop.Model] >= MinInstancedPropsPerModel )
 			{
-				AddInstancedProp( chunks, prop, names[prop.Model], model, scale, castShadows );
-				continue;
+				if ( !loadedInstanced.TryGetValue( prop.Model, out var instancedModel ) )
+					loadedInstanced[prop.Model] = instancedModel = LoadInstancedModel( names[prop.Model] );
+				if ( instancedModel is not null )
+				{
+					AddInstancedProp( chunks, prop, names[prop.Model], instancedModel, scale, castShadows );
+					continue;
+				}
 			}
+
+			if ( !loaded.TryGetValue( prop.Model, out var model ) )
+				loaded[prop.Model] = model = LoadModel( names[prop.Model] );
+			if ( model is null )
+				continue;
 
 			var go = new GameObject( true, System.IO.Path.GetFileNameWithoutExtension( names[prop.Model] ) )
 			{
@@ -868,6 +875,21 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var extent = new Vector3( modelRadius * scale );
 		builder.BoundsMins = Vector3.Min( builder.BoundsMins, prop.Origin - extent );
 		builder.BoundsMaxs = Vector3.Max( builder.BoundsMaxs, prop.Origin + extent );
+	}
+
+	/// <summary>A rigid (unskinned, zero-bone) model for <see cref="R2.RespawnPropInstancer"/> GPU instancing.</summary>
+	private Model LoadInstancedModel( string name )
+	{
+		if ( Host.GetContentPath( name ) is null )
+			return null;
+		var source = Host.ReadSourceModel( name, animated: false );
+		var model = source.BuildRigid( $"source1/{Host.Ident}/{path}/instanced/{name}.vmdl" );
+		if ( model is not { IsValid: true, IsError: false, MeshCount: > 0 } )
+			return null;
+		if ( Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) )
+			return null;
+		_models.Add( model );
+		return model;
 	}
 
 	/// <summary>A model, or null when it's missing or is only atmosphere effect cards (see RespawnAssets.IsEffectCard).</summary>
