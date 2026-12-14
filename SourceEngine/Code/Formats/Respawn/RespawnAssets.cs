@@ -686,16 +686,17 @@ internal sealed partial class RespawnAssets
 		int SlicePitch( int mip ) => layout.SlicePitch( mip );
 		static int Align( int value ) => (value + 15) & ~15;
 
-		// Streamed mips are only usable when their starpak is present; otherwise start from the largest permanent mip.
+		// In TF2 RPak v8, optional and streamed mips are stored contiguously (smallest to largest) in the StarPak entry.
+		var streamedCount = streamed + optional;
 		var first = 0;
 		string starpak = null;
-		if ( streamed + optional > 0 )
+		if ( streamedCount > 0 )
 		{
 			starpak = asset.StarpakIndex >= 0 && asset.StarpakIndex < pak.StarPaks.Length
 				? $"{_gameDirectory}/{pak.StarPaks[asset.StarpakIndex]}" : null;
-			if ( starpak is null || !_fileSystem.FileExists( starpak ) || optional > 0 )
+			if ( starpak is null || !_fileSystem.FileExists( starpak ) )
 			{
-				first = streamed + optional;
+				first = streamedCount;
 				starpak = null;
 			}
 		}
@@ -704,11 +705,44 @@ internal sealed partial class RespawnAssets
 		// Cap the largest mip uploaded so 2K/4K StarPak textures follow the player's TextureQuality setting.
 		while ( first + 1 < total && Math.Max( Math.Max( 1, width >> first ), Math.Max( 1, height >> first ) ) > maxDimension )
 			first++;
-		if ( first >= streamed + optional )
+		if ( first >= streamedCount )
 			starpak = null;
 
+		using var stream = starpak is null ? null : _fileSystem.OpenRead( starpak );
+		if ( stream is not null )
+		{
+			long requiredStreamBytes = 0;
+			for ( var mip = streamedCount - 1; mip >= first; mip-- )
+			{
+				var pitch = SlicePitch( mip );
+				requiredStreamBytes += mip == first ? pitch : Align( pitch );
+			}
+			if ( asset.StarpakDataOffset < 0 || asset.StarpakDataOffset + requiredStreamBytes > stream.Length )
+			{
+				first = streamedCount;
+				starpak = null;
+			}
+		}
+
+		if ( first >= total )
+			return null;
+
+		// Drop <4x4 tail mips for block-compressed formats while keeping at least one mip.
+		var uploadCount = total - first;
+		if ( layout.BlockSize > 1 )
+		{
+			uploadCount = 1;
+			while ( first + uploadCount < total
+				&& Math.Max( 1, width >> (first + uploadCount) ) >= 4
+				&& Math.Max( 1, height >> (first + uploadCount) ) >= 4 )
+			{
+				uploadCount++;
+			}
+		}
+		var lastMip = first + uploadCount - 1;
+
 		byte[] permanentMips = null;
-		if ( permanent > 0 )
+		if ( permanent > 0 && lastMip >= streamedCount )
 		{
 			permanentMips = GetTextureMips( entry.Pak, guid );
 			if ( permanentMips is null )
@@ -719,18 +753,26 @@ internal sealed partial class RespawnAssets
 		}
 
 		var size = 0;
-		for ( var mip = first; mip < total; mip++ )
+		for ( var mip = first; mip <= lastMip; mip++ )
 			size += SlicePitch( mip );
 		var data = new byte[size];
 		var written = 0;
 		var permanentOffset = 0;
 		long streamOffset = asset.StarpakDataOffset;
-		using var stream = starpak is null ? null : _fileSystem.OpenRead( starpak );
 		for ( var mip = total - 1; mip >= first; mip-- )
 		{
 			var pitch = SlicePitch( mip );
+			if ( mip > lastMip )
+			{
+				if ( mip >= streamedCount )
+					permanentOffset += Align( pitch );
+				else
+					streamOffset += Align( pitch );
+				continue;
+			}
+
 			var destination = data.AsSpan( written, pitch );
-			if ( mip >= streamed + optional )
+			if ( mip >= streamedCount )
 			{
 				permanentMips.AsSpan( permanentOffset, pitch ).CopyTo( destination );
 				permanentOffset += Align( pitch );
@@ -748,7 +790,7 @@ internal sealed partial class RespawnAssets
 			.WithFormat( format )
 			.WithSize( Math.Max( 1, width >> first ), Math.Max( 1, height >> first ) )
 			.WithData( data )
-			.WithMips( total - first )
+			.WithMips( uploadCount )
 			.WithStaticUsage()
 			.Finish();
 	}
