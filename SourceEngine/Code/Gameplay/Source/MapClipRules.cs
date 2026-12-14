@@ -55,28 +55,16 @@ public sealed class MapClipRules : Component
 		{
 			Defaults = new( original.Defaults );
 			Pairs = new( original.Pairs );
-			Defaults[CableKnot] = Result.Ignore;
-
-			for ( var mask = 1; mask < (int)AllChannels; mask++ )
-			{
-				var channels = (Channels)mask;
-				var tag = ClipTag( channels );
-				Defaults[tag] = ResultFor( channels, Channels.Physics );
-				Pairs[(tag, "player")] = ResultFor( channels, Channels.Player );
-				Pairs[(tag, "npc")] = ResultFor( channels, Channels.Npc );
-				Pairs[(tag, "bullet")] = ResultFor( channels, Channels.Bullet );
-			}
+			// PhysicsTrace.Request caps TagExclude at 8 slots and facepunch.sandbox uses 6 for "player";
+			// keeping only these 4 Source 1 clip tags limits "player" Ignore additions to 2 (CableKnot, NpcClip).
+			Defaults[CableKnot] = Defaults[PlayerClip] = Defaults[NpcClip] = Defaults[ActorClip] = Result.Ignore;
+			Pairs[(PlayerClip, "player")] = Pairs[(ActorClip, "player")] = Result.Collide;
+			Pairs[(NpcClip, "npc")] = Pairs[(ActorClip, "npc")] = Result.Collide;
 			// Source break debris can pass through other debris as the pieces separate.
 			Pairs[(Debris, Debris)] = Result.Ignore;
 			// A weapon can touch the player for pickup without pushing either physics body.
 			Pairs[(WeaponPickup, "player")] = Result.Trigger;
-			// Titan-only clips block titans (which also carry "player" or "npc") while letting pilots, NPCs, props, and bullets pass.
-			// Explicit Ignore pairs for "player"/"npc" are omitted because CollisionRules.LeastColliding lets Ignore override Collide.
-			Defaults[TitanClip] = Result.Ignore;
-			Pairs[(TitanClip, "titan")] = Result.Collide;
 			OnValidate();
 		}
-
-		private static Result ResultFor( Channels channels, Channels flag ) => (channels & flag) != 0 ? Result.Collide : Result.Ignore;
 	}
 }

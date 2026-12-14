@@ -5,6 +5,8 @@ namespace Source1;
 
 partial class RespawnMapLoader
 {
+	private const int MaxUnsimplifiedHullVertices = 44;
+
 	private readonly List<PhysicsGroupDescription> _worldPhysics = [];
 
 	private static bool NeedsClipRules( uint contents )
@@ -77,7 +79,7 @@ partial class RespawnMapLoader
 			// Trigger-only groups (fluids and non-blocking volumes) need neither Mass nor per-face surface lookup.
 			var triggerSurface = isFluid ? (fluidSurface = Host.GetSurface( isSlime ? "slime" : "water", path )) : Host.GetSurface( "default", path );
 			var body = new PhysicsBodyBuilder { Surface = triggerSurface };
-			foreach ( var hull in group.BrushHulls ) body.AddHull( hull.Vertices );
+			foreach ( var hull in group.BrushHulls ) AddBrushHull( body, hull.Vertices );
 			if ( group.TricollTriangles.Count > 0 )
 				AddTricollMesh( body, group.TricollTriangles, new byte[group.TricollTexData.Count] );
 			physics = PhysicsGroupDescription.Create( resourceName, [body], [triggerSurface] );
@@ -112,7 +114,7 @@ partial class RespawnMapLoader
 			}
 
 			foreach ( var hull in group.BrushHulls )
-				GetBody( resolveSurface( hull.TexData ) ).AddHull( hull.Vertices );
+				AddBrushHull( GetBody( resolveSurface( hull.TexData ) ), hull.Vertices );
 
 			if ( group.TricollTriangles.Count > 0 )
 			{
@@ -134,6 +136,16 @@ partial class RespawnMapLoader
 		ClassifyCollision( child, collider, contents, channels, fluidSurface, isSlime );
 		child.Enabled = true;
 		return physics;
+	}
+
+	private static void AddBrushHull( PhysicsBodyBuilder body, Vector3[] vertices )
+	{
+		// A triangulated convex has at most 6V-12 half-edges; native hulls allow 256.
+		// IVR retains authored points instead of expanding the hull or dropping it.
+		PhysicsBodyBuilder.HullSimplify? simplify = vertices.Length > MaxUnsimplifiedHullVertices
+			? new PhysicsBodyBuilder.HullSimplify { Method = PhysicsBodyBuilder.SimplifyMethod.IVR }
+			: null;
+		body.AddHull( vertices, simplify: simplify );
 	}
 
 	private static void AddTricollMesh( PhysicsBodyBuilder body, List<Vector3> triangles, byte[] materials )
@@ -181,12 +193,16 @@ partial class RespawnMapLoader
 			// IgnoreTraces would also hide the clip from the player controller's hull sweeps.
 			child.Tags.Add( MapClipRules.ClipTag( channels ) );
 			child.Tags.Add( "passaudio" );
+			// Non-player clips use IsTrigger so they do not exhaust TagExclude[8]; queries opt in via HitTriggers().
+			if ( (channels & MapClipRules.Channels.Player) == 0 )
+				collider.IsTrigger = true;
 			return;
 		}
 		if ( isTitanClip )
 		{
 			child.Tags.Add( MapClipRules.TitanClip );
 			child.Tags.Add( "passaudio" );
+			collider.IsTrigger = true;
 			return;
 		}
 
