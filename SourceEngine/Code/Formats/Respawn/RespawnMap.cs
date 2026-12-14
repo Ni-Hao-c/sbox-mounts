@@ -899,7 +899,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var isTitanClip = (contents & BspContents.TitanClip) != 0;
 				if ( channels == MapClipRules.Channels.None && !isTitanClip )
 					continue;
-				go.AddComponent<ModelCollider>().Model = model;
 				if ( MapClipRules.IsClip( channels ) )
 				{
 					go.Tags.Add( MapClipRules.ClipTag( channels ) );
@@ -910,6 +909,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					go.Tags.Add( MapClipRules.TitanClip );
 					needsClipRules = true;
 				}
+				var collider = go.AddComponent<ModelCollider>();
+				if ( (channels & MapClipRules.Channels.Player) == 0 )
+					collider.IsTrigger = true;
+				collider.Model = model;
 			}
 			else
 			{
