@@ -1205,11 +1205,11 @@ internal sealed partial class RespawnAssets
 		if ( streamedCount > 0 )
 		{
 			starpak = asset.StarpakIndex >= 0 && asset.StarpakIndex < pak.StarPaks.Length
-				? StarPakPath( entry.Pak, pak.StarPaks[asset.StarpakIndex] ) : null;
+				? StarPakPath( pakIndex, pak.StarPaks[asset.StarpakIndex] ) : null;
 			if ( starpak is null || !_fileSystem.FileExists( starpak ) )
 			{
-				if ( entry.Pak >= _paks.Count )
-					Log.Warning( $"{PakPath( entry.Pak )}: texture {guid:X16} uses permanent mips only (StarPak '{starpak}', index {asset.StarpakIndex}, optional mips {optional})." );
+				if ( pakIndex >= _paks.Count )
+					Log.Warning( $"{PakPath( pakIndex )}: texture {guid:X16} uses permanent mips only (StarPak '{starpak}', index {asset.StarpakIndex}, optional mips {optional})." );
 				first = streamedCount;
 				starpak = null;
 			}

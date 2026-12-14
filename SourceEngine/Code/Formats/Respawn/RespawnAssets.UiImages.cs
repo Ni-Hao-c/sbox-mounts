@@ -62,7 +62,7 @@ internal sealed partial class RespawnAssets
 	{
 		foreach ( var candidate in new[] { $"loadscreens/{mapName}_lobby", $"loadscreens/{mapName}_widescreen", $"loadscreens/{mapName}" } )
 		{
-			if ( _modLoadscreenTextures.TryGetValue( candidate, out var guid ) && CreateTexture( guid ) is { IsValid: true, IsError: false } texture )
+			if ( _modLoadscreenTextures.TryGetValue( candidate, out var guid ) && TryResolveAsset( guid, out var pakIndex, out var asset ) && CreateTexture( guid, pakIndex, asset ) is { IsValid: true, IsError: false } texture )
 				return texture;
 		}
 		return null;
