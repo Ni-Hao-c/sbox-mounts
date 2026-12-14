@@ -209,10 +209,50 @@ float3 RealTimeLights( float3 positionWs, float3 normal, float2 lightmapUv )
 	return total;
 }
 
-// ShadingModelStandard::Shade with the lightmap as the indirect diffuse in place of the probes' or ambient's. Zeroing the
-// material's AO to drop those would also take away the sun's specular and the cubemap reflections, which the game's world
-// shaders keep on lightmapped surfaces.
-float4 ShadeLightmapped( PixelInput i, Material m, float3 indirect )
+// Retail FogUnion piecewise height density and directional sun-cone inscattering (unbound = neutral).
+cbuffer R2HeightFogConstants
+{
+	float4 g_vR2FogDensity;      // bottomDensity, topDensity, top-bottom, opacity
+	float4 g_vR2FogColor;        // rgb, -distOffset
+	float4 g_vR2FogDirectional;  // rgb, cos(halfAngle)
+	float4 g_vR2FogDirection;    // xyz (toward sun), 1 / (1 - cos(halfAngle))
+	float4 g_vR2FogHeight;       // zBottom, zTop, 1 / (zTop - zBottom), 0
+};
+
+float4 R2ComputeHeightFog( float3 position, float3 cameraPosition )
+{
+	if ( g_vR2FogDensity.w <= 0.0 )
+		return float4( 0.0, 0.0, 0.0, 0.0 );
+	float3 delta = position - cameraPosition;
+	float distanceToCamera = length( delta );
+	float3 direction = delta / max( distanceToCamera, 0.00001 );
+	float cone = saturate( ( dot( g_vR2FogDirection.xyz, direction ) - g_vR2FogDirectional.w ) * g_vR2FogDirection.w );
+	float3 color = g_vR2FogColor.rgb + g_vR2FogDirectional.rgb * ( cone * cone );
+	float distanceInFog = max( distanceToCamera + g_vR2FogColor.w, 0.00001 );
+	float low = min( position.z, cameraPosition.z );
+	float high = max( position.z, cameraPosition.z );
+	float heightDelta = high - low;
+	float inverseDelta = rcp( max( heightDelta, 0.00001 ) );
+	float startDensity = g_vR2FogDensity.x + g_vR2FogDensity.z * saturate( ( low - g_vR2FogHeight.x ) * g_vR2FogHeight.z );
+	float endDensity = g_vR2FogDensity.x + g_vR2FogDensity.z * saturate( ( high - g_vR2FogHeight.x ) * g_vR2FogHeight.z );
+	float2 fractions = saturate( ( g_vR2FogHeight.xy - low ) * inverseDelta );
+	float bottomLength = distanceInFog * fractions.x;
+	float transitionLength = distanceInFog * fractions.y - bottomLength;
+	float topLength = distanceInFog * ( 1.0 - fractions.y );
+	float opticalDepth = g_vR2FogDensity.x * bottomLength + g_vR2FogDensity.y * topLength
+		+ ( startDensity + endDensity ) * 0.5 * transitionLength;
+	return float4( color, ( 1.0 - exp2( -max( opticalDepth, 0.0 ) ) ) * g_vR2FogDensity.w );
+}
+
+float3 R2ApplyHeightFog( float3 color, float3 position, bool additive = false )
+{
+	float4 fog = R2ComputeHeightFog( position, g_vCameraPositionWs );
+	return lerp( color, additive ? float3( 0.0, 0.0, 0.0 ) : fog.rgb, fog.a );
+}
+
+// Specular-gloss shading for Titanfall 2 surfaces: preserves authored _spc F0 on dielectrics (instead of forcing 0.04),
+// multiplies reflections by _cav (cavity), and swaps in the baked lightmap diffuse when S_LIGHTMAP is enabled.
+float4 ShadeR2( PixelInput i, Material m, float3 specular, float cavity, float3 indirect, float emissiveAlpha )
 {
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
@@ -242,26 +282,66 @@ float4 ShadeLightmapped( PixelInput i, Material m, float3 indirect )
 
 	LightingTerms_t lighting = InitLightingTerms();
 	CombinerInput f = ShadingModelStandard::MaterialToCombinerInput( m );
+	f.vDiffuseColor = m.Albedo;
+	f.vSpecularColor = saturate( specular );
 	ComputeDirectLighting( lighting, f );
 	CalculateIndirectLighting( lighting, f );
-	lighting.vIndirectDiffuse = indirect;
+	#if S_LIGHTMAP
+		lighting.vIndirectDiffuse = indirect;
+	#endif
 
 	float3 diffuseAO = CalculateDiffuseAmbientOcclusion( f, lighting );
 	lighting.vIndirectDiffuse *= diffuseAO;
 	lighting.vDiffuse *= lerp( 1.0, diffuseAO, f.flAmbientOcclusionDirectDiffuse );
 	float3 specularAO = CalculateSpecularAmbientOcclusion( f, lighting );
-	lighting.vIndirectSpecular *= specularAO;
-	lighting.vSpecular *= lerp( 1.0, specularAO, f.flAmbientOcclusionDirectSpecular );
-	float4 color = float4( ( lighting.vDiffuse + lighting.vIndirectDiffuse ) * f.vDiffuseColor + f.vEmissive
-		+ lighting.vSpecular + lighting.vIndirectSpecular, m.Opacity );
+	lighting.vIndirectSpecular *= specularAO * cavity;
+	lighting.vSpecular *= lerp( 1.0, specularAO, f.flAmbientOcclusionDirectSpecular ) * cavity;
+	float3 diffuse = ( lighting.vDiffuse + lighting.vIndirectDiffuse ) * f.vDiffuseColor;
+	float3 spec = lighting.vSpecular + lighting.vIndirectSpecular;
+	#if S_TRANSLUCENT
+		float3 emitted = f.vEmissive * emissiveAlpha;
+		if ( g_bWireframeMode )
+			return g_vWireframeColor;
+		if ( ToolsVis::WantsToolsVis() )
+		{
+			float4 visColor = float4( diffuse * m.Opacity + emitted + spec, m.Opacity );
+			return ShadingModelStandard::DoToolsVis( visColor, m, lighting );
+		}
+		// Premultiplied (ONE, INV_SRC_ALPHA): diffuse and its fog inscattering scale by opacity,
+		// while emissive (modulated by emissiveAlpha) and glass/screen specular only attenuate by fog transmittance.
+		if ( g_vR2FogDensity.w > 0.0 )
+		{
+			float4 fog = R2ComputeHeightFog( m.WorldPosition, g_vCameraPositionWs );
+			float transmittance = 1.0 - fog.a;
+			diffuse = lerp( diffuse, fog.rgb, fog.a ) * m.Opacity;
+			emitted *= transmittance;
+			spec *= transmittance;
+		}
+		else if ( g_bFogEnabled )
+		{
+			diffuse = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, diffuse ) * m.Opacity;
+			float transmittance = Fog::Transmittance( m.WorldPosition, m.ScreenPosition.xy );
+			emitted *= transmittance;
+			spec *= transmittance;
+		}
+		else
+		{
+			diffuse *= m.Opacity;
+		}
+		return float4( diffuse + emitted + spec, m.Opacity );
+	#else
+		float4 color = float4( diffuse + f.vEmissive + spec, m.Opacity );
 
-	if ( g_bWireframeMode )
-		return g_vWireframeColor;
-	if ( ToolsVis::WantsToolsVis() )
-		return ShadingModelStandard::DoToolsVis( color, m, lighting );
-	if ( g_bFogEnabled )
-		color.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, color.rgb );
-	return color;
+		if ( g_bWireframeMode )
+			return g_vWireframeColor;
+		if ( ToolsVis::WantsToolsVis() )
+			return ShadingModelStandard::DoToolsVis( color, m, lighting );
+		if ( g_vR2FogDensity.w > 0.0 )
+			color.rgb = R2ApplyHeightFog( color.rgb, m.WorldPosition, false );
+		else if ( g_bFogEnabled )
+			color.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, color.rgb );
+		return color;
+	#endif
 }
 
 float g_flUseColorAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
@@ -352,8 +432,8 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	if ( g_flR2VertexTint > 0.5 )
 		color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
 
-	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r
-		* Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r;
+	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r;
+	float cavity = Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r;
 	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.z ) ).rgb
 		* g_vR2EmissiveTint.rgb;
 	if ( g_flR2EmissiveMultiply > 0.5 )
@@ -370,7 +450,8 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 
 	// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera.
 	float3 positionWs = i.vPositionWithOffsetWs.xyz;
-	float3 fromCamera = positionWs - g_vCameraPositionWs;
+	float3 worldPosition = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
+	float3 fromCamera = worldPosition - g_vCameraPositionWs;
 	float cameraDistance = length( fromCamera );
 	if ( g_vR2AlphaEdgeFade.w > 0.5 )
 	{
@@ -388,14 +469,22 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 
 	#if S_ADDITIVE
 		// Godrays, glows and atmosphere cards: unlit, added to the frame, faded by the fog in front of them.
-		float transmittance = g_bFogEnabled ? Fog::Transmittance( positionWs, i.vPositionSs.xy ) : 1.0;
-		return float4( ( color.rgb * opacity + emissive * emissiveAlpha ) * transmittance, 1.0 );
+		float3 addColor = color.rgb * opacity + emissive * emissiveAlpha;
+		if ( g_vR2FogDensity.w > 0.0 )
+			addColor = R2ApplyHeightFog( addColor, worldPosition, true );
+		else if ( g_bFogEnabled )
+			addColor *= Fog::Transmittance( positionWs, i.vPositionSs.xy );
+		return float4( addColor, 1.0 );
 	#endif
 
 	if ( g_flR2Unlit > 0.5 )
 	{
 		// Unlit uber shaders (sky domes, vista and cloud cards): albedo and emissive as they are, fogged, premultiplied.
-		float3 unlit = g_bFogEnabled ? Fog::Apply( positionWs, i.vPositionSs.xy, color.rgb ) : color.rgb;
+		float3 unlit = color.rgb;
+		if ( g_vR2FogDensity.w > 0.0 )
+			unlit = R2ApplyHeightFog( unlit, worldPosition, false );
+		else if ( g_bFogEnabled )
+			unlit = Fog::Apply( positionWs, i.vPositionSs.xy, unlit );
 		#if S_TRANSLUCENT
 			return float4( unlit * opacity + emissive * emissiveAlpha, opacity );
 		#else
@@ -403,40 +492,27 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		#endif
 	}
 
-	// Specular/gloss to metal/roughness: a spec/gloss metal has bright specular over a dark albedo. Requiring both
-	// keeps moderately shiny dielectrics (foliage, paint) out of the metal path.
-	float albedoLuminance = dot( color.rgb, float3( 0.2126, 0.7152, 0.0722 ) );
-	float metalness = saturate( ( max( specular.r, max( specular.g, specular.b ) ) - 0.25 ) / 0.35 ) * saturate( 1.5 - 3.0 * albedoLuminance );
-
 	Material m = Material::Init();
-	m.Albedo = lerp( color.rgb, specular, metalness );
+	m.Albedo = color.rgb;
 	m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
 	m.Roughness = saturate( 1.0 - gloss );
-	m.Metalness = metalness;
+	m.Metalness = saturate( max( specular.r, max( specular.g, specular.b ) ) );
 	m.AmbientOcclusion = occlusion;
 	m.Emission = emissive;
 
+	float3 indirect = 0.0;
 	#if S_LIGHTMAP
 		float4 baked = Tex2DS( g_tLightmapColor, g_sLightmapSampler, i.vR2LightmapUv );
 		float3 direction = Tex2DS( g_tLightmapDirection, g_sLightmapSampler, i.vR2LightmapUv ).rgb * 2.007874 - 1.0;
-		float3 indirect = baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( m.Normal, normalize( i.vNormalWs ) ) )
-			+ g_vSkyLightColor * SkyVisibility( m.Normal, direction );
+		indirect = ( baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( m.Normal, normalize( i.vNormalWs ) ) )
+			+ g_vSkyLightColor * SkyVisibility( m.Normal, direction ) ) * g_flLightmapScale;
 		float3 lightingWs = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
-		m.Emission += m.Albedo * ( 1.0 - metalness ) * RealTimeLights( lightingWs, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
+		m.Emission += m.Albedo * RealTimeLights( lightingWs, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
 	#endif
 	m.Opacity = opacity;
 	m.Transmission = 0;
 	m.TextureCoords = colorUv;
 
-	#if S_LIGHTMAP
-		// The baked lighting replaces the engine's ambient term; the sun stays a dynamic light.
-		float4 shaded = ShadeLightmapped( i, m, indirect * g_flLightmapScale );
-	#else
-		float4 shaded = ShadingModelStandard::Shade( i, m );
-	#endif
-	#if S_TRANSLUCENT
-		shaded.rgb *= shaded.a;
-	#endif
-	return shaded;
+	return ShadeR2( i, m, specular, cavity, indirect, emissiveAlpha );
 }
 #endif
