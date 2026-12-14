@@ -15,6 +15,12 @@ partial class RespawnMapLoader
 		return MapClipRules.IsClip( channels ) || (channels == MapClipRules.Channels.None && (contents & BspContents.TitanClip) != 0);
 	}
 
+	// Non-solid, non-titanclip, non-fluid CM groups (e.g. BlockLos foliage sight volumes: 13,930 hulls on mp_homestead)
+	// participate in no engine collision or fluid queries and add multi-millisecond Physics.NativeStep broadphase cost.
+	private static bool HasActiveCollisionGroup( uint contents ) =>
+		MapClipRules.Classify( contents ) != MapClipRules.Channels.None
+		|| (contents & (BspContents.TitanClip | BspContents.FluidMask)) != 0;
+
 	private void BuildWorldCollision( RespawnBsp bsp, GameObject world, IReadOnlyDictionary<uint, RespawnWorldCollision.Group> groups )
 	{
 		if ( groups.Keys.Any( NeedsClipRules ) )
@@ -32,7 +38,7 @@ partial class RespawnMapLoader
 
 		foreach ( var (contents, group) in groups )
 		{
-			if ( contents == 0 ) continue; // CONTENTS_EMPTY participates in no queries.
+			if ( contents == 0 || !HasActiveCollisionGroup( contents ) ) continue;
 			if ( group.BrushHulls.Count == 0 && group.TricollTriangles.Count == 0 ) continue;
 			var resourceName = $"source1/{Host.Ident}/{path}/world_cm_{contents:x8}.vphys";
 			_worldPhysics.Add( AddWorldCollisionGroup( world, resourceName, contents, group, ResolveTexDataSurface ) );
