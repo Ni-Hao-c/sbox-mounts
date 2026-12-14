@@ -32,8 +32,12 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 
 	[Property] public List<ChunkBatch> Batches { get; set; } = [];
 
+	private const float CameraMoveThresholdSq = 256f;
+
 	private readonly List<RuntimeBatch> _runtime = [];
 	private readonly List<int> _cullableIndices = [];
+	private Vector3 _lastCameraLocal;
+	private bool _hasCameraSample;
 
 	protected override void OnEnabled()
 	{
@@ -95,6 +99,11 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 		}
 
 		var cameraLocal = WorldTransform.PointToLocal( camera.WorldPosition );
+		if ( _hasCameraSample && (cameraLocal - _lastCameraLocal).LengthSquared < CameraMoveThresholdSq )
+			return;
+		_lastCameraLocal = cameraLocal;
+		_hasCameraSample = true;
+
 		for ( var c = 0; c < _cullableIndices.Count; c++ )
 		{
 			var i = _cullableIndices[c];
@@ -111,6 +120,7 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 
 	private void ShowAll()
 	{
+		_hasCameraSample = false;
 		for ( var i = 0; i < _runtime.Count; i++ )
 		{
 			var entry = _runtime[i];
@@ -130,6 +140,7 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 
 		_runtime.Clear();
 		_cullableIndices.Clear();
+		_hasCameraSample = false;
 	}
 
 	private static float DistanceSquaredToBox( Vector3 point, Vector3 mins, Vector3 maxs )

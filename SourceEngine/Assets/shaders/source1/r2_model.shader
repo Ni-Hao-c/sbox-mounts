@@ -379,6 +379,9 @@ float g_flR2LayerBlendRamp < Default( 0.0 ); >;
 float g_flR2VertexTint < Default( 0.0 ); >;
 float g_flR2VertexAlpha < Default( 0.0 ); >;
 float g_flR2HasUvTransform < Default( 1.0 ); >;
+float g_flR2HasNormal < Default( 1.0 ); >;
+float g_flR2HasGloss < Default( 1.0 ); >;
+float g_flR2HasSpecular < Default( 1.0 ); >;
 float g_flR2HasOpacity < Default( 1.0 ); >;
 float g_flR2HasEmissive < Default( 1.0 ); >;
 float g_flR2HasOcclusion < Default( 1.0 ); >;
@@ -447,9 +450,13 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		opacity *= Tex2DS( g_tOpacity, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
-		color = Tex2DS( g_tColor, g_sSampler, colorUv );
-		colorSampled = true;
-		opacity *= color.a;
+		#if S_MODE_DEPTH
+			opacity *= Tex2DS( g_tColor, g_sAuxSampler, colorUv ).a;
+		#else
+			color = Tex2DS( g_tColor, g_sSampler, colorUv );
+			colorSampled = true;
+			opacity *= color.a;
+		#endif
 	}
 	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
 		if ( g_flR2VertexAlpha > 0.5 )
@@ -557,19 +564,21 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		#endif
 	}
 
-	float2 xy = Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0;
-	float gloss = Tex2DS( g_tGloss, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r;
-	float3 specular = Tex2DS( g_tSpecular, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.w ) ).rgb;
+	float2 xy = g_flR2HasNormal > 0.5 ? Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0 : float2( 0.0, 0.0 );
+	float gloss = g_flR2HasGloss > 0.5 ? Tex2DS( g_tGloss, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r : 0.3;
+	float3 specular = g_flR2HasSpecular > 0.5 ? Tex2DS( g_tSpecular, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.w ) ).rgb : float3( 0.04, 0.04, 0.04 );
+	bool hasNormal = g_flR2HasNormal > 0.5;
 	if ( g_flR2Layered > 0.5 )
 	{
 		float3 color2 = Tex2DS( g_tColor2, g_sSampler, uv ).rgb;
 		float2 xy2 = Tex2DS( g_tNormal2, g_sSampler, uv ).rg * 2.0 - 1.0;
-		float gloss2 = Tex2DS( g_tGloss2, g_sSampler, uv ).r;
-		float3 specular2 = Tex2DS( g_tSpecular2, g_sSampler, uv ).rgb;
+		float gloss2 = Tex2DS( g_tGloss2, g_sAuxSampler, uv ).r;
+		float3 specular2 = Tex2DS( g_tSpecular2, g_sAuxSampler, uv ).rgb;
 		color.rgb = lerp( color.rgb, color2, layerWeight );
 		xy = lerp( xy, xy2, layerWeight );
 		gloss = lerp( gloss, gloss2, layerWeight );
 		specular = lerp( specular, specular2, layerWeight );
+		hasNormal = true;
 	}
 	color.rgb *= g_vR2AlbedoTint.rgb;
 	if ( g_flR2VertexTint > 0.5 )
@@ -578,7 +587,9 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	float cavity = g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r : 1.0;
 	Material m = Material::Init();
 	m.Albedo = color.rgb;
-	m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+	m.Normal = hasNormal
+		? TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs )
+		: normalize( i.vNormalWs );
 	m.Roughness = saturate( 1.0 - gloss );
 	m.Metalness = saturate( max( specular.r, max( specular.g, specular.b ) ) );
 	m.AmbientOcclusion = occlusion;

@@ -886,6 +886,9 @@ internal sealed partial class RespawnAssets
 				material.Set( attribute, Texture.White );
 		if ( boundSlots.ContainsKey( "g_tEmissiveMultiply" ) )
 			material.Set( "g_flR2EmissiveMultiply", 1f );
+		material.Set( "g_flR2HasNormal", boundSlots.ContainsKey( "g_tNormal" ) ? 1f : 0f );
+		material.Set( "g_flR2HasGloss", boundSlots.ContainsKey( "g_tGloss" ) ? 1f : 0f );
+		material.Set( "g_flR2HasSpecular", boundSlots.ContainsKey( "g_tSpecular" ) ? 1f : 0f );
 		material.Set( "g_flR2HasOpacity", boundSlots.ContainsKey( "g_tOpacity" ) ? 1f : 0f );
 		material.Set( "g_flR2HasEmissive", boundSlots.ContainsKey( "g_tEmissive" ) ? 1f : 0f );
 		material.Set( "g_flR2HasOcclusion", boundSlots.ContainsKey( "g_tOcclusion" ) ? 1f : 0f );

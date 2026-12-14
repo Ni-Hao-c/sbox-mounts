@@ -1254,11 +1254,11 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private const byte SolidNone = 0;
 	private const byte StaticPropNoShadow = 0x10;
 	private const int MinInstancedPropsPerModel = 2;
-	private const float MinShadowCastingPropSize = 96f;
+	private const float MinShadowCastingPropSize = 128f;
 	private const float PropInstanceChunkSize = 2048f;
-	private const float DrawDistanceBucketStep = 500f;
+	private const float DrawDistanceBucketStep = 1000f;
 	private const float DefaultGrassMaxDrawDistance = 2200f;
-	private const float MaxCullableDrawDistance = 32768f;
+	private const float MaxCullableDrawDistance = 4500f;
 
 	private readonly record struct ChunkKey( int Model, bool CastShadows, int MaxDrawDistBucket, int CellX, int CellY );
 
@@ -1319,7 +1319,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					loadedInstanced[prop.Model] = instancedModel = LoadInstancedModel( names[prop.Model], includePhysics: true );
 				if ( instancedModel is not null )
 				{
-					var propShadows = castShadows && !IsGrassModel( names[prop.Model] ) && ShouldPropCastShadows( instancedModel, scale );
+					var propShadows = castShadows && !IsGroundFoliageModel( names[prop.Model] ) && ShouldPropCastShadows( instancedModel, scale );
 					AddInstancedProp( chunks, prop, names[prop.Model], instancedModel, scale, propShadows );
 					if ( prop.SolidType != SolidNone && HasStaticPropCollision( prop ) )
 					{
@@ -1400,6 +1400,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private static bool IsGrassModel( string modelPath ) =>
 		modelPath.StartsWith( "models/foliage/grass", StringComparison.OrdinalIgnoreCase )
 		|| modelPath.StartsWith( "models/foliage/plant_grass", StringComparison.OrdinalIgnoreCase );
+
+	private static bool IsGroundFoliageModel( string modelPath ) =>
+		IsGrassModel( modelPath )
+		|| modelPath.StartsWith( "models/foliage/bush", StringComparison.OrdinalIgnoreCase )
+		|| modelPath.StartsWith( "models/foliage/plant_", StringComparison.OrdinalIgnoreCase )
+		|| modelPath.StartsWith( "models/foliage/fern", StringComparison.OrdinalIgnoreCase );
 
 	private static int QuantizeDrawDistance( float fadeMaxDist, string modelPath )
 	{
