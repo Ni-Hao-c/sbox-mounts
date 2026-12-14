@@ -59,6 +59,11 @@ StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
 StaticCombo( S_R2_VERTEX_COLOR, F_R2_VERTEX_COLOR, Sys( ALL ) );
 StaticCombo( S_R2_HIDDEN, F_R2_HIDDEN, Sys( ALL ) );
 
+ComboRule( Requires0( S_ALPHA_TEST, S_TRANSLUCENT ) );
+ComboRule( Requires0( S_ALPHA_TEST, S_ADDITIVE ) );
+ComboRule( Requires0( S_R2_HIDDEN, S_ALPHA_TEST ) );
+ComboRule( Requires0( S_R2_HIDDEN, S_LIGHTMAP ) );
+
 #if S_ADDITIVE
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
@@ -271,10 +276,12 @@ float4 ShadeR2( PixelInput i, Material m, float3 specular, float cavity, float3 
 		}
 	#endif
 
-	#ifdef SBOX_PASS_SLANGH
-		if ( !DepthNormals::WantsDepthNormals() )
+	#if !S_ALPHA_TEST
+		#ifdef SBOX_PASS_SLANGH
+			if ( !DepthNormals::WantsDepthNormals() )
+		#endif
+		Decals::Apply( m.WorldPosition, m );
 	#endif
-	Decals::Apply( m.WorldPosition, m );
 	AdjustAlphaToCoverage( m );
 	if ( DepthNormals::WantsDepthNormals() )
 		return DepthNormals::Output( m.Normal, m.Roughness, m.Opacity );
@@ -370,6 +377,12 @@ float g_flR2LayeredOpacity < Default( 0.0 ); >;
 float g_flR2LayerBlendRamp < Default( 0.0 ); >;
 float g_flR2VertexTint < Default( 0.0 ); >;
 float g_flR2VertexAlpha < Default( 0.0 ); >;
+float g_flR2HasUvTransform < Default( 1.0 ); >;
+float g_flR2HasOpacity < Default( 1.0 ); >;
+float g_flR2HasEmissive < Default( 1.0 ); >;
+float g_flR2HasOcclusion < Default( 1.0 ); >;
+float g_flR2HasCavity < Default( 1.0 ); >;
+float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 
 float2 R2TransformUv( float2 meshUv, float4 rotScale, float3 translate )
 {
@@ -379,6 +392,8 @@ float2 R2TransformUv( float2 meshUv, float4 rotScale, float3 translate )
 
 float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 {
+	if ( g_flR2HasUvTransform < 0.5 )
+		return meshUv;
 	if ( channel < -0.5 )
 		return fallbackUv;
 	if ( channel < 0.5 )
@@ -398,7 +413,7 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 #else
 	// Per-texture UV selectors (UV<n><digits> in the shader set name): UV0 is the mesh UV, UV1..3 are independent transforms.
 	float2 meshUv = i.vTextureCoords.xy;
-	float2 uv = R2TransformUv( meshUv, g_vR2UvRotScale, g_vR2UvTranslate );
+	float2 uv = g_flR2HasUvTransform > 0.5 ? R2TransformUv( meshUv, g_vR2UvRotScale, g_vR2UvTranslate ) : meshUv;
 
 	#if S_MODE_DEPTH && !S_ALPHA_TEST
 		if ( DepthNormals::WantsDepthNormals() )
@@ -426,7 +441,9 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	float2 colorUv = R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.x );
 	float4 color = float4( 1.0, 1.0, 1.0, 1.0 );
 	bool colorSampled = false;
-	float opacity = Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r * g_vR2AlbedoTint.a;
+	float opacity = g_vR2AlbedoTint.a;
+	if ( g_flR2HasOpacity > 0.5 )
+		opacity *= Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
 		color = Tex2DS( g_tColor, g_sSampler, colorUv );
@@ -494,10 +511,14 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		float layerMask = Tex2DS( g_tLayerBlend, g_sSampler, uv ).r;
 		layerWeight = saturate( ( g_flR2LayerBlendRamp + 1.0 ) * vertexColor.a + g_flR2LayerBlendRamp * ( layerMask - 1.0 ) );
 	}
-	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.z ) ).rgb
-		* g_vR2EmissiveTint.rgb;
-	if ( g_flR2EmissiveMultiply > 0.5 )
-		emissive *= Tex2DS( g_tEmissiveMultiply, g_sSampler, R2SampleUv( meshUv, uv, g_flR2EmissiveMultiplyUvChannel ) ).rgb;
+	float3 emissive = 0.0;
+	if ( g_flR2HasEmissive > 0.5 )
+	{
+		emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.z ) ).rgb
+			* g_vR2EmissiveTint.rgb;
+		if ( g_flR2EmissiveMultiply > 0.5 )
+			emissive *= Tex2DS( g_tEmissiveMultiply, g_sSampler, R2SampleUv( meshUv, uv, g_flR2EmissiveMultiplyUvChannel ) ).rgb;
+	}
 
 	// Emissive unaffected by alpha unless the material asks for it (c_useAlphaModulateEmissive).
 	float emissiveAlpha = g_vR2EmissiveTint.w > 0.5 ? opacity : 1.0;
@@ -552,8 +573,8 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	color.rgb *= g_vR2AlbedoTint.rgb;
 	if ( g_flR2VertexTint > 0.5 )
 		color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
-	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r;
-	float cavity = Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r;
+	float occlusion = g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r : 1.0;
+	float cavity = g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r : 1.0;
 	Material m = Material::Init();
 	m.Albedo = color.rgb;
 	m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
@@ -568,8 +589,11 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		float3 direction = Tex2DS( g_tLightmapDirection, g_sLightmapSampler, i.vR2LightmapUv ).rgb * 2.007874 - 1.0;
 		indirect = ( baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( m.Normal, normalize( i.vNormalWs ) ) )
 			+ g_vSkyLightColor * SkyVisibility( m.Normal, direction ) ) * g_flLightmapScale;
-		float3 lightingWs = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
-		m.Emission += m.Albedo * RealTimeLights( lightingWs, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
+		if ( g_flR2HasRealTimeLights > 0.5 )
+		{
+			float3 lightingWs = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
+			m.Emission += m.Albedo * RealTimeLights( lightingWs, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
+		}
 	#endif
 	m.Opacity = opacity;
 	m.Transmission = 0;

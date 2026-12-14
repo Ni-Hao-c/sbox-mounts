@@ -132,6 +132,20 @@ internal sealed partial class SourceModelBuilder( SourceGameMount mount, string 
 
 		if ( unskinned )
 		{
+			if ( physics != null )
+			{
+				try
+				{
+					var nullBones = new string[mdl.BoneCount];
+					var rigidPlan = PreparePhysics( physics, mdl, boneTransforms, nullBones, bindHeading, rebound: mdl.IsRespawn && referencePose is not null );
+					if ( rigidPlan != null && rigidPlan.Joints.Length == 0 )
+						AddPhysics( builder, physics, rigidPlan );
+				}
+				catch ( InvalidDataException e )
+				{
+					Log.Trace( $"{FullPath}: rigid physics was not imported: {e.Message}" );
+				}
+			}
 			builder.WithViewBounds( viewBounds );
 			return builder.Create();
 		}

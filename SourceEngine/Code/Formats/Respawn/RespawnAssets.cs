@@ -902,6 +902,11 @@ internal sealed partial class RespawnAssets
 				material.Set( attribute, Texture.White );
 		if ( boundSlots.ContainsKey( "g_tEmissiveMultiply" ) )
 			material.Set( "g_flR2EmissiveMultiply", 1f );
+		material.Set( "g_flR2HasOpacity", boundSlots.ContainsKey( "g_tOpacity" ) ? 1f : 0f );
+		material.Set( "g_flR2HasEmissive", boundSlots.ContainsKey( "g_tEmissive" ) ? 1f : 0f );
+		material.Set( "g_flR2HasOcclusion", boundSlots.ContainsKey( "g_tOcclusion" ) ? 1f : 0f );
+		material.Set( "g_flR2HasCavity", boundSlots.ContainsKey( "g_tCavity" ) ? 1f : 0f );
+		material.Set( "g_flR2HasUvTransform", 0f );
 		TrackMaterialTextures( material, boundTextures.ToArray() );
 		ApplyRenderState( material, guid, boundSlots.ContainsKey( "g_tOpacity" ) );
 		ApplyShaderFeatures( material, guid, shaderSetName, features, rawHandles, boundSlots );
@@ -1132,6 +1137,7 @@ internal sealed partial class RespawnAssets
 			if ( !hasPrefix && isIdentity )
 				return;
 			var animated = features.Any( f => f.StartsWith( prefix ) && f.Contains( 'a' ) );
+			material.Set( "g_flR2HasUvTransform", 1f );
 			material.Set( rotScaleAttr, rotScale );
 			material.Set( translateAttr, new Vector3( tx, ty, animated ? 1 : 0 ) );
 		}

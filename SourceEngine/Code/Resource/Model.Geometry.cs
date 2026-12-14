@@ -18,6 +18,14 @@ internal sealed partial class SourceModelBuilder
 			builder.WithLodDistance( lod, vtx.GetLodSwitchPoint( lod ) );
 			AddLodGeometry( builder, mdl, vtx, materials, viewBounds, bodyGroupNames, flexNames, lod, boneBounds, skinTransforms, lighting, surfaces, unskinned );
 		}
+		// ModelBuilder defaults unused slots 0..7 to 0, 50, ..., 350; push unused slots past any authored
+		// switchPoint so coarse LODs above 200 (e.g. tree LOD3 at 320) are never shadowed by empty slots.
+		if ( vtx.RenderLodCount > 0 )
+		{
+			const int MaxModelLods = 8;
+			for ( var lod = vtx.RenderLodCount; lod < MaxModelLods; lod++ )
+				builder.WithLodDistance( lod, 1e9f );
+		}
 		if ( surfaces?.Count > 0 )
 		{
 			builder.WithData( surfaces.OrderBy( entry => entry.Key ).Select( entry =>

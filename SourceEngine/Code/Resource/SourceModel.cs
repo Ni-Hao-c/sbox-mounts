@@ -16,9 +16,9 @@ internal sealed class SourceModel( SourceGameMount mount, string path, (MdlFile 
 		return new SourceModelBuilder( mount, path, mirrored ).BuildModel( Source.Mdl, Source.Vtx, Source.Physics, name, bindPose, animations: animations, bindHeading: bindPose is null ? bindHeading : null );
 	}
 
-	/// <summary>Builds a rigid (unskinned, zero-bone) mesh-only model suitable for <see cref="SceneModelInstances"/> GPU instancing.</summary>
-	internal Model BuildRigid( string name ) =>
-		new SourceModelBuilder( mount, path ).BuildModel( Source.Mdl, Source.Vtx, physics: null, name, ReferencePose,
+	/// <summary>Builds a rigid (unskinned, zero-bone) model suitable for <see cref="SceneModelInstances"/> GPU instancing.</summary>
+	internal Model BuildRigid( string name, bool includePhysics = false ) =>
+		new SourceModelBuilder( mount, path ).BuildModel( Source.Mdl, Source.Vtx, includePhysics ? Source.Physics : null, name, ReferencePose,
 			bindHeading: ReferencePose is null ? bindHeading : null, unskinned: true );
 
 	internal Model BuildStaticProp( string contentRoot, int index, uint flags, bool hdr, bool diskLighting,
