@@ -256,6 +256,9 @@ float3 g_vR2AlphaDistanceFade < Default3( 0.0, 1.0, 0.0 ); >;      // scale, bia
 float4 g_vR2UvRotScale < Default4( 1.0, 0.0, 0.0, 1.0 ); >;        // c_uv1RotScaleX, c_uv1RotScaleY
 float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Translate, 1 when it's a scroll rate
 float g_flR2HasUvTransform < Default( 1.0 ); >;
+float g_flR2HasNormal < Default( 1.0 ); >;
+float g_flR2HasGloss < Default( 1.0 ); >;
+float g_flR2HasSpecular < Default( 1.0 ); >;
 float g_flR2HasOpacity < Default( 1.0 ); >;
 float g_flR2HasEmissive < Default( 1.0 ); >;
 float g_flR2HasOcclusion < Default( 1.0 ); >;
@@ -298,9 +301,13 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 		opacity *= Tex2DS( g_tOpacity, g_sAuxSampler, uv ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
-		color = Tex2DS( g_tColor, g_sSampler, uv );
-		colorSampled = true;
-		opacity *= color.a;
+		#if S_MODE_DEPTH
+			opacity *= Tex2DS( g_tColor, g_sAuxSampler, uv ).a;
+		#else
+			color = Tex2DS( g_tColor, g_sSampler, uv );
+			colorSampled = true;
+			opacity *= color.a;
+		#endif
 	}
 
 	// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera.
@@ -369,9 +376,8 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 		#endif
 	}
 
-	float2 xy = Tex2DS( g_tNormal, g_sSampler, uv ).rg * 2.0 - 1.0;
-	float gloss = Tex2DS( g_tGloss, g_sSampler, uv ).r;
-	float3 specular = Tex2DS( g_tSpecular, g_sSampler, uv ).rgb;
+	float gloss = g_flR2HasGloss > 0.5 ? Tex2DS( g_tGloss, g_sAuxSampler, uv ).r : 0.3;
+	float3 specular = g_flR2HasSpecular > 0.5 ? Tex2DS( g_tSpecular, g_sAuxSampler, uv ).rgb : float3( 0.04, 0.04, 0.04 );
 	float occlusion = ( g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sAuxSampler, uv ).r : 1.0 )
 		* ( g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sAuxSampler, uv ).r : 1.0 );
 
@@ -382,7 +388,15 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 
 	Material m = Material::Init();
 	m.Albedo = lerp( color.rgb, specular, metalness );
-	m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+	if ( g_flR2HasNormal > 0.5 )
+	{
+		float2 xy = Tex2DS( g_tNormal, g_sSampler, uv ).rg * 2.0 - 1.0;
+		m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+	}
+	else
+	{
+		m.Normal = normalize( i.vNormalWs );
+	}
 	m.Roughness = saturate( 1.0 - gloss );
 	m.Metalness = metalness;
 	m.AmbientOcclusion = occlusion;

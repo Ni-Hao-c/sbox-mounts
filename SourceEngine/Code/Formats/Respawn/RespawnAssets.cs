@@ -392,6 +392,9 @@ internal sealed partial class RespawnAssets
 		foreach ( var attribute in new[] { "g_tColor", "g_tOcclusion", "g_tCavity", "g_tOpacity" } )
 			if ( !bound.Contains( attribute ) )
 				material.Set( attribute, Texture.White );
+		material.Set( "g_flR2HasNormal", bound.Contains( "g_tNormal" ) ? 1f : 0f );
+		material.Set( "g_flR2HasGloss", bound.Contains( "g_tGloss" ) ? 1f : 0f );
+		material.Set( "g_flR2HasSpecular", bound.Contains( "g_tSpecular" ) ? 1f : 0f );
 		material.Set( "g_flR2HasOpacity", bound.Contains( "g_tOpacity" ) ? 1f : 0f );
 		material.Set( "g_flR2HasEmissive", bound.Contains( "g_tEmissive" ) ? 1f : 0f );
 		material.Set( "g_flR2HasOcclusion", bound.Contains( "g_tOcclusion" ) ? 1f : 0f );
