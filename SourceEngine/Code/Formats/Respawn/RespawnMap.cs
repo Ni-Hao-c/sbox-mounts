@@ -469,8 +469,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				world.AddComponent<RespawnSkyboxProjection>();
 				world.AddComponent<RespawnSkyboxFog>().Configure( ResolveSkyboxFog( entities, bspModels, sky.Value ) );
 			}
+			var sunEntity = FindEnvironment( entities );
 			var worldLights = bsp.WorldLights();
-			var skyColor = SkyColor( worldLights );
+			var skyColor = SkyColor( worldLights, sunEntity );
 			// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
 			var lightData = worldLights.Length > 0 ? CreateWorldLightTexture( worldLights ) : null;
 			var models = BuildModels( bsp, skyColor, worldLights, lightData, useRenderMeshCollision, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
@@ -496,7 +497,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 			BuildStaticProps( staticProps, world, Keep );
 			var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
-			BuildEntities( entities, models, worldLights, skyColor, world, Keep );
+			BuildEntities( entities, models, worldLights, sunEntity, skyColor, world, Keep );
 			if ( !skybox )
 			{
 				BuildHeightFog( entities, bspModels, world );
@@ -790,12 +791,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		return new Texture2DBuilder().WithFormat( ImageFormat.RGBA16161616 ).WithSize( width, height ).WithData( data ).WithStaticUsage().Finish();
 	}
 
-	/// <summary>The sky's colour: the brightest sky-ambient world light (maps also have a dim one for their 3D skybox).</summary>
-	private static Vector3 SkyColor( RespawnBsp.WorldLight[] lights ) => lights
-		.Where( light => light.Type == RespawnBsp.SkyAmbientLight )
-		.Select( light => light.Intensity )
-		.DefaultIfEmpty( Vector3.Zero )
-		.MaxBy( intensity => intensity.x + intensity.y + intensity.z );
+	/// <summary>
+	/// The sky's colour from the map's sky-ambient world light matching the chosen light_environment,
+	/// falling back to the brightest sky-ambient light when no entity match is available.
+	/// </summary>
+	private static Vector3 SkyColor( RespawnBsp.WorldLight[] lights, Dictionary<string, string> environment )
+	{
+		var skyLights = lights.Where( light => light.Type == RespawnBsp.SkyAmbientLight ).ToArray();
+		if ( skyLights.Length == 0 )
+			return Vector3.Zero;
+		if ( environment is not null )
+		{
+			if ( environment.ContainsKey( "origin" ) )
+			{
+				var origin = ParseVector( environment.GetValueOrDefault( "origin" ) );
+				var nearest = skyLights.MinBy( light => light.Origin.DistanceSquared( origin ) );
+				if ( nearest.Origin.DistanceSquared( origin ) <= 4f )
+					return nearest.Intensity;
+			}
+			var index = LightEnvironmentIndex( environment );
+			if ( index >= 0 && index < skyLights.Length )
+				return skyLights[index].Intensity;
+		}
+		return skyLights.MaxBy( light => light.Intensity.x + light.Intensity.y + light.Intensity.z ).Intensity;
+	}
 
 	private static void ComputeTangents( Span<Vertex> vertices, List<int> indices )
 	{
@@ -968,16 +987,33 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	// and baked lightmap alike onto s&box intensities so their balance is kept.
 	private const float LightScale = 0.5f;
 
-	/// <summary>
-	/// Maps carry two light_environments: a dim one lighting the 3D skybox and the real sun. The sun is the brighter.
-	/// </summary>
-	private static Dictionary<string, string> FindEnvironment( List<Dictionary<string, string>> entities ) => entities
-		.Where( e => e.GetValueOrDefault( "classname" ) == "light_environment" )
-		.MaxBy( e => ParseColor( e.GetValueOrDefault( "_light" ), 1 ) is var c ? c.r + c.g + c.b : 0 );
+	private static int LightEnvironmentIndex( Dictionary<string, string> entity ) =>
+		entity.TryGetValue( "lightEnvironmentIndex", out var text )
+		&& int.TryParse( text.AsSpan().TrimStart( '*' ), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var index )
+			? index : -1;
 
-	private void BuildEntities( List<Dictionary<string, string>> entities, Model[] models, RespawnBsp.WorldLight[] worldLights, Vector3 skyColor, GameObject world, Func<Vector3, bool> keep )
+	/// <summary>
+	/// Maps can carry multiple light_environments, with local rooms (such as MP intro pods or SP areas) scoped by
+	/// light_environment_volume entities referencing their lightEnvironmentIndex. Prefer an unscoped default over any
+	/// volume-bound light so darker levels (such as mp_wargames) do not inherit a brighter intro pod sun.
+	/// </summary>
+	private static Dictionary<string, string> FindEnvironment( List<Dictionary<string, string>> entities )
 	{
-		var sunEntity = FindEnvironment( entities );
+		var localIndices = entities
+			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "light_environment_volume", StringComparison.OrdinalIgnoreCase ) )
+			.Select( LightEnvironmentIndex )
+			.Where( index => index >= 0 )
+			.ToHashSet();
+		var lights = entities
+			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "light_environment", StringComparison.OrdinalIgnoreCase ) )
+			.ToList();
+		var defaults = lights.Where( e => !localIndices.Contains( LightEnvironmentIndex( e ) ) ).ToList();
+		var candidates = defaults.Count > 0 ? defaults : lights;
+		return candidates.MaxBy( e => ParseColor( e.GetValueOrDefault( "_light" ), 1 ) is var c ? c.r + c.g + c.b : 0 );
+	}
+
+	private void BuildEntities( List<Dictionary<string, string>> entities, Model[] models, RespawnBsp.WorldLight[] worldLights, Dictionary<string, string> sunEntity, Vector3 skyColor, GameObject world, Func<Vector3, bool> keep )
+	{
 		var sun = new GameObject( true, "light_environment" ) { Parent = world };
 		var angles = ParseVector( sunEntity?.GetValueOrDefault( "angles" ) );
 		sun.WorldRotation = sunEntity is null ? Rotation.From( 50, 135, 0 ) : new Angles( angles.x, angles.y, 0 ).ToRotation();
