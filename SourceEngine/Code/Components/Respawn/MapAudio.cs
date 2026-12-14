@@ -1,0 +1,276 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+
+namespace Source1;
+
+/// <summary>
+/// Drives Titanfall 2 map ambience from <c>ambient_generic</c> point emitters and <c>trigger_soundscape</c>
+/// zones using <see cref="R2.MilesPlayer"/>. Configuration is stored in serialized <see cref="PropertyAttribute"/>
+/// payloads so it survives <see cref="SceneFile"/> serialization.
+/// </summary>
+[Hide]
+public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
+{
+	private const float RefreshInterval = 0.25f;
+	private const int MaxActiveEmitters = 12;
+	private const int MaxStartsPerRefresh = 2;
+	private const float HysteresisScale = 1.1f;
+	private const float EmitterStopFade = 0.5f;
+	private const float SoundscapeStopFade = 1.0f;
+	private const float SoundscapeVolumeScale = 0.6f;
+
+	public readonly record struct Emitter( string SoundName, Vector3 Position, float Radius, float Volume );
+	public readonly record struct SoundscapeZone( string SoundName, Vector3 Position, float Radius );
+
+	private sealed record SerializedEmitter( string SoundName, float X, float Y, float Z, float Radius, float Volume );
+	private sealed record SerializedZone( string SoundName, float X, float Y, float Z, float Radius );
+
+	private sealed class EmitterState
+	{
+		public Emitter Definition;
+		public float PlayDistanceSquared;
+		public float StopDistanceSquared;
+		public GameObject Anchor;
+		public R2.MilesPlayer.Voices Voices;
+		public bool Keep;
+		public bool IsPlaying => Anchor.IsValid() && Voices is { Stopped: false };
+	}
+
+	private sealed class ZoneState
+	{
+		public SoundscapeZone Definition;
+		public float RadiusSquared;
+	}
+
+	[Property, Hide] public string EncodedEmitters { get; set; }
+	[Property, Hide] public string EncodedZones { get; set; }
+
+	private readonly List<EmitterState> _emitters = [];
+	private readonly List<ZoneState> _zones = [];
+	private readonly List<(EmitterState State, float DistanceSquared)> _candidates = [];
+
+	private RealTimeSince _sinceRefresh;
+	private string _activeSoundscape;
+	private R2.MilesPlayer.Voices _soundscapeVoices;
+	private bool _restored;
+
+	internal void Configure( IReadOnlyList<Emitter> emitters, IReadOnlyList<SoundscapeZone> zones )
+	{
+		StopAll();
+		_emitters.Clear();
+		_zones.Clear();
+		_restored = false;
+
+		var serializedEmitters = new SerializedEmitter[emitters?.Count ?? 0];
+		for ( var i = 0; i < serializedEmitters.Length; i++ )
+		{
+			var e = emitters[i];
+			serializedEmitters[i] = new SerializedEmitter( e.SoundName, e.Position.x, e.Position.y, e.Position.z, e.Radius, e.Volume );
+		}
+
+		var serializedZones = new SerializedZone[zones?.Count ?? 0];
+		for ( var i = 0; i < serializedZones.Length; i++ )
+		{
+			var z = zones[i];
+			serializedZones[i] = new SerializedZone( z.SoundName, z.Position.x, z.Position.y, z.Position.z, z.Radius );
+		}
+
+		EncodedEmitters = serializedEmitters.Length > 0 ? JsonSerializer.Serialize( serializedEmitters ) : null;
+		EncodedZones = serializedZones.Length > 0 ? JsonSerializer.Serialize( serializedZones ) : null;
+		Restore();
+	}
+
+	protected override void OnEnabled()
+	{
+		Restore();
+		_sinceRefresh = RefreshInterval;
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( Application.IsHeadless || Application.IsDedicatedServer )
+			return;
+
+		if ( !_restored )
+			Restore();
+
+		if ( _emitters.Count == 0 && _zones.Count == 0 )
+			return;
+
+		if ( _sinceRefresh < RefreshInterval )
+			return;
+		_sinceRefresh = 0f;
+
+		if ( R2.MilesPlayer.Bank is null )
+			return;
+
+		var listener = Sound.Listener.Position;
+		UpdateEmitters( listener );
+		UpdateSoundscapes( listener );
+	}
+
+	protected override void OnDisabled() => StopAll();
+
+	protected override void OnDestroy() => StopAll();
+
+	private void Restore()
+	{
+		if ( _restored )
+			return;
+		_restored = true;
+		_emitters.Clear();
+		_zones.Clear();
+
+		if ( !string.IsNullOrEmpty( EncodedEmitters ) )
+		{
+			var decoded = JsonSerializer.Deserialize<SerializedEmitter[]>( EncodedEmitters ) ?? [];
+			foreach ( var item in decoded )
+			{
+				if ( string.IsNullOrWhiteSpace( item.SoundName ) )
+					continue;
+				var radius = item.Radius > 0f && float.IsFinite( item.Radius ) ? item.Radius : 1024f;
+				var volume = Math.Clamp( float.IsFinite( item.Volume ) ? item.Volume : 1f, 0.05f, 1f );
+				var stopRadius = radius * HysteresisScale;
+				_emitters.Add( new EmitterState
+				{
+					Definition = new Emitter( item.SoundName, new Vector3( item.X, item.Y, item.Z ), radius, volume ),
+					PlayDistanceSquared = radius * radius,
+					StopDistanceSquared = stopRadius * stopRadius,
+				} );
+			}
+		}
+
+		if ( !string.IsNullOrEmpty( EncodedZones ) )
+		{
+			var decoded = JsonSerializer.Deserialize<SerializedZone[]>( EncodedZones ) ?? [];
+			foreach ( var item in decoded )
+			{
+				if ( string.IsNullOrWhiteSpace( item.SoundName ) )
+					continue;
+				var radius = item.Radius > 0f && float.IsFinite( item.Radius ) ? item.Radius : 2048f;
+				_zones.Add( new ZoneState
+				{
+					Definition = new SoundscapeZone( item.SoundName, new Vector3( item.X, item.Y, item.Z ), radius ),
+					RadiusSquared = radius * radius,
+				} );
+			}
+		}
+	}
+
+	private void UpdateEmitters( Vector3 listener )
+	{
+		if ( _emitters.Count == 0 )
+			return;
+
+		_candidates.Clear();
+		foreach ( var state in _emitters )
+		{
+			state.Keep = false;
+			var distSq = state.Definition.Position.DistanceSquared( listener );
+			var threshold = state.IsPlaying ? state.StopDistanceSquared : state.PlayDistanceSquared;
+			if ( distSq <= threshold )
+				_candidates.Add( (state, distSq) );
+		}
+
+		_candidates.Sort( static ( a, b ) => a.DistanceSquared.CompareTo( b.DistanceSquared ) );
+		var keepCount = Math.Min( _candidates.Count, MaxActiveEmitters );
+		for ( var i = 0; i < keepCount; i++ )
+			_candidates[i].State.Keep = true;
+
+		var startsRemaining = MaxStartsPerRefresh;
+		for ( var i = 0; i < _emitters.Count; i++ )
+		{
+			var state = _emitters[i];
+			if ( !state.Keep )
+			{
+				if ( state.IsPlaying || state.Anchor.IsValid() || state.Voices is not null )
+					StopEmitter( state );
+				continue;
+			}
+
+			if ( state.IsPlaying || startsRemaining <= 0 )
+				continue;
+
+			startsRemaining--;
+			StartEmitter( state, i );
+		}
+	}
+
+	private void StartEmitter( EmitterState state, int index )
+	{
+		StopEmitter( state );
+		var anchor = new GameObject( GameObject, true, $"r2_ambient_{index}" )
+		{
+			Flags = GameObjectFlags.NotSaved | GameObjectFlags.Hidden,
+			NetworkMode = NetworkMode.Never,
+			WorldPosition = state.Definition.Position,
+		};
+		state.Anchor = anchor;
+		state.Voices = R2.MilesPlayer.Play(
+			state.Definition.SoundName,
+			anchor,
+			world: true,
+			volumeScale: state.Definition.Volume,
+			captions: false );
+	}
+
+	private static void StopEmitter( EmitterState state )
+	{
+		state.Voices?.Stop( EmitterStopFade );
+		state.Voices = null;
+		if ( state.Anchor.IsValid() )
+			state.Anchor.Destroy();
+		state.Anchor = null;
+	}
+
+	private void UpdateSoundscapes( Vector3 listener )
+	{
+		if ( _zones.Count == 0 )
+			return;
+
+		ZoneState bestZone = null;
+		var bestRadius = float.MaxValue;
+		var bestDistSq = float.MaxValue;
+		foreach ( var zone in _zones )
+		{
+			var distSq = zone.Definition.Position.DistanceSquared( listener );
+			if ( distSq > zone.RadiusSquared )
+				continue;
+			if ( zone.Definition.Radius < bestRadius || (zone.Definition.Radius == bestRadius && distSq < bestDistSq) )
+			{
+				bestZone = zone;
+				bestRadius = zone.Definition.Radius;
+				bestDistSq = distSq;
+			}
+		}
+
+		var nextSound = bestZone?.Definition.SoundName;
+		if ( string.Equals( nextSound, _activeSoundscape, StringComparison.OrdinalIgnoreCase ) )
+			return;
+
+		_soundscapeVoices?.Stop( SoundscapeStopFade );
+		_soundscapeVoices = null;
+		_activeSoundscape = nextSound;
+
+		if ( !string.IsNullOrEmpty( nextSound ) )
+		{
+			_soundscapeVoices = R2.MilesPlayer.Play(
+				nextSound,
+				GameObject,
+				world: false,
+				volumeScale: SoundscapeVolumeScale,
+				captions: false );
+		}
+	}
+
+	private void StopAll()
+	{
+		foreach ( var state in _emitters )
+			StopEmitter( state );
+
+		_soundscapeVoices?.Stop( SoundscapeStopFade );
+		_soundscapeVoices = null;
+		_activeSoundscape = null;
+	}
+}

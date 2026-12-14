@@ -1045,11 +1045,80 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				go.AddComponent<ModelCollider>().Model = resource;
 		}
 
+		if ( !skybox )
+			BuildAudio( entities, world, keep );
+
 		if ( !skybox && entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) is "info_spawnpoint_human_start" or "info_spawnpoint_human" or "info_player_start" ) is { } spawn )
 		{
 			var a = ParseVector( spawn.GetValueOrDefault( "angles" ) );
 			new GameObject( true, "spawn" ) { Parent = world, WorldPosition = ParseVector( spawn.GetValueOrDefault( "origin" ) ), WorldRotation = new Angles( 0, a.y, 0 ).ToRotation() }
 				.AddComponent<SpawnPoint>();
 		}
+	}
+
+	private const float DefaultAmbientRadius = 1024f;
+	private const float DefaultSoundscapeRadius = 2048f;
+
+	private void BuildAudio( List<Dictionary<string, string>> entities, GameObject world, Func<Vector3, bool> keep )
+	{
+		var emitters = new List<RespawnMapAudio.Emitter>();
+		var zones = new List<RespawnMapAudio.SoundscapeZone>();
+		IReadOnlyDictionary<string, string> soundscapes = null;
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" );
+			if ( string.IsNullOrEmpty( classname ) || !entity.ContainsKey( "origin" ) )
+				continue;
+
+			var origin = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			if ( !keep( origin ) )
+				continue;
+
+			if ( classname.Equals( "ambient_generic", StringComparison.OrdinalIgnoreCase ) )
+			{
+				var enabled = entity.GetValueOrDefault( "enabled" );
+				if ( enabled is "0" || string.Equals( enabled, "false", StringComparison.OrdinalIgnoreCase ) )
+					continue;
+				var soundName = entity.GetValueOrDefault( "soundName" );
+				if ( string.IsNullOrWhiteSpace( soundName ) )
+					continue;
+
+				var radius = TryParseFloat( entity, "radius", out var parsedRadius ) && parsedRadius > 0f ? parsedRadius : DefaultAmbientRadius;
+				var rawVolume = TryParseFloat( entity, "volume", out var parsedVolume ) ? parsedVolume : 10f;
+				var volume = Math.Clamp( rawVolume / 10f, 0.05f, 1f );
+				emitters.Add( new RespawnMapAudio.Emitter( soundName.Trim(), origin, radius, volume ) );
+			}
+			else if ( classname.Equals( "trigger_soundscape", StringComparison.OrdinalIgnoreCase ) )
+			{
+				var startDisabled = entity.GetValueOrDefault( "StartDisabled" );
+				if ( startDisabled is "1" || string.Equals( startDisabled, "true", StringComparison.OrdinalIgnoreCase ) )
+					continue;
+				var playEvent = entity.GetValueOrDefault( "play_event" );
+				if ( string.IsNullOrWhiteSpace( playEvent ) )
+					continue;
+
+				var radius = TryParseFloat( entity, "triggerNearbyRadius", out var parsedRadius ) && parsedRadius > 0f ? parsedRadius : DefaultSoundscapeRadius;
+				soundscapes ??= RespawnSoundscapes.Load( Mount );
+				var eventName = playEvent.Trim();
+				var soundName = soundscapes.TryGetValue( eventName, out var mapped ) && !string.IsNullOrWhiteSpace( mapped ) ? mapped : eventName;
+				zones.Add( new RespawnMapAudio.SoundscapeZone( soundName, origin, radius ) );
+			}
+		}
+
+		if ( emitters.Count == 0 && zones.Count == 0 )
+			return;
+
+		new GameObject( true, "map_audio" ) { Parent = world }
+			.AddComponent<RespawnMapAudio>()
+			.Configure( emitters, zones );
+	}
+
+	private static bool TryParseFloat( Dictionary<string, string> entity, string key, out float value )
+	{
+		value = 0f;
+		return entity.TryGetValue( key, out var text )
+			&& float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value )
+			&& float.IsFinite( value );
 	}
 }

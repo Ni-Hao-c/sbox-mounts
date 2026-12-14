@@ -264,7 +264,7 @@ internal static class MilesPlayer
 
 	/// <summary>Starts the event's voices on <paramref name="from"/>, those <paramref name="include"/> keeps.</summary>
 	public static Voices Play( string name, GameObject from, bool world, Func<MilesBank.Layer, bool> include = null,
-		IReadOnlyDictionary<string, float> controllers = null )
+		IReadOnlyDictionary<string, float> controllers = null, float volumeScale = 1f, bool captions = true )
 	{
 		var voices = new Voices();
 		if ( string.IsNullOrEmpty( name ) || Bank is not { } bank || Application.IsDedicatedServer || !from.IsValid() ) return voices;
@@ -299,11 +299,12 @@ internal static class MilesPlayer
 		void Start( MilesBank.Layer layer, string source, BinkAudio.Pcm pcm )
 		{
 			var gain = layer.Gain * MilesBank.Layer.Db( Math.Clamp( layer.VolumeDb( Controller ) + Spread( layer.VolumeRandom ), -96, 24 ) );
-			if ( gain <= 0 ) return;
+			var effectiveGain = gain * volumeScale;
+			if ( effectiveGain <= 0 ) return;
 			var pitch = layer.PitchAt( Controller ) * MathF.Pow( 2, Math.Clamp( Spread( layer.PitchRandom ), -40, 40 ) / 12 );
 			var delay = Math.Max( 0, layer.Delay.At( Controller, 0, float.MaxValue ) + Spread( layer.DelayRandom ) ) / 1000;
 			var fade = Math.Max( 0, layer.FadeIn.At( Controller, 0, float.MaxValue ) ) / 1000;
-			var handle = Sound.PlayFile( File( source, pcm, layer.Loop, world ), gain * layer.FalloffAt( distance ), pitch, delay, fade );
+			var handle = Sound.PlayFile( File( source, pcm, layer.Loop, world ), effectiveGain * layer.FalloffAt( distance ), pitch, delay, fade );
 			if ( !handle.IsValid() ) return;
 			handle.Parent = from;
 			handle.FollowParent = true;
@@ -311,9 +312,9 @@ internal static class MilesPlayer
 			// Miles' falloff graph is the attenuation; the engine's would come on top of it.
 			handle.DistanceAttenuation = false;
 			if ( !world ) handle.SpacialBlend = 0;
-			else if ( layer.Falloff is not null ) from.GetOrAddComponent<MilesVoices>().Add( handle, layer, gain );
+			else if ( layer.Falloff is not null ) from.GetOrAddComponent<MilesVoices>().Add( handle, layer, effectiveGain );
 			// Its subtitle, while it's within earshot.
-			if ( !world || layer.FalloffAt( distance ) > 0.05f ) Captions.Show( from, source, delay + pcm.Frames / (float)pcm.SampleRate / pitch );
+			if ( captions && (!world || layer.FalloffAt( distance ) > 0.05f) ) Captions.Show( from, source, delay + pcm.Frames / (float)pcm.SampleRate / pitch );
 			RealTimeUntil? stop = layer.Loops > 1 ? delay + layer.Loops * pcm.Frames / (float)pcm.SampleRate / pitch : null;
 			voices.Add( new Voice( handle, stop ) );
 		}
