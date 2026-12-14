@@ -339,7 +339,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			_ when name.StartsWith( "mp_" ) => $"loadscreens/{name}_lobby",
 			_ => MissionImage( name ),
 		};
-		return image is null ? null : Mount.Assets?.LoadUiImage( image );
+		return (image is null ? null : Mount.Assets?.LoadUiImage( image ))
+			?? (!name.StartsWith( "mp_" ) ? Mount.Assets?.LoadUiImage( $"loadscreens/{name}_lobby" ) : null)
+			?? Mount.Assets?.LoadLoadscreenTexture( name );
 	}
 
 	private string MissionImage( string level )

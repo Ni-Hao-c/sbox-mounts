@@ -189,10 +189,33 @@ public sealed class Mount : SourceGameMount
 		if ( !fs.DirectoryExists( "vpk" ) )
 			return [];
 		// Shared content first so per-map packs never shadow it.
-		return fs.FindFile( "vpk", "english*_dir.vpk" )
+		var retail = fs.FindFile( "vpk", "english*_dir.vpk" )
 			.OrderBy( name => !name.Contains( "mp_common", StringComparison.OrdinalIgnoreCase ) )
 			.ThenBy( name => name, StringComparer.OrdinalIgnoreCase )
 			.Select( name => new ContentSource( fs, $"vpk/{name}", true ) )
 			.ToArray();
+
+		if ( retail.Length == 0 || !NorthstarProfile.Exists( fs ) )
+			return retail;
+
+		// Share the discovered profile between the file and RPak indexes; a broken Northstar profile must not block retail.
+		var profile = new Lazy<NorthstarProfile>( () =>
+		{
+			try { return NorthstarProfile.Read( fs ); }
+			catch ( Exception e ) when ( e is IOException or InvalidDataException )
+			{
+				Log.Warning( $"R2: Northstar profile could not be read; using retail assets only: {e.Message}" );
+				return null;
+			}
+		} );
+		assets = new Lazy<RespawnAssets>( () => new RespawnAssets( fs, "r2", profile.Value?.ModRoots ?? [] ) );
+		return WithOverrides().Concat( retail );
+
+		IEnumerable<ContentSource> WithOverrides()
+		{
+			if ( profile.Value is not { } discovered ) yield break;
+			foreach ( var source in discovered.Files( fs ) )
+				yield return source;
+		}
 	}
 }
