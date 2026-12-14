@@ -51,6 +51,9 @@ internal sealed partial class RespawnAssets
 	/// <summary>A VPK texture by its VMT path, and whether it's a cubemap (VTF flag 0x4000).</summary>
 	private static Texture LoadVpkTexture( string path, Func<string, Stream> open, out bool cube )
 	{
+		const int VtfHeaderReadBytes = 56;
+		const uint EnvmapFlag = 0x4000;
+		const int Bc6hFormat = 66;
 		cube = false;
 		if ( string.IsNullOrWhiteSpace( path ) )
 			return null;
@@ -59,10 +62,78 @@ internal sealed partial class RespawnAssets
 		{
 			if ( stream is null )
 				return null;
-			Span<byte> header = stackalloc byte[24];
+			Span<byte> header = stackalloc byte[VtfHeaderReadBytes];
 			stream.ReadExactly( header );
-			cube = (BinaryPrimitives.ReadUInt32LittleEndian( header[20..] ) & 0x4000) != 0;
+			cube = (BinaryPrimitives.ReadUInt32LittleEndian( header[20..] ) & EnvmapFlag) != 0;
+			var format = BinaryPrimitives.ReadInt32LittleEndian( header[52..] );
+			if ( format == Bc6hFormat && cube )
+			{
+				using var buffer = new MemoryStream();
+				buffer.Write( header );
+				stream.CopyTo( buffer );
+				return ReadFirstCubemapVtf( buffer.ToArray(), $"source1/r2/{path}.vtex" );
+			}
 		}
 		return Texture.Load( $"mount://r2/{path}.vtex" );
+	}
+
+	/// <summary>Reads frame 0 of a Respawn BC6H cubemap VTF (7.5, format 66), trimming sub-4x4 tail mips.</summary>
+	private static Texture ReadFirstCubemapVtf( byte[] vtf, string name )
+	{
+		const uint VtfMagic = 0x00465456;
+		const uint EnvmapFlag = 0x4000;
+		const int Bc6hFormat = 66;
+		const uint ImageResourceTag = 0x30;
+		if ( vtf.Length < 80 || BinaryPrimitives.ReadUInt32LittleEndian( vtf ) != VtfMagic )
+			return null;
+		int width = BinaryPrimitives.ReadUInt16LittleEndian( vtf.AsSpan( 16 ) );
+		int height = BinaryPrimitives.ReadUInt16LittleEndian( vtf.AsSpan( 18 ) );
+		var flags = BinaryPrimitives.ReadUInt32LittleEndian( vtf.AsSpan( 20 ) );
+		int frames = BinaryPrimitives.ReadUInt16LittleEndian( vtf.AsSpan( 24 ) );
+		var format = BinaryPrimitives.ReadInt32LittleEndian( vtf.AsSpan( 52 ) );
+		int mips = vtf[56];
+		if ( format != Bc6hFormat || (flags & EnvmapFlag) == 0 || width < 1 || width != height || frames < 1 || mips < 1 )
+			return null;
+
+		var resources = BinaryPrimitives.ReadInt32LittleEndian( vtf.AsSpan( 68 ) );
+		var offset = -1;
+		for ( var r = 0; r < resources && 80 + r * 8 + 8 <= vtf.Length; r++ )
+		{
+			if ( (BinaryPrimitives.ReadUInt32LittleEndian( vtf.AsSpan( 80 + r * 8 ) ) & 0xFFFFFF) == ImageResourceTag )
+				offset = BinaryPrimitives.ReadInt32LittleEndian( vtf.AsSpan( 84 + r * 8 ) );
+		}
+		int FaceBytes( int mip ) => Math.Max( 1, (Math.Max( 1, width >> mip ) + 3) / 4 ) * Math.Max( 1, (Math.Max( 1, height >> mip ) + 3) / 4 ) * 16;
+		long total = 0;
+		for ( var mip = 0; mip < mips; mip++ )
+			total += (long)FaceBytes( mip ) * 6 * frames;
+		if ( offset < 0 || offset + total > vtf.Length )
+			return null;
+
+		var uploadMips = 1;
+		while ( uploadMips < mips
+			&& Math.Max( 1, width >> uploadMips ) >= 4
+			&& Math.Max( 1, height >> uploadMips ) >= 4 )
+		{
+			uploadMips++;
+		}
+		var lastMip = uploadMips - 1;
+
+		var uploadBytes = 0;
+		for ( var mip = 0; mip <= lastMip; mip++ )
+			uploadBytes += FaceBytes( mip ) * 6;
+
+		var data = new byte[uploadBytes];
+		int source = offset, written = 0;
+		for ( var mip = mips - 1; mip >= 0; mip-- )
+		{
+			var cubeBytes = FaceBytes( mip ) * 6;
+			if ( mip <= lastMip )
+			{
+				vtf.AsSpan( source, cubeBytes ).CopyTo( data.AsSpan( written ) );
+				written += cubeBytes;
+			}
+			source += cubeBytes * frames;
+		}
+		return Texture.CreateCube( width, height, ImageFormat.BC6H ).WithName( name ).WithData( data ).WithMips( uploadMips ).Finish();
 	}
 }

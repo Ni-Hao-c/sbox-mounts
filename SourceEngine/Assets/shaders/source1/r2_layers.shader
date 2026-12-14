@@ -73,7 +73,7 @@ float3 g_vLayer2Fresnel < Default3( 1, 1, 1 ); >;
 
 float Fresnel( float3 fresnel, float facing )
 {
-	return lerp( fresnel.y, fresnel.z, pow( facing, fresnel.x ) );
+	return lerp( fresnel.y, fresnel.z, pow( 1.0 - facing, fresnel.x ) );
 }
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0

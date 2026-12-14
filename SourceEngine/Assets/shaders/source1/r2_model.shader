@@ -12,6 +12,7 @@ Feature( F_DOUBLE_SIDED, 0..1, "Rendering" );
 Feature( F_LIGHTMAP, 0..1, "Lighting" );
 Feature( F_NO_DEPTH_TEST, 0..1, "Rendering" );
 Feature( F_R2_DECAL, 0..1, "Rendering" );
+Feature( F_R2_VERTEX_COLOR, 0..1, "Rendering" );
 
 #include "sbox/shared.slangh"
 
@@ -49,6 +50,7 @@ StaticCombo( S_ADDITIVE, F_ADDITIVE, Sys( ALL ) );
 StaticCombo( S_DOUBLE_SIDED, F_DOUBLE_SIDED, Sys( ALL ) );
 StaticCombo( S_LIGHTMAP, F_LIGHTMAP, Sys( ALL ) );
 StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
+StaticCombo( S_R2_VERTEX_COLOR, F_R2_VERTEX_COLOR, Sys( ALL ) );
 
 #if S_ADDITIVE
 	RenderState( BlendEnable, true );
@@ -270,6 +272,7 @@ float g_flR2Layered < Default( 0.0 ); >;
 float g_flR2LayeredOpacity < Default( 0.0 ); >;
 float g_flR2LayerBlendRamp < Default( 0.0 ); >;
 float g_flR2VertexTint < Default( 0.0 ); >;
+float g_flR2VertexAlpha < Default( 0.0 ); >;
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
@@ -286,7 +289,7 @@ float g_flR2VertexTint < Default( 0.0 ); >;
 	float3 specular = Tex2DS( g_tSpecular, g_sSampler, uv ).rgb;
 
 	// World meshes populate COLOR0 from rBSP vertex colors; props using SkinnedVertex lack COLOR0.
-	#if S_LIGHTMAP
+	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
 		float4 vertexColor = i.vR2VertexColor;
 	#else
 		float4 vertexColor = float4( 1.0, 1.0, 1.0, 0.0 );
@@ -317,6 +320,10 @@ float g_flR2VertexTint < Default( 0.0 ); >;
 	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, uv ).r * Tex2DS( g_tCavity, g_sSampler, uv ).r;
 	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, meshUv ).rgb * g_vR2EmissiveTint.rgb;
 	float opacity = ( g_flUseColorAlpha > 0.5 ? color.a : 1.0 ) * Tex2DS( g_tOpacity, g_sSampler, uv ).r * g_vR2AlbedoTint.a;
+	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
+		if ( g_flR2VertexAlpha > 0.5 )
+			opacity *= vertexColor.a;
+	#endif
 	if ( g_flR2LayeredOpacity > 0.5 )
 		opacity *= 1.0 - layerWeight;
 

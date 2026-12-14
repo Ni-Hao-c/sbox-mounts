@@ -478,6 +478,8 @@ internal sealed partial class RespawnAssets
 		}
 		if ( features.Contains( "Vcolt" ) )
 			material.Set( "g_flR2VertexTint", 1f );
+		if ( features.Contains( "Vcola" ) )
+			material.Set( "g_flR2VertexAlpha", 1f );
 		if ( features.FirstOrDefault( f => f.StartsWith( "Uv1" ) ) is { } uv )
 		{
 			material.Set( "g_vR2UvRotScale", new Vector4( F( 0 ), F( 4 ), F( 8 ), F( 12 ) ) );
