@@ -273,7 +273,16 @@ internal sealed class RespawnBsp
 		return pages.ToArray();
 	}
 
-	public readonly record struct StaticProp( Vector3 Origin, Angles Angles, float Scale, int Model, int Skin, byte SolidType, byte Flags, uint CollisionFlagsRemove );
+	public readonly record struct StaticProp(
+		Vector3 Origin,
+		Angles Angles,
+		float Scale,
+		int Model,
+		int Skin,
+		byte SolidType,
+		byte Flags,
+		float FadeMaxDist,
+		uint CollisionFlagsRemove );
 
 	/// <summary>Static props from the "sprp" game lump (version 13: names, then three counts, then 64-byte props).</summary>
 	public (string[] Models, StaticProp[] Props) StaticProps()
@@ -304,10 +313,16 @@ internal sealed class RespawnBsp
 				var prop = props.Slice( 12 + p * 64, 64 );
 				var origin = ReadVector3( prop );
 				var angles = ReadVector3( prop[12..] );
-				result[p] = new StaticProp( origin, new Angles( angles.x, angles.y, angles.z ),
-					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ), BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ),
+				result[p] = new StaticProp(
+					origin,
+					new Angles( angles.x, angles.y, angles.z ),
+					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ),
+					BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ),
 					BinaryPrimitives.ReadInt16LittleEndian( prop[32..] ),
-					prop[30], prop[31], BinaryPrimitives.ReadUInt32LittleEndian( prop[60..] ) );
+					prop[30],
+					prop[31],
+					BinaryPrimitives.ReadSingleLittleEndian( prop[36..] ),
+					BinaryPrimitives.ReadUInt32LittleEndian( prop[60..] ) );
 			}
 			return (names, result);
 		}
@@ -891,7 +906,25 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 	}
 
-	private const byte StaticPropFlagNoShadow = 0x10;
+	private const byte SolidNone = 0;
+	private const byte StaticPropNoShadow = 0x10;
+	private const int MinInstancedPropsPerModel = 8;
+	private const float PropInstanceChunkSize = 1024f;
+	private const float DrawDistanceBucketStep = 500f;
+	private const float DefaultGrassMaxDrawDistance = 2200f;
+	private const float MaxCullableDrawDistance = 32768f;
+
+	private readonly record struct ChunkKey( int Model, bool CastShadows, int MaxDrawDistBucket, int CellX, int CellY );
+
+	private sealed class ChunkBuilder( Model model, bool castShadows, float maxDrawDistance )
+	{
+		public readonly Model Model = model;
+		public readonly bool CastShadows = castShadows;
+		public readonly float MaxDrawDistance = maxDrawDistance;
+		public readonly List<Transform> Transforms = [];
+		public Vector3 BoundsMins = new( float.PositiveInfinity );
+		public Vector3 BoundsMaxs = new( float.NegativeInfinity );
+	}
 
 	// Retail static-prop contents expansion (engine.dll 0x1801affc4..0x1801b0007).
 	private static uint StaticPropContents( uint modelContents, uint flagsRemove )
@@ -910,8 +943,21 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( props.Length == 0 )
 			return;
 		var parent = new GameObject( true, "static_props" ) { Parent = world, IsStatic = true };
+
+		var eligibleCounts = new int[names.Length];
+		if ( !skybox )
+		{
+			for ( var p = 0; p < props.Length; p++ )
+			{
+				var prop = props[p];
+				if ( IsInstanceEligible( prop, names.Length ) && keep( prop.Origin ) )
+					eligibleCounts[prop.Model]++;
+			}
+		}
+
 		var loaded = new Dictionary<int, Model>();
 		var needsClipRules = false;
+		var chunks = new Dictionary<ChunkKey, ChunkBuilder>();
 		for ( var p = 0; p < props.Length; p++ )
 		{
 			var prop = props[p];
@@ -921,20 +967,29 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				loaded[prop.Model] = model = LoadModel( names[prop.Model] );
 			if ( model is null )
 				continue;
+
+			var scale = prop.Scale > 0 ? prop.Scale : 1f;
+			var castShadows = (prop.Flags & StaticPropNoShadow) == 0;
+			if ( !skybox && IsInstanceEligible( prop, names.Length ) && eligibleCounts[prop.Model] >= MinInstancedPropsPerModel )
+			{
+				AddInstancedProp( chunks, prop, names[prop.Model], model, scale, castShadows );
+				continue;
+			}
+
 			var go = new GameObject( true, System.IO.Path.GetFileNameWithoutExtension( names[prop.Model] ) )
 			{
 				Parent = parent,
 				IsStatic = true,
 				WorldPosition = prop.Origin,
 				WorldRotation = prop.Angles.ToRotation(),
-				WorldScale = prop.Scale > 0 ? prop.Scale : 1,
+				WorldScale = scale,
 			};
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
+			if ( !castShadows )
+				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 			if ( prop.Skin > 0 )
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
-			if ( (prop.Flags & StaticPropFlagNoShadow) != 0 )
-				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 			if ( skybox || prop.SolidType == 0 )
 				continue;
 			if ( prop.CollisionFlagsRemove != 0 )
@@ -966,6 +1021,66 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 		if ( needsClipRules )
 			world.GetOrAddComponent<MapClipRules>();
+
+		if ( chunks.Count == 0 )
+			return;
+
+		var batches = new List<R2.RespawnPropInstancer.ChunkBatch>( chunks.Count );
+		foreach ( var builder in chunks.Values )
+		{
+			batches.Add( new R2.RespawnPropInstancer.ChunkBatch
+			{
+				Model = builder.Model,
+				CastShadows = builder.CastShadows,
+				MaxDrawDistance = builder.MaxDrawDistance,
+				BoundsMins = builder.BoundsMins,
+				BoundsMaxs = builder.BoundsMaxs,
+				Transforms = builder.Transforms.ToArray()
+			} );
+		}
+
+		var instancer = parent.AddComponent<R2.RespawnPropInstancer>( false );
+		instancer.Batches = batches;
+		instancer.Enabled = true;
+	}
+
+	private static bool IsInstanceEligible( RespawnBsp.StaticProp prop, int modelCount ) =>
+		(uint)prop.Model < modelCount && prop.SolidType == SolidNone && prop.Skin == 0;
+
+	private static bool IsGrassModel( string modelPath ) =>
+		modelPath.StartsWith( "models/foliage/grass", StringComparison.OrdinalIgnoreCase )
+		|| modelPath.StartsWith( "models/foliage/plant_grass", StringComparison.OrdinalIgnoreCase );
+
+	private static int QuantizeDrawDistance( float fadeMaxDist, string modelPath )
+	{
+		var distance = float.IsFinite( fadeMaxDist ) && fadeMaxDist > 0f
+			? fadeMaxDist
+			: IsGrassModel( modelPath ) ? DefaultGrassMaxDrawDistance : 0f;
+		if ( distance <= 0f || distance >= MaxCullableDrawDistance )
+			return 0;
+		return (int)(MathF.Ceiling( distance / DrawDistanceBucketStep ) * DrawDistanceBucketStep);
+	}
+
+	private static void AddInstancedProp(
+		Dictionary<ChunkKey, ChunkBuilder> chunks,
+		RespawnBsp.StaticProp prop,
+		string modelPath,
+		Model model,
+		float scale,
+		bool castShadows )
+	{
+		var maxDistBucket = QuantizeDrawDistance( prop.FadeMaxDist, modelPath );
+		var cellX = (int)MathF.Floor( prop.Origin.x / PropInstanceChunkSize );
+		var cellY = (int)MathF.Floor( prop.Origin.y / PropInstanceChunkSize );
+		var key = new ChunkKey( prop.Model, castShadows, maxDistBucket, cellX, cellY );
+		if ( !chunks.TryGetValue( key, out var builder ) )
+			chunks[key] = builder = new ChunkBuilder( model, castShadows, maxDistBucket );
+
+		builder.Transforms.Add( new Transform( prop.Origin, prop.Angles.ToRotation(), scale ) );
+		var modelRadius = MathF.Max( model.Bounds.Mins.Length, model.Bounds.Maxs.Length );
+		var extent = new Vector3( modelRadius * scale );
+		builder.BoundsMins = Vector3.Min( builder.BoundsMins, prop.Origin - extent );
+		builder.BoundsMaxs = Vector3.Max( builder.BoundsMaxs, prop.Origin + extent );
 	}
 
 	/// <summary>A model, or null when it's missing or is only atmosphere effect cards (see RespawnAssets.IsEffectCard).</summary>

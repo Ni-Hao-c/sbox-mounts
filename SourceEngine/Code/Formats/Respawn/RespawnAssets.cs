@@ -326,7 +326,7 @@ internal sealed partial class RespawnAssets
 	{
 		if ( !TryFindMaterial( name, out var guid ) )
 			return null;
-		return Extract( _assets[guid].Pak ).MaterialSurfaceProps.GetValueOrDefault( guid );
+		return TryResolveAsset( guid, out var pak, out _ ) ? Extract( pak ).MaterialSurfaceProps.GetValueOrDefault( guid ) : null;
 	}
 
 	/// <summary>A material's CBufUberStatic bytes, or null.</summary>
@@ -857,7 +857,7 @@ internal sealed partial class RespawnAssets
 		if ( features.Contains( "Unlit" ) && features.Contains( "Adf" ) )
 		{
 			_effectCards[material.Name] = true;
-			material.Set( "g_flR2Hidden", 1f );
+			material.SetFeature( "F_R2_HIDDEN", 1 );
 		}
 		if ( features.Contains( "Unlit" ) )
 			material.Set( "g_flR2Unlit", 1f );

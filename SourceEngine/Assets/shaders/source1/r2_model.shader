@@ -13,6 +13,7 @@ Feature( F_LIGHTMAP, 0..1, "Lighting" );
 Feature( F_NO_DEPTH_TEST, 0..1, "Rendering" );
 Feature( F_R2_DECAL, 0..1, "Rendering" );
 Feature( F_R2_VERTEX_COLOR, 0..1, "Rendering" );
+Feature( F_R2_HIDDEN, 0..1, "Rendering" );
 
 #include "sbox/shared.slangh"
 
@@ -56,6 +57,7 @@ StaticCombo( S_DOUBLE_SIDED, F_DOUBLE_SIDED, Sys( ALL ) );
 StaticCombo( S_LIGHTMAP, F_LIGHTMAP, Sys( ALL ) );
 StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
 StaticCombo( S_R2_VERTEX_COLOR, F_R2_VERTEX_COLOR, Sys( ALL ) );
+StaticCombo( S_R2_HIDDEN, F_R2_HIDDEN, Sys( ALL ) );
 
 #if S_ADDITIVE
 	RenderState( BlendEnable, true );
@@ -349,7 +351,6 @@ float g_flR2AlphaReference < Default( 0.5 ); Range( 0.0, 1.0 ); >;
 
 // The material's CBufUberStatic, used as its shader set's features say (RespawnAssets.ApplyShaderFeatures).
 float g_flR2Unlit < Default( 0.0 ); >;
-float g_flR2Hidden < Default( 0.0 ); >;                            // atmosphere effect cards, left out (RespawnAssets.IsEffectCard)
 float4 g_vR2AlbedoTint < Default4( 1.0, 1.0, 1.0, 1.0 ); >;        // c_albedoTint, c_opacity
 float4 g_vR2EmissiveTint < Default4( 1.0, 1.0, 1.0, 1.0 ); >;      // c_emissiveTint, c_useAlphaModulateEmissive
 float4 g_vR2AlphaEdgeFade < Default4( 0.0, 1.0, 1.0, 0.0 ); >;     // exponent, inner, outer, enabled
@@ -391,17 +392,28 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
-	if ( g_flR2Hidden > 0.5 )
-		discard;
-
+#if S_R2_HIDDEN
+	discard;
+	return float4( 0.0, 0.0, 0.0, 0.0 );
+#else
 	// Per-texture UV selectors (UV<n><digits> in the shader set name): UV0 is the mesh UV, UV1..3 are independent transforms.
 	float2 meshUv = i.vTextureCoords.xy;
 	float2 uv = R2TransformUv( meshUv, g_vR2UvRotScale, g_vR2UvTranslate );
-	float2 colorUv = R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.x );
-	float4 color = Tex2DS( g_tColor, g_sSampler, colorUv );
-	float2 xy = Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0;
-	float gloss = Tex2DS( g_tGloss, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r;
-	float3 specular = Tex2DS( g_tSpecular, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.w ) ).rgb;
+
+	#if S_MODE_DEPTH && !S_ALPHA_TEST
+		if ( DepthNormals::WantsDepthNormals() )
+		{
+			#if defined( SBOX_PASS_SLANGH )
+				return DepthNormals::Output( float3( 0.0, 0.0, 1.0 ), 1.0, 1.0 );
+			#else
+				float2 xy = Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0;
+				float gloss = Tex2DS( g_tGloss, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r;
+				float3 normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+				return DepthNormals::Output( normal, saturate( 1.0 - gloss ), 1.0 );
+			#endif
+		}
+		return float4( 0.0, 0.0, 0.0, 1.0 );
+	#endif
 
 	// World meshes populate COLOR0 from rBSP vertex colors; props using SkinnedVertex lack COLOR0.
 	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
@@ -410,13 +422,122 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		float4 vertexColor = float4( 1.0, 1.0, 1.0, 0.0 );
 	#endif
 
-	// Two-layer surface blending (Lyr) and layered opacity reveal (Lyrtrans): sharpen vertex.a through the height mask.
+	// Evaluate opacity and alpha-test clip before sampling PBR and lightmap textures.
+	float2 colorUv = R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.x );
+	float4 color = float4( 1.0, 1.0, 1.0, 1.0 );
+	bool colorSampled = false;
+	float opacity = Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r * g_vR2AlbedoTint.a;
+	if ( g_flUseColorAlpha > 0.5 )
+	{
+		color = Tex2DS( g_tColor, g_sSampler, colorUv );
+		colorSampled = true;
+		opacity *= color.a;
+	}
+	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
+		if ( g_flR2VertexAlpha > 0.5 )
+			opacity *= vertexColor.a;
+	#endif
 	float layerWeight = 0.0;
-	if ( g_flR2Layered > 0.5 || g_flR2LayeredOpacity > 0.5 )
+	bool layerWeightEvaluated = false;
+	if ( g_flR2LayeredOpacity > 0.5 )
+	{
+		float layerMask = Tex2DS( g_tLayerBlend, g_sSampler, uv ).r;
+		layerWeight = saturate( ( g_flR2LayerBlendRamp + 1.0 ) * vertexColor.a + g_flR2LayerBlendRamp * ( layerMask - 1.0 ) );
+		layerWeightEvaluated = true;
+		opacity *= 1.0 - layerWeight;
+	}
+
+	// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera.
+	float3 positionWs = i.vPositionWithOffsetWs.xyz;
+	float3 worldPosition = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
+	if ( g_vR2AlphaEdgeFade.w > 0.5 || g_vR2AlphaDistanceFade.z > 0.5 )
+	{
+		float3 fromCamera = worldPosition - g_vCameraPositionWs;
+		float cameraDistance = length( fromCamera );
+		if ( g_vR2AlphaEdgeFade.w > 0.5 )
+		{
+			float edge = max( 1.0 - abs( dot( normalize( i.vNormalWs ), fromCamera / max( cameraDistance, 1e-4 ) ) ), 0.0 );
+			opacity *= max( lerp( g_vR2AlphaEdgeFade.y, g_vR2AlphaEdgeFade.z, pow( edge, g_vR2AlphaEdgeFade.x ) ), 0.0 );
+		}
+		if ( g_vR2AlphaDistanceFade.z > 0.5 )
+			opacity *= saturate( cameraDistance * g_vR2AlphaDistanceFade.x + g_vR2AlphaDistanceFade.y );
+	}
+
+	#if S_ALPHA_TEST
+		clip( opacity - g_flR2AlphaReference );
+	#endif
+
+	#if S_MODE_DEPTH
+		if ( DepthNormals::WantsDepthNormals() )
+		{
+			Material dm = Material::Init();
+			dm.Opacity = opacity;
+			dm.TextureCoords = colorUv;
+			AdjustAlphaToCoverage( dm );
+			#if defined( SBOX_PASS_SLANGH )
+				return DepthNormals::Output( float3( 0.0, 0.0, 1.0 ), 1.0, dm.Opacity );
+			#else
+				float2 xy = Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0;
+				float gloss = Tex2DS( g_tGloss, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r;
+				dm.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+				dm.Roughness = saturate( 1.0 - gloss );
+				return DepthNormals::Output( dm.Normal, dm.Roughness, dm.Opacity );
+			#endif
+		}
+		return float4( 0.0, 0.0, 0.0, opacity );
+	#endif
+
+	if ( !colorSampled )
+		color = Tex2DS( g_tColor, g_sSampler, colorUv );
+	if ( g_flR2Layered > 0.5 && !layerWeightEvaluated )
 	{
 		float layerMask = Tex2DS( g_tLayerBlend, g_sSampler, uv ).r;
 		layerWeight = saturate( ( g_flR2LayerBlendRamp + 1.0 ) * vertexColor.a + g_flR2LayerBlendRamp * ( layerMask - 1.0 ) );
 	}
+	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.z ) ).rgb
+		* g_vR2EmissiveTint.rgb;
+	if ( g_flR2EmissiveMultiply > 0.5 )
+		emissive *= Tex2DS( g_tEmissiveMultiply, g_sSampler, R2SampleUv( meshUv, uv, g_flR2EmissiveMultiplyUvChannel ) ).rgb;
+
+	// Emissive unaffected by alpha unless the material asks for it (c_useAlphaModulateEmissive).
+	float emissiveAlpha = g_vR2EmissiveTint.w > 0.5 ? opacity : 1.0;
+
+	#if S_ADDITIVE
+		color.rgb *= g_vR2AlbedoTint.rgb;
+		if ( g_flR2VertexTint > 0.5 )
+			color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
+		// Godrays, glows and atmosphere cards: unlit, added to the frame, faded by the fog in front of them.
+		float3 addColor = color.rgb * opacity + emissive * emissiveAlpha;
+		if ( g_vR2FogDensity.w > 0.0 )
+			addColor = R2ApplyHeightFog( addColor, worldPosition, true );
+		else if ( g_bFogEnabled )
+			addColor *= Fog::Transmittance( positionWs, i.vPositionSs.xy );
+		return float4( addColor, 1.0 );
+	#endif
+
+	if ( g_flR2Unlit > 0.5 )
+	{
+		if ( g_flR2Layered > 0.5 )
+			color.rgb = lerp( color.rgb, Tex2DS( g_tColor2, g_sSampler, uv ).rgb, layerWeight );
+		color.rgb *= g_vR2AlbedoTint.rgb;
+		if ( g_flR2VertexTint > 0.5 )
+			color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
+		// Unlit uber shaders (sky domes, vista and cloud cards): albedo and emissive as they are, fogged, premultiplied.
+		float3 unlit = color.rgb;
+		if ( g_vR2FogDensity.w > 0.0 )
+			unlit = R2ApplyHeightFog( unlit, worldPosition, false );
+		else if ( g_bFogEnabled )
+			unlit = Fog::Apply( positionWs, i.vPositionSs.xy, unlit );
+		#if S_TRANSLUCENT
+			return float4( unlit * opacity + emissive * emissiveAlpha, opacity );
+		#else
+			return float4( unlit + emissive, 1.0 );
+		#endif
+	}
+
+	float2 xy = Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0;
+	float gloss = Tex2DS( g_tGloss, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r;
+	float3 specular = Tex2DS( g_tSpecular, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.w ) ).rgb;
 	if ( g_flR2Layered > 0.5 )
 	{
 		float3 color2 = Tex2DS( g_tColor2, g_sSampler, uv ).rgb;
@@ -431,67 +552,8 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	color.rgb *= g_vR2AlbedoTint.rgb;
 	if ( g_flR2VertexTint > 0.5 )
 		color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
-
 	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r;
 	float cavity = Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r;
-	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.z ) ).rgb
-		* g_vR2EmissiveTint.rgb;
-	if ( g_flR2EmissiveMultiply > 0.5 )
-		emissive *= Tex2DS( g_tEmissiveMultiply, g_sSampler, R2SampleUv( meshUv, uv, g_flR2EmissiveMultiplyUvChannel ) ).rgb;
-	float opacity = ( g_flUseColorAlpha > 0.5 ? color.a : 1.0 )
-		* Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r
-		* g_vR2AlbedoTint.a;
-	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
-		if ( g_flR2VertexAlpha > 0.5 )
-			opacity *= vertexColor.a;
-	#endif
-	if ( g_flR2LayeredOpacity > 0.5 )
-		opacity *= 1.0 - layerWeight;
-
-	// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera.
-	float3 positionWs = i.vPositionWithOffsetWs.xyz;
-	float3 worldPosition = positionWs + g_vHighPrecisionLightingOffsetWs.xyz;
-	float3 fromCamera = worldPosition - g_vCameraPositionWs;
-	float cameraDistance = length( fromCamera );
-	if ( g_vR2AlphaEdgeFade.w > 0.5 )
-	{
-		float edge = max( 1.0 - abs( dot( normalize( i.vNormalWs ), fromCamera / max( cameraDistance, 1e-4 ) ) ), 0.0 );
-		opacity *= max( lerp( g_vR2AlphaEdgeFade.y, g_vR2AlphaEdgeFade.z, pow( edge, g_vR2AlphaEdgeFade.x ) ), 0.0 );
-	}
-	if ( g_vR2AlphaDistanceFade.z > 0.5 )
-		opacity *= saturate( cameraDistance * g_vR2AlphaDistanceFade.x + g_vR2AlphaDistanceFade.y );
-	// Emissive unaffected by alpha unless the material asks for it (c_useAlphaModulateEmissive).
-	float emissiveAlpha = g_vR2EmissiveTint.w > 0.5 ? opacity : 1.0;
-
-	#if S_ALPHA_TEST
-		clip( opacity - g_flR2AlphaReference );
-	#endif
-
-	#if S_ADDITIVE
-		// Godrays, glows and atmosphere cards: unlit, added to the frame, faded by the fog in front of them.
-		float3 addColor = color.rgb * opacity + emissive * emissiveAlpha;
-		if ( g_vR2FogDensity.w > 0.0 )
-			addColor = R2ApplyHeightFog( addColor, worldPosition, true );
-		else if ( g_bFogEnabled )
-			addColor *= Fog::Transmittance( positionWs, i.vPositionSs.xy );
-		return float4( addColor, 1.0 );
-	#endif
-
-	if ( g_flR2Unlit > 0.5 )
-	{
-		// Unlit uber shaders (sky domes, vista and cloud cards): albedo and emissive as they are, fogged, premultiplied.
-		float3 unlit = color.rgb;
-		if ( g_vR2FogDensity.w > 0.0 )
-			unlit = R2ApplyHeightFog( unlit, worldPosition, false );
-		else if ( g_bFogEnabled )
-			unlit = Fog::Apply( positionWs, i.vPositionSs.xy, unlit );
-		#if S_TRANSLUCENT
-			return float4( unlit * opacity + emissive * emissiveAlpha, opacity );
-		#else
-			return float4( unlit + emissive, 1.0 );
-		#endif
-	}
-
 	Material m = Material::Init();
 	m.Albedo = color.rgb;
 	m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
@@ -514,5 +576,6 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	m.TextureCoords = colorUv;
 
 	return ShadeR2( i, m, specular, cavity, indirect, emissiveAlpha );
+#endif
 }
 #endif
