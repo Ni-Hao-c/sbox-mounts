@@ -79,8 +79,7 @@ partial class RespawnMapLoader
 			return best;
 		}
 
-		var textures = new BspProbeTextures( $"source1/{Host.Ident}/{path}" );
-		_probeTextures = textures;
+		var textures = _probeTextures = new BspProbeTextures( $"source1/{Host.Ident}/{path}" );
 		var root = new GameObject( false, "light probe volumes" ) { Parent = world };
 		var counts = new Vector3Int( ProbeCells, ProbeCells, ProbeCells );
 		Span<Vector3> cube = stackalloc Vector3[6];
@@ -103,7 +102,7 @@ partial class RespawnMapLoader
 						sunStrength[0] = 1;
 						if ( Nearest( position ) is var nearest and >= 0 )
 						{
-							var probe = probes.AsSpan( refs[nearest].Probe * ProbeSize, ProbeSize );
+							var probe = probes.Span.Slice( refs[nearest].Probe * ProbeSize, ProbeSize );
 							ProbeCube( probe, position, skyColor, worldLights, resolve, cube );
 							sunStrength[0] = BinaryPrimitives.ReadInt16LittleEndian( probe[30..] ) > 0 ? 1 : 0;
 						}
