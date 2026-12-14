@@ -36,11 +36,8 @@ internal sealed partial class RespawnAssets
 	/// </summary>
 	public bool IsEffectCard( Material material ) => material?.Name is { } name && _effectCards.ContainsKey( name );
 
-	/// <summary>Whether a material is a Titanfall 2 liquid water material (either native s&amp;box water or Source 1 water fallback).</summary>
-	public bool IsWaterMaterial( Material material ) => material is not null && (material.ShaderName == "shaders/water.shader" || (material.Name is { } name && _waterMaterials.ContainsKey( name )));
-
-	/// <summary>Whether a material uses s&amp;box's native water shader and needs a <see cref="R2.RespawnWaterSurface"/> refraction driver.</summary>
-	public static bool IsSboxWaterMaterial( Material material ) => material?.ShaderName == "shaders/water.shader";
+	/// <summary>Whether a material was routed to the shared water/refract shader.</summary>
+	public bool IsWaterMaterial( Material material ) => material?.Name is { } name && _waterMaterials.ContainsKey( name );
 
 	public bool IsSlimeMaterial( string materialName ) =>
 		materialName is not null && _slimeMaterials.ContainsKey( NormalizeName( materialName ) );
@@ -785,19 +782,6 @@ internal sealed partial class RespawnAssets
 		? []
 		: Regex.Matches( shaderSetName.Split( '_' )[0], "[A-Z][a-z0-9]*" ).Select( m => m.Value ).ToHashSet();
 
-	private static readonly string[] FallbackOnlyWaterTokens = ["frozen", "rapid", "whtwsh", "foam", "puddle", "decal", "whirlpool"];
-
-	private static bool IsSboxNativeWaterCandidate( string normalizedName )
-	{
-		foreach ( var token in FallbackOnlyWaterTokens )
-			if ( normalizedName.Contains( token, StringComparison.OrdinalIgnoreCase ) )
-				return false;
-		// Vertical waterfall cards stay on Source 1 water.shader; horizontal streams (e.g. waterfall_stream_red_01) use native water.
-		if ( normalizedName.Contains( "waterfall", StringComparison.OrdinalIgnoreCase )
-			&& !normalizedName.Contains( "waterfall_stream", StringComparison.OrdinalIgnoreCase ) )
-			return false;
-		return true;
-	}
 
 	private static bool IsLiquidWaterMaterial( string name, string surfaceProp, HashSet<string> features, bool additive, bool alphaTest, bool hasOpacity )
 	{
@@ -913,61 +897,10 @@ internal sealed partial class RespawnAssets
 		return material;
 	}
 
-	private Material CreateSboxWaterMaterial( string normalizedName, string surfaceProp )
-	{
-		var isSlimeOrRed = string.Equals( surfaceProp, "slime", StringComparison.OrdinalIgnoreCase )
-			|| normalizedName.Contains( "red_water", StringComparison.OrdinalIgnoreCase )
-			|| normalizedName.Contains( "stream_red", StringComparison.OrdinalIgnoreCase );
-		var isDirty = normalizedName.Contains( "dirty", StringComparison.OrdinalIgnoreCase )
-			|| normalizedName.Contains( "waterpool", StringComparison.OrdinalIgnoreCase );
-		var basePath = isSlimeOrRed || isDirty ? "materials/water/dark.water.vmat" : "materials/water/clear.water.vmat";
-		var material = Material.Load( basePath )?.CreateCopy();
-		if ( material is null )
-			return null;
-
-		if ( isSlimeOrRed )
-		{
-			material.Set( "SurfaceColor", new Vector3( 0.16f, 0.035f, 0.02f ) );
-			material.Set( "WaterFogColor", new Vector3( 0.14f, 0.03f, 0.015f ) );
-			material.Set( "Opacity", 0.65f );
-			material.Set( "g_fRoughness", 0.04f );
-			material.Set( "RefractionStrength", 0.7f );
-			material.Set( "DetailScale", 220f );
-			material.Set( "DetailStrength", 0.35f );
-		}
-		else if ( isDirty )
-		{
-			material.Set( "SurfaceColor", new Vector3( 0.02f, 0.045f, 0.035f ) );
-			material.Set( "WaterFogColor", new Vector3( 0.015f, 0.04f, 0.03f ) );
-			material.Set( "Opacity", 0.32f );
-			material.Set( "g_fRoughness", 0.03f );
-			material.Set( "RefractionStrength", 0.8f );
-			material.Set( "DetailScale", 240f );
-			material.Set( "DetailStrength", 0.32f );
-		}
-		else
-		{
-			material.Set( "SurfaceColor", new Vector3( 0.015f, 0.055f, 0.055f ) );
-			material.Set( "WaterFogColor", new Vector3( 0.015f, 0.05f, 0.05f ) );
-			material.Set( "Opacity", 0.14f );
-			material.Set( "g_fRoughness", 0.02f );
-			material.Set( "RefractionStrength", 0.85f );
-			material.Set( "DetailScale", 192f );
-			material.Set( "DetailStrength", 0.35f );
-		}
-		return material;
-	}
-
 	private Material CreateWaterMaterial( ulong guid, string name, string surfaceProp, string resourceName,
 		IReadOnlyList<(ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
 	{
 		var normalized = NormalizeName( name );
-		if ( IsSboxNativeWaterCandidate( normalized ) && CreateSboxWaterMaterial( normalized, surfaceProp ) is { } sboxWater )
-		{
-			_waterMaterials[sboxWater.Name] = true;
-			return sboxWater;
-		}
-
 		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
 		_waterMaterials[material.Name] = true;
 		material.SetFeature( "F_SOURCE_WATER", 0 );
@@ -1060,13 +993,31 @@ internal sealed partial class RespawnAssets
 				scroll2 = new Vector2( scroll1.x * 0.7f - scroll1.y * 0.3f, scroll1.y * 0.7f + scroll1.x * 0.3f );
 		}
 
+		var isSlimeOrRed = string.Equals( surfaceProp, "slime", StringComparison.OrdinalIgnoreCase )
+			|| normalized.Contains( "red_water", StringComparison.OrdinalIgnoreCase )
+			|| normalized.Contains( "stream_red", StringComparison.OrdinalIgnoreCase );
+		var isDirty = normalized.Contains( "dirty", StringComparison.OrdinalIgnoreCase )
+			|| normalized.Contains( "waterpool", StringComparison.OrdinalIgnoreCase );
+		var isFrozenOrCard = normalized.Contains( "frozen", StringComparison.OrdinalIgnoreCase )
+			|| normalized.Contains( "puddle", StringComparison.OrdinalIgnoreCase )
+			|| (normalized.Contains( "waterfall", StringComparison.OrdinalIgnoreCase ) && !normalized.Contains( "waterfall_stream", StringComparison.OrdinalIgnoreCase ));
+
+		var absorption = isFrozenOrCard ? 0f : isSlimeOrRed ? 0.045f : isDirty ? 0.032f : 0.022f;
+		var waterColor = isSlimeOrRed
+			? new Vector3( 0.16f, 0.035f, 0.02f )
+			: isDirty
+				? new Vector3( 0.025f, 0.055f, 0.045f )
+				: new Vector3( 0.018f, 0.095f, 0.105f );
+
 		material.Set( "g_vSourceNormalLayerScroll", new Vector4( scroll1.x, scroll1.y, scroll2.x, scroll2.y ) );
 		material.Set( "g_vSourceRefractTint", refractTint );
+		material.Set( "g_vSourceFogColor", waterColor );
+		material.Set( "g_flSourceWaterAbsorption", absorption );
 		material.Set( "g_flSourceAlpha", alpha );
-		material.Set( "g_flSourceRefractAmount", 0.04f );
+		material.Set( "g_flSourceRefractAmount", isFrozenOrCard ? 0.04f : 0.03f );
 		material.Set( "g_flSourceSceneReflection", 1f );
 		material.Set( "g_flSourceFresnel", 1f );
-		material.Set( "g_flSourceReflectAmount", 0.85f );
+		material.Set( "g_flSourceReflectAmount", 0.92f );
 		material.Set( "g_vSourceReflectTint", Vector3.One );
 		return material;
 	}
