@@ -48,11 +48,15 @@ float g_flR2SkyProjectionNear < Attribute( "R2SkyProjectionNear" ); Default( 0.0
 #endif
 
 #if ( PROGRAM == VFX_PROGRAM_PS )
+// Declare S_TRANSLUCENT / S_ADDITIVE before pixel.slangh so sbox/pixel_states.slangh emits
+// BoolAttribute( translucent, true ) (enabling Flags.IsTranslucent and the translucent render pass).
+StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+StaticCombo( S_ADDITIVE, F_ADDITIVE, Sys( ALL ) );
+#define DEPTH_STATE_ALREADY_SET
+#define BLEND_MODE_ALREADY_SET
 #include "sbox/pixel.slangh"
 
 StaticCombo( S_ALPHA_TEST, F_ALPHA_TEST, Sys( ALL ) );
-StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
-StaticCombo( S_ADDITIVE, F_ADDITIVE, Sys( ALL ) );
 StaticCombo( S_DOUBLE_SIDED, F_DOUBLE_SIDED, Sys( ALL ) );
 StaticCombo( S_LIGHTMAP, F_LIGHTMAP, Sys( ALL ) );
 StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
@@ -61,35 +65,52 @@ StaticCombo( S_R2_HIDDEN, F_R2_HIDDEN, Sys( ALL ) );
 
 ComboRule( Requires0( S_ALPHA_TEST, S_TRANSLUCENT ) );
 ComboRule( Requires0( S_ALPHA_TEST, S_ADDITIVE ) );
+ComboRule( Requires0( S_TRANSLUCENT, S_ADDITIVE ) );
 ComboRule( Requires0( S_R2_HIDDEN, S_ALPHA_TEST ) );
 ComboRule( Requires0( S_R2_HIDDEN, S_LIGHTMAP ) );
 
-#if S_ADDITIVE
+// Drawn over whatever is in front, as the guns' RUI screens are (see AmmoCounter).
+#if S_NO_DEPTH_TEST
+	RenderState( DepthEnable, false );
+#else
+	RenderState( DepthEnable, true );
+#endif
+RenderState( DepthFunc, GREATER_EQUAL );
+#if S_TRANSLUCENT || S_ADDITIVE
+	RenderState( DepthWriteEnable, false );
+#else
+	RenderState( DepthWriteEnable, true );
+#endif
+
+#if S_MODE_DEPTH
+	RenderState( BlendEnable, false );
+#elif S_ADDITIVE
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, ONE );
-	RenderState( DepthWriteEnable, false );
 #elif S_TRANSLUCENT
 	// Premultiplied, as Respawn's translucent materials blend (ONE, INV_SRC_ALPHA).
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, INV_SRC_ALPHA );
-	RenderState( DepthWriteEnable, false );
+#endif
+
+#if S_ADDITIVE && !S_TRANSLUCENT
+	BoolAttribute( translucent, true );
+#endif
+#if S_TRANSLUCENT || S_ADDITIVE || S_R2_HIDDEN
+	BoolAttribute( DoNotCastShadows, true );
 #endif
 
 #if S_DOUBLE_SIDED
 	RenderState( CullMode, NONE );
+	BoolAttribute( renderbackfaces, true );
 #endif
 
 // Decals lie on the surfaces they mark; Respawn biases their depth so they win, as Source's decals are (see lightmappedgeneric).
 RenderState( DepthBias, F_R2_DECAL ? 250 : 0 );
 RenderState( SlopeScaleDepthBias, F_R2_DECAL ? 0.5 : 0 );
 RenderState( DepthBiasClamp, F_R2_DECAL ? 0.0005 : 0 );
-
-// Drawn over whatever is in front, as the guns' RUI screens are (see AmmoCounter).
-#if S_NO_DEPTH_TEST
-	RenderState( DepthEnable, false );
-#endif
 
 SamplerState g_sSampler < Filter( Anisotropic ); MaxAniso( 4 ); AddressU( WRAP ); AddressV( WRAP ); >;
 SamplerState g_sAuxSampler < Filter( Bilinear ); AddressU( WRAP ); AddressV( WRAP ); >;
@@ -411,7 +432,7 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
-#if S_R2_HIDDEN
+#if S_R2_HIDDEN || ( S_MODE_DEPTH && ( S_TRANSLUCENT || S_ADDITIVE ) )
 	discard;
 	return float4( 0.0, 0.0, 0.0, 0.0 );
 #else

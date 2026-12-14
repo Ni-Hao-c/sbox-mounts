@@ -1486,7 +1486,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) )
 			return null;
 		// SceneModelInstances only renders opaque meshes; fall back to ModelRenderer for translucent or native-water props.
-		if ( model.Materials.Any( m => m.Flags.IsTranslucent || m.ShaderName == "shaders/water.shader" ) )
+		if ( model.Materials.Any( m => m.Flags.IsTranslucent || m.ShaderName == "shaders/source1/water.shader" || m.ShaderName == "shaders/water.shader" ) )
 			return null;
 		_models.Add( model );
 		return model;
