@@ -12,18 +12,21 @@ Feature( F_DOUBLE_SIDED, 0..1, "Rendering" );
 Feature( F_LIGHTMAP, 0..1, "Lighting" );
 Feature( F_NO_DEPTH_TEST, 0..1, "Rendering" );
 Feature( F_R2_DECAL, 0..1, "Rendering" );
+Feature( F_R2_VERTEX_COLOR, 0..1, "Rendering" );
 
 #include "sbox/shared.slangh"
 
 struct VertexInput
 {
 	#include "sbox/common_vertex_input.slangh"
+	float4 vR2VertexColor : COLOR0 < Semantic( Color ); >;
 };
 
 struct PixelInput
 {
 	#include "sbox/common_pixel_input.slangh"
 	float2 vR2LightmapUv : TEXCOORD16;
+	float4 vR2VertexColor : COLOR0;
 };
 
 #if ( PROGRAM == VFX_PROGRAM_VS )
@@ -33,6 +36,7 @@ struct PixelInput
 {
 	PixelInput o = ProcessVertex( v );
 	o.vR2LightmapUv = v.vTexCoord2;
+	o.vR2VertexColor = v.vR2VertexColor;
 	return FinalizeVertex( o );
 }
 #endif
@@ -46,6 +50,7 @@ StaticCombo( S_ADDITIVE, F_ADDITIVE, Sys( ALL ) );
 StaticCombo( S_DOUBLE_SIDED, F_DOUBLE_SIDED, Sys( ALL ) );
 StaticCombo( S_LIGHTMAP, F_LIGHTMAP, Sys( ALL ) );
 StaticCombo( S_NO_DEPTH_TEST, F_NO_DEPTH_TEST, Sys( ALL ) );
+StaticCombo( S_R2_VERTEX_COLOR, F_R2_VERTEX_COLOR, Sys( ALL ) );
 
 #if S_ADDITIVE
 	RenderState( BlendEnable, true );
@@ -103,6 +108,21 @@ Texture2D g_tEmissiveMultiply < Channel( RGBA, Box( EmissiveMultiply ), Srgb ); 
 
 CreateInputTexture2D( Opacity, Linear, 8, "None", "_opa", ",0/,0/0", Default4( 1.0, 1.0, 1.0, 1.0 ) );
 Texture2D g_tOpacity < Channel( RGBA, Box( Opacity ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( LayerBlend, Linear, 8, "None", "_bm", ",0/,0/0", Default4( 0.0, 0.0, 0.0, 1.0 ) );
+Texture2D g_tLayerBlend < Channel( RGBA, Box( LayerBlend ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( Color2, Srgb, 8, "None", "_col2", ",0/,0/0", Default4( 1.0, 1.0, 1.0, 1.0 ) );
+Texture2D g_tColor2 < Channel( RGBA, Box( Color2 ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
+
+CreateInputTexture2D( Normal2, Linear, 8, "None", "_nml2", ",0/,0/0", Default4( 0.5, 0.5, 1.0, 1.0 ) );
+Texture2D g_tNormal2 < Channel( RGBA, Box( Normal2 ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( Gloss2, Linear, 8, "None", "_gls2", ",0/,0/0", Default4( 0.3, 0.3, 0.3, 1.0 ) );
+Texture2D g_tGloss2 < Channel( RGBA, Box( Gloss2 ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); >;
+
+CreateInputTexture2D( Specular2, Srgb, 8, "None", "_spc2", ",0/,0/0", Default4( 0.04, 0.04, 0.04, 1.0 ) );
+Texture2D g_tSpecular2 < Channel( RGBA, Box( Specular2 ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
 
 // Baked sky lightmap (rBSP lump 0x62): colour with an RGBM-style scale in alpha, and a world-space dominant
 // direction whose length is its strength. Decoded as the game's world shaders do.
@@ -259,6 +279,11 @@ float4 g_vR2SurfaceUvChannels < Default4( -1.0, -1.0, -1.0, -1.0 ); >; // color,
 float4 g_vR2AuxUvChannels < Default4( -1.0, -1.0, -1.0, -1.0 ); >;     // occlusion, cavity, emissive, opacity
 float g_flR2EmissiveMultiply < Default( 0.0 ); >;
 float g_flR2EmissiveMultiplyUvChannel < Default( -1.0 ); >;
+float g_flR2Layered < Default( 0.0 ); >;
+float g_flR2LayeredOpacity < Default( 0.0 ); >;
+float g_flR2LayerBlendRamp < Default( 0.0 ); >;
+float g_flR2VertexTint < Default( 0.0 ); >;
+float g_flR2VertexAlpha < Default( 0.0 ); >;
 
 float2 R2TransformUv( float2 meshUv, float4 rotScale, float3 translate )
 {
@@ -289,10 +314,39 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	float2 uv = R2TransformUv( meshUv, g_vR2UvRotScale, g_vR2UvTranslate );
 	float2 colorUv = R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.x );
 	float4 color = Tex2DS( g_tColor, g_sSampler, colorUv );
-	color.rgb *= g_vR2AlbedoTint.rgb;
 	float2 xy = Tex2DS( g_tNormal, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.y ) ).rg * 2.0 - 1.0;
 	float gloss = Tex2DS( g_tGloss, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.z ) ).r;
 	float3 specular = Tex2DS( g_tSpecular, g_sSampler, R2SampleUv( meshUv, uv, g_vR2SurfaceUvChannels.w ) ).rgb;
+
+	// World meshes populate COLOR0 from rBSP vertex colors; props using SkinnedVertex lack COLOR0.
+	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
+		float4 vertexColor = i.vR2VertexColor;
+	#else
+		float4 vertexColor = float4( 1.0, 1.0, 1.0, 0.0 );
+	#endif
+
+	// Two-layer surface blending (Lyr) and layered opacity reveal (Lyrtrans): sharpen vertex.a through the height mask.
+	float layerWeight = 0.0;
+	if ( g_flR2Layered > 0.5 || g_flR2LayeredOpacity > 0.5 )
+	{
+		float layerMask = Tex2DS( g_tLayerBlend, g_sSampler, uv ).r;
+		layerWeight = saturate( ( g_flR2LayerBlendRamp + 1.0 ) * vertexColor.a + g_flR2LayerBlendRamp * ( layerMask - 1.0 ) );
+	}
+	if ( g_flR2Layered > 0.5 )
+	{
+		float3 color2 = Tex2DS( g_tColor2, g_sSampler, uv ).rgb;
+		float2 xy2 = Tex2DS( g_tNormal2, g_sSampler, uv ).rg * 2.0 - 1.0;
+		float gloss2 = Tex2DS( g_tGloss2, g_sSampler, uv ).r;
+		float3 specular2 = Tex2DS( g_tSpecular2, g_sSampler, uv ).rgb;
+		color.rgb = lerp( color.rgb, color2, layerWeight );
+		xy = lerp( xy, xy2, layerWeight );
+		gloss = lerp( gloss, gloss2, layerWeight );
+		specular = lerp( specular, specular2, layerWeight );
+	}
+	color.rgb *= g_vR2AlbedoTint.rgb;
+	if ( g_flR2VertexTint > 0.5 )
+		color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
+
 	float occlusion = Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r
 		* Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r;
 	float3 emissive = Tex2DS( g_tEmissive, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.z ) ).rgb
@@ -302,6 +356,12 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	float opacity = ( g_flUseColorAlpha > 0.5 ? color.a : 1.0 )
 		* Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r
 		* g_vR2AlbedoTint.a;
+	#if S_LIGHTMAP || S_R2_VERTEX_COLOR
+		if ( g_flR2VertexAlpha > 0.5 )
+			opacity *= vertexColor.a;
+	#endif
+	if ( g_flR2LayeredOpacity > 0.5 )
+		opacity *= 1.0 - layerWeight;
 
 	// The uber shaders' alpha fades: by how edge-on the surface is seen, and by distance from the camera.
 	float3 positionWs = i.vPositionWithOffsetWs.xyz;

@@ -539,7 +539,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var lightmap = lit && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.ContainsKey( key ) )
-					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
+					variants[key] = (lightmap < 0
+						? CreateWorldVertexColorMaterial( name )
+						: CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight )) ?? material;
 				if ( !groups.TryGetValue( key, out var group ) )
 					groups[key] = group = ([], [], []);
 				for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
@@ -552,11 +554,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
 						var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
 						var uv = RespawnBsp.ReadVector2( record[8..] );
+						var vertexColor = new Color32( record[16], record[17], record[18], record[19] );
 						var lightmapUv = lit ? RespawnBsp.ReadVector2( record[20..] ) : Vector2.Zero;
 						mapped = group.Vertices.Count;
 						group.Map.Add( vertexKey, mapped );
 						group.Vertices.Add( new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
 						{
+							Color = vertexColor,
 							TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 )
 						} );
 					}
@@ -644,6 +648,16 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// <summary>One lightmap page's textures, and the map's light data its real-time lights index.</summary>
 	private sealed record Lightmap( Texture Color, Texture Direction, Texture LightIds, Texture LightVisibility, Texture Lights );
 
+	/// <summary>A map-scoped RPak world material with vertex colors enabled, leaving shared prop materials untouched.</summary>
+	private Material CreateWorldVertexColorMaterial( string name )
+	{
+		var material = Mount.Assets?.LoadMaterial( name, $"source1/{Host.Ident}/{path}/world/{RespawnAssets.NormalizeName( name )}.vmat" );
+		if ( material is null )
+			return null;
+		material.SetFeature( "F_R2_VERTEX_COLOR", 1 );
+		return material;
+	}
+
 	/// <summary>An RPak material lit by one baked lightmap page. VMT fallbacks keep dynamic lighting.</summary>
 	private Material CreateLightmappedMaterial( string name, int page, Lightmap lightmap, Color skyLight )
 	{
@@ -651,6 +665,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( material is null )
 			return null;
 		material.SetFeature( "F_LIGHTMAP", 1 );
+		material.SetFeature( "F_R2_VERTEX_COLOR", 1 );
 		material.Set( "g_tLightmapColor", lightmap.Color );
 		material.Set( "g_tLightmapDirection", lightmap.Direction );
 		material.Set( "g_vSkyLightColor", new Vector3( skyLight.r, skyLight.g, skyLight.b ) );

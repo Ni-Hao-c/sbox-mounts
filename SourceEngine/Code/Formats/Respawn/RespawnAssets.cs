@@ -505,6 +505,11 @@ internal sealed partial class RespawnAssets
 		material.Set( "g_tGloss", SolidTexture( gloss ) );
 		material.Set( "g_tSpecular", SolidTexture( 0.04f ) );
 		material.Set( "g_tEmissive", Texture.Black );
+		material.Set( "g_tLayerBlend", Texture.Black );
+		material.Set( "g_tColor2", Texture.White );
+		material.Set( "g_tNormal2", FlatNormal );
+		material.Set( "g_tGloss2", SolidTexture( gloss ) );
+		material.Set( "g_tSpecular2", SolidTexture( 0.04f ) );
 		foreach ( var attribute in new[] { "g_tOcclusion", "g_tCavity", "g_tOpacity", "g_tEmissiveMultiply" } )
 			material.Set( attribute, Texture.White );
 		return material;
@@ -534,6 +539,11 @@ internal sealed partial class RespawnAssets
 	private const int EmissiveSlot = 4;
 	private const int OpacitySlot = 13;
 	private const int EmissiveMultiplySlot = 17;
+	private const int LayerBlendSlot = 22;
+	private const int Albedo2Slot = 23;
+	private const int Normal2Slot = 24;
+	private const int Gloss2Slot = 25;
+	private const int Specular2Slot = 26;
 	private static readonly Regex UvChannelPattern = new( @"UV[1-4](?<channels>[0-3]+)(?=Samp|_)", RegexOptions.CultureInvariant );
 
 	private (List<int> RawHandles, List<(int HandleIndex, ulong Guid, string Name)> Textures) GetMaterialTextureSlots( ulong guid )
@@ -556,7 +566,7 @@ internal sealed partial class RespawnAssets
 
 	private static readonly (string Suffix, string Attribute)[] Slots =
 	[
-		("_col", "g_tColor"), ("_nml", "g_tNormal"), ("_gls", "g_tGloss"), ("_spc", "g_tSpecular"),
+		("_col", "g_tColor"), ("_nml", "g_tNormal"), ("_gls", "g_tGloss"), ("_exp", "g_tGloss"), ("_spc", "g_tSpecular"),
 		("_ao", "g_tOcclusion"), ("_cav", "g_tCavity"), ("_ilm", "g_tEmissive"), ("_opa", "g_tOpacity"),
 	];
 
@@ -572,6 +582,8 @@ internal sealed partial class RespawnAssets
 		var (rawHandles, textures) = GetMaterialTextureSlots( guid );
 		var hasEmul = features.Contains( "Emul" );
 		var hasEmit = features.Contains( "Emit" );
+		var isLayered = features.Contains( "Lyr" );
+		var isLayeredOpacity = features.Contains( "Lyrtrans" );
 		bool HasBaseSuffix( string suffix ) => textures.Any( t =>
 			t.HandleIndex <= OpacitySlot
 			&& !(t.HandleIndex == EmissiveSlot && hasEmit)
@@ -581,6 +593,16 @@ internal sealed partial class RespawnAssets
 			string attribute = null;
 			if ( handleIndex == EmissiveMultiplySlot && hasEmul )
 				attribute = "g_tEmissiveMultiply";
+			else if ( handleIndex == LayerBlendSlot && (isLayered || isLayeredOpacity) )
+				attribute = "g_tLayerBlend";
+			else if ( isLayered && handleIndex == Albedo2Slot )
+				attribute = "g_tColor2";
+			else if ( isLayered && handleIndex == Normal2Slot )
+				attribute = "g_tNormal2";
+			else if ( isLayered && handleIndex == Gloss2Slot )
+				attribute = "g_tGloss2";
+			else if ( isLayered && handleIndex == Specular2Slot )
+				attribute = "g_tSpecular2";
 			else if ( handleIndex == EmissiveSlot && hasEmit )
 				attribute = "g_tEmissive";
 			else if ( handleIndex <= OpacitySlot && Slots.FirstOrDefault( s => textureName.EndsWith( s.Suffix, StringComparison.OrdinalIgnoreCase ) ).Attribute is { } matched )
@@ -603,12 +625,14 @@ internal sealed partial class RespawnAssets
 			boundSlots.Add( attribute, handleIndex );
 			material.Set( attribute, loaded );
 		}
-		if ( !boundSlots.ContainsKey( "g_tNormal" ) )
-			material.Set( "g_tNormal", FlatNormal );
-		foreach ( var (attribute, value) in new[] { ("g_tGloss", 0.3f), ("g_tSpecular", 0.04f), ("g_tEmissive", 0f) } )
+		foreach ( var attribute in new[] { "g_tNormal", "g_tNormal2" } )
+			if ( !boundSlots.ContainsKey( attribute ) )
+				material.Set( attribute, FlatNormal );
+		foreach ( var (attribute, value) in new[] { ("g_tGloss", 0.3f), ("g_tGloss2", 0.3f), ("g_tSpecular", 0.04f), ("g_tSpecular2", 0.04f),
+			("g_tEmissive", 0f), ("g_tLayerBlend", 0f) } )
 			if ( !boundSlots.ContainsKey( attribute ) )
 				material.Set( attribute, value == 0 ? Texture.Black : SolidTexture( value ) );
-		foreach ( var attribute in new[] { "g_tColor", "g_tOcclusion", "g_tCavity", "g_tOpacity", "g_tEmissiveMultiply" } )
+		foreach ( var attribute in new[] { "g_tColor", "g_tColor2", "g_tOcclusion", "g_tCavity", "g_tOpacity", "g_tEmissiveMultiply" } )
 			if ( !boundSlots.ContainsKey( attribute ) )
 				material.Set( attribute, Texture.White );
 		if ( boundSlots.ContainsKey( "g_tEmissiveMultiply" ) )
@@ -621,8 +645,9 @@ internal sealed partial class RespawnAssets
 	/// <summary>
 	/// What the material's shader set does with its CBufUberStatic (see r2_model.shader), going by the feature names Respawn
 	/// builds shader set names from: Unlit, Adf (alpha distance fade), Aef (alpha edge fade), Emit, Emul (emissive multiply),
-	/// Opam (opacity multiply), Cut (alpha test), Uv1..3... (UV transforms, "a" when translation scrolls with time), and
-	/// UV&lt;n&gt;&lt;digits&gt; (per-texture UV channel selectors in register order, with Emul's t17 immediately after t4).
+	/// Opam (opacity multiply), Cut (alpha test), Lyr / Lyrtrans (vertex-alpha + blend mask), Vcolt / Vcola (vertex colour
+	/// tint / alpha), Uv1..3... (UV transforms, "a" when translation scrolls with time), and UV&lt;n&gt;&lt;digits&gt;
+	/// (per-texture UV channel selectors in register order, with Emul's t17 immediately after t4).
 	/// </summary>
 	private void ApplyShaderFeatures( Material material, ulong guid, string name, HashSet<string> features, List<int> rawHandles, Dictionary<string, int> boundSlots )
 	{
@@ -648,6 +673,20 @@ internal sealed partial class RespawnAssets
 			material.Set( "g_flUseColorAlpha", 1f );
 		if ( features.Contains( "Cut" ) && F( 152 ) is > 0 and <= 1 )
 			material.Set( "g_flR2AlphaReference", F( 152 ) );
+		if ( features.Contains( "Lyr" ) && boundSlots.ContainsKey( "g_tColor2" ) )
+		{
+			material.Set( "g_flR2Layered", 1f );
+			material.Set( "g_flR2LayerBlendRamp", MathF.Max( F( 92 ), 0f ) );
+		}
+		if ( features.Contains( "Lyrtrans" ) && boundSlots.ContainsKey( "g_tLayerBlend" ) )
+		{
+			material.Set( "g_flR2LayeredOpacity", 1f );
+			material.Set( "g_flR2LayerBlendRamp", MathF.Max( F( 92 ), 0f ) );
+		}
+		if ( features.Contains( "Vcolt" ) )
+			material.Set( "g_flR2VertexTint", 1f );
+		if ( features.Contains( "Vcola" ) )
+			material.Set( "g_flR2VertexAlpha", 1f );
 
 		ApplyUvTransform( "Uv1", 0, "g_vR2UvRotScale", "g_vR2UvTranslate" );
 		ApplyUvTransform( "Uv2", 24, "g_vR2Uv2RotScale", "g_vR2Uv2Translate" );
