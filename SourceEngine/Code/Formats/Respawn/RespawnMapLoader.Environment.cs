@@ -209,6 +209,104 @@ partial class RespawnMapLoader
 		}
 		root.Enabled = true;
 	}
+
+	/// <summary>
+	/// 2D skybox using Titanfall 2's sky cubemap (materials/skies/skycube.vtf) wrapped in s&amp;box's sky shader, with
+	/// SkyIndirectLighting disabled so it does not flood lightmapped floors with unscaled sky specular.
+	/// </summary>
+	private void BuildSky2D( GameObject world )
+	{
+		var sky = new GameObject( false, "sky" ) { Parent = world, IsStatic = true };
+		sky.Tags.Add( "source1_skybox2d" );
+		var component = sky.AddComponent<SkyBox2D>();
+		component.SkyIndirectLighting = false;
+		if ( LoadSkyMaterial() is { } material )
+			component.SkyMaterial = material;
+		sky.Enabled = true;
+	}
+
+	private Material LoadSkyMaterial()
+	{
+		const string SkyTexturePath = "materials/skies/skycube.vtf";
+		Texture texture = null;
+		if ( Host.GetContentPath( SkyTexturePath ) is { } mountedPath )
+		{
+			try
+			{
+				var loaded = Texture.Load( $"{mountedPath}.vtex", false );
+				if ( loaded is { IsValid: true, IsError: false } )
+					texture = loaded;
+			}
+			catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
+			{
+				Log.Trace( $"Sky cubemap VTF loader fallback for '{SkyTexturePath}': {e.Message}" );
+			}
+		}
+
+		if ( texture is null && Host.TryOpenContentFile( SkyTexturePath, out var stream ) )
+		{
+			using ( stream )
+			{
+				var bytes = new byte[stream.Length];
+				stream.ReadExactly( bytes );
+				texture = ReadFirstCubemapVtf( bytes, $"source1/{Host.Ident}/skies/skycube.vtex" );
+			}
+		}
+
+		if ( texture is not { IsValid: true, IsError: false } )
+			return null;
+
+		_skyTexture = texture;
+		var material = Material.Create( $"source1/{Host.Ident}/skies/skycube.vmat", "shaders/sky.shader", false );
+		if ( material is not { IsValid: true } )
+			return null;
+		material.Set( "g_tSkyTexture", texture );
+		material.Set( "SkyTexture", texture );
+		material.Set( "SkyTint", Color.White );
+		return material;
+	}
+
+	/// <summary>Reads frame 0 of a Respawn BC6H cubemap VTF (7.5, format 66) as a named cube texture.</summary>
+	private static Texture ReadFirstCubemapVtf( byte[] vtf, string name )
+	{
+		const uint VtfMagic = 0x00465456;
+		const uint EnvmapFlag = 0x4000;
+		const int Bc6hFormat = 66;
+		const uint ImageResourceTag = 0x30;
+		if ( vtf.Length < 80 || BinaryPrimitives.ReadUInt32LittleEndian( vtf ) != VtfMagic )
+			return null;
+		int width = BinaryPrimitives.ReadUInt16LittleEndian( vtf.AsSpan( 16 ) );
+		int height = BinaryPrimitives.ReadUInt16LittleEndian( vtf.AsSpan( 18 ) );
+		var flags = BinaryPrimitives.ReadUInt32LittleEndian( vtf.AsSpan( 20 ) );
+		int frames = BinaryPrimitives.ReadUInt16LittleEndian( vtf.AsSpan( 24 ) );
+		var format = BinaryPrimitives.ReadInt32LittleEndian( vtf.AsSpan( 52 ) );
+		int mips = vtf[56];
+		if ( format != Bc6hFormat || (flags & EnvmapFlag) == 0 || width < 1 || width != height || frames < 1 || mips < 1 )
+			return null;
+
+		var resources = BinaryPrimitives.ReadInt32LittleEndian( vtf.AsSpan( 68 ) );
+		var offset = -1;
+		for ( var r = 0; r < resources && 80 + r * 8 + 8 <= vtf.Length; r++ )
+		{
+			if ( (BinaryPrimitives.ReadUInt32LittleEndian( vtf.AsSpan( 80 + r * 8 ) ) & 0xFFFFFF) == ImageResourceTag )
+				offset = BinaryPrimitives.ReadInt32LittleEndian( vtf.AsSpan( 84 + r * 8 ) );
+		}
+		int FaceBytes( int mip ) => Math.Max( 1, (Math.Max( 1, width >> mip ) + 3) / 4 ) * Math.Max( 1, (Math.Max( 1, height >> mip ) + 3) / 4 ) * 16;
+		var total = Enumerable.Range( 0, mips ).Sum( mip => FaceBytes( mip ) * 6 * frames );
+		if ( offset < 0 || offset + total > vtf.Length )
+			return null;
+
+		var data = new byte[total / frames];
+		int source = offset, written = 0;
+		for ( var mip = mips - 1; mip >= 0; mip-- )
+		{
+			var cube = FaceBytes( mip ) * 6;
+			vtf.AsSpan( source, cube ).CopyTo( data.AsSpan( written ) );
+			written += cube;
+			source += cube * frames;
+		}
+		return Texture.CreateCube( width, height, ImageFormat.BC6H ).WithName( name ).WithData( data ).WithMips( mips ).Finish();
+	}
 }
 
 partial class RespawnMapLoader
