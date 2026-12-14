@@ -349,13 +349,196 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			?? cameras.FirstOrDefault();
 	}
 
+	private const uint SkyMeshFlag = 0x4;
+	private const uint VertexTypeMask = 0x600;
+
+	private static bool IsPlayerSpawn( string classname ) =>
+		classname is not null
+		&& (classname.Equals( "info_player_start", StringComparison.OrdinalIgnoreCase )
+			|| classname.StartsWith( "info_spawnpoint_human", StringComparison.OrdinalIgnoreCase )
+			|| classname.StartsWith( "info_spawnpoint_pilot", StringComparison.OrdinalIgnoreCase ));
+
+	private static Vector3[] CollectPlayerSpawns( List<Dictionary<string, string>> entities )
+	{
+		var spawns = new List<Vector3>();
+		foreach ( var entity in entities )
+		{
+			if ( !IsPlayerSpawn( entity.GetValueOrDefault( "classname" ) ) )
+				continue;
+			if ( !entity.TryGetValue( "origin", out var rawOrigin ) || string.IsNullOrWhiteSpace( rawOrigin ) )
+				continue;
+			spawns.Add( ParseVector( rawOrigin ) );
+		}
+		return spawns.ToArray();
+	}
+
+	private static bool ContainsAnySpawn( BBox box, Vector3[] spawns )
+	{
+		foreach ( var spawn in spawns )
+		{
+			if ( box.Contains( spawn ) )
+				return true;
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// Splits a sky mesh into connected components by shared vertex position index and returns the smallest
+	/// positive-volume component bounds containing <paramref name="origin"/>, if any. Needed when a map batches
+	/// the playable world's outer toolsskybox shell with the 3D skybox room into one MeshEntry (e.g. mp_colony02).
+	/// </summary>
+	private static BBox? FindContainingComponentBounds(
+		RespawnBsp.MeshEntry mesh,
+		Vector3 origin,
+		Vector3[] positions,
+		ushort[] indices,
+		RespawnBsp.MaterialSortEntry[] sorts,
+		byte[] vertexData,
+		int stride )
+	{
+		if ( mesh.TriangleCount == 0 || mesh.MaterialSort >= sorts.Length )
+			return null;
+
+		var indexCount = mesh.TriangleCount * 3;
+		if ( mesh.FirstIndex < 0 || (long)mesh.FirstIndex + indexCount > indices.Length )
+			return null;
+
+		var sort = sorts[mesh.MaterialSort];
+		var localIds = new Dictionary<int, int>();
+		var parent = new List<int>();
+		var points = new List<Vector3>();
+
+		int GetOrAddVertex( int posIndex )
+		{
+			if ( !localIds.TryGetValue( posIndex, out var id ) )
+			{
+				id = parent.Count;
+				localIds.Add( posIndex, id );
+				parent.Add( id );
+				points.Add( positions[posIndex] );
+			}
+			return id;
+		}
+
+		int Find( int x )
+		{
+			var root = x;
+			while ( parent[root] != root )
+				root = parent[root];
+			while ( parent[x] != root )
+			{
+				var next = parent[x];
+				parent[x] = root;
+				x = next;
+			}
+			return root;
+		}
+
+		void Union( int a, int b )
+		{
+			var ra = Find( a );
+			var rb = Find( b );
+			if ( ra != rb )
+				parent[rb] = ra;
+		}
+
+		bool TryReadPositionIndex( int indexOffset, out int posIndex )
+		{
+			posIndex = 0;
+			var vertex = sort.FirstVertex + indices[indexOffset];
+			var byteOffset = (long)vertex * stride;
+			if ( vertex < 0 || byteOffset + stride > vertexData.Length )
+				return false;
+			posIndex = BinaryPrimitives.ReadInt32LittleEndian( vertexData.AsSpan( (int)byteOffset ) );
+			return posIndex >= 0 && posIndex < positions.Length;
+		}
+
+		for ( var tri = 0; tri < mesh.TriangleCount; tri++ )
+		{
+			var baseIndex = mesh.FirstIndex + tri * 3;
+			if ( !TryReadPositionIndex( baseIndex, out var p0 )
+				|| !TryReadPositionIndex( baseIndex + 1, out var p1 )
+				|| !TryReadPositionIndex( baseIndex + 2, out var p2 ) )
+				continue;
+
+			var a = GetOrAddVertex( p0 );
+			var b = GetOrAddVertex( p1 );
+			var c = GetOrAddVertex( p2 );
+			Union( a, b );
+			Union( b, c );
+		}
+
+		var componentBoxes = new Dictionary<int, BBox>();
+		for ( var i = 0; i < points.Count; i++ )
+		{
+			var root = Find( i );
+			var point = points[i];
+			componentBoxes[root] = componentBoxes.TryGetValue( root, out var box )
+				? box.AddPoint( point )
+				: new BBox( point, point );
+		}
+
+		BBox? smallest = null;
+		foreach ( var box in componentBoxes.Values )
+		{
+			if ( box.Volume <= 0 || !box.Contains( origin ) )
+				continue;
+			if ( smallest is null || box.Volume < smallest.Value.Volume )
+				smallest = box;
+		}
+		return smallest;
+	}
+
+	private static BBox? FindSkyShell(
+		RespawnBsp bsp,
+		BBox[] meshBoxes,
+		RespawnBsp.MeshEntry[] meshes,
+		Vector3 origin,
+		Vector3[] playerSpawns )
+	{
+		var candidateMeshes = new List<int>();
+		var meshCount = Math.Min( meshBoxes.Length, meshes.Length );
+		for ( var m = 0; m < meshCount; m++ )
+		{
+			if ( (meshes[m].Flags & SkyMeshFlag) != 0 && meshBoxes[m].Contains( origin ) )
+				candidateMeshes.Add( m );
+		}
+
+		if ( candidateMeshes.Count == 0 )
+			return null;
+
+		var positions = bsp.Lump<Vector3>( RespawnBsp.Vertices );
+		var indices = bsp.Lump<ushort>( RespawnBsp.MeshIndices );
+		var sorts = bsp.Lump<RespawnBsp.MaterialSortEntry>( RespawnBsp.MaterialSorts );
+		var vertexLumps = new Dictionary<uint, byte[]>();
+
+		BBox? bestShell = null;
+		foreach ( var m in candidateMeshes )
+		{
+			var mesh = meshes[m];
+			var type = mesh.Flags & VertexTypeMask;
+			var (lumpId, stride) = VertexLumps[type];
+			if ( !vertexLumps.TryGetValue( type, out var vertexData ) )
+				vertexLumps[type] = vertexData = bsp.Lump( lumpId );
+
+			var candidate = FindContainingComponentBounds( mesh, origin, positions, indices, sorts, vertexData, stride )
+				?? meshBoxes[m];
+			if ( ContainsAnySpawn( candidate, playerSpawns ) )
+				continue;
+			if ( bestShell is null || candidate.Volume < bestShell.Value.Volume )
+				bestShell = candidate;
+		}
+
+		return bestShell;
+	}
+
 	/// <summary>
 	/// The room the sky_camera sits in: the smallest sky-walled mesh (mesh flag 0x4, the toolsskybox shell) holding the
-	/// camera, which is how mp_angel_city's room is bounded though it pokes into world_mins/world_maxs. Failing that, the
-	/// meshes whose bounds hold the camera and lie outside the playable world, so no level geometry passing under the room
-	/// is taken for it.
+	/// camera, split by connected components when a map merges the world shell with the sky room, and rejecting any
+	/// candidate containing player spawns. Failing that, the meshes whose bounds hold the camera and lie outside the
+	/// playable world.
 	/// </summary>
-	private static SkyRoom? FindSkyRoom( List<Dictionary<string, string>> entities, BBox[] meshBoxes, RespawnBsp.MeshEntry[] meshes )
+	private static SkyRoom? FindSkyRoom( RespawnBsp bsp, List<Dictionary<string, string>> entities, BBox[] meshBoxes, RespawnBsp.MeshEntry[] meshes )
 	{
 		var camera = FindSkyCamera( entities );
 		if ( camera is null )
@@ -367,13 +550,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			.ToArray();
 		var scale = float.TryParse( camera.GetValueOrDefault( "skyscale" ) ?? camera.GetValueOrDefault( "scale" ), System.Globalization.NumberStyles.Float,
 			System.Globalization.CultureInfo.InvariantCulture, out var s ) && s > 0 ? s : 16;
-		var shell = Enumerable.Range( 0, Math.Min( meshBoxes.Length, meshes.Length ) )
-			.Where( m => (meshes[m].Flags & 4) != 0 && meshBoxes[m].Contains( origin ) )
-			.Select( m => meshBoxes[m] )
-			.OrderBy( box => box.Volume )
-			.Cast<BBox?>()
-			.FirstOrDefault();
-		if ( shell is { } walls )
+		var playerSpawns = CollectPlayerSpawns( entities );
+		if ( FindSkyShell( bsp, meshBoxes, meshes, origin, playerSpawns ) is { } walls )
 			return new SkyRoom( walls, origin, scale, otherCameras );
 		var worldspawn = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "worldspawn" );
 		BBox? world = worldspawn?.GetValueOrDefault( "world_mins" ) is { } mins && worldspawn.GetValueOrDefault( "world_maxs" ) is { } maxs
@@ -381,11 +559,16 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		BBox? room = null;
 		foreach ( var box in meshBoxes )
 		{
-			if ( !box.Contains( origin ) || world is { } w && w.Overlaps( box ) )
+			var invalidFallback = !box.Contains( origin )
+				|| (world is { } w && w.Overlaps( box ))
+				|| ContainsAnySpawn( box, playerSpawns );
+			if ( invalidFallback )
 				continue;
 			room = room is { } r ? r.AddBBox( box ) : box;
 		}
-		return room is { } bounds ? new SkyRoom( bounds, origin, scale, otherCameras ) : null;
+		return room is { } bounds && !ContainsAnySpawn( bounds, playerSpawns )
+			? new SkyRoom( bounds, origin, scale, otherCameras )
+			: null;
 	}
 
 	protected override void BuildScene()
@@ -397,7 +580,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var bsp = new RespawnBsp( Mount, path );
 		var entities = bsp.EntityText().SelectMany( RespawnBsp.ParseEntities ).ToList();
 		var meshBoxes = bsp.MeshBoxes();
-		var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
+		var sky = FindSkyRoom( bsp, entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
 		if ( skybox && sky is null )
 			return;
 		// The map leaves out the sky room; when one skybox shell wraps multiple sky_cameras (e.g. mp_nexus's
