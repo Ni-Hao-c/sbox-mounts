@@ -29,24 +29,31 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 		var mods = new List<Mod>();
 		foreach ( var folder in folders )
 		{
-			using var manifest = ReadObject( fs, $"{folder}/mod.json" );
-			if ( manifest is null ) continue;
-			var json = manifest.RootElement;
-			if ( !json.TryGetProperty( "Name", out var name ) || name.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace( name.GetString() ) )
-				throw new InvalidDataException( $"{folder}/mod.json: expected a nonempty Name." );
-			var modVersion = "0.0.0";
-			if ( json.TryGetProperty( "Version", out var v ) )
+			try
 			{
-				if ( v.ValueKind != JsonValueKind.String )
-					throw new InvalidDataException( $"{folder}/mod.json: expected a string Version." );
-				modVersion = v.GetString();
-			}
-			if ( !IsEnabled( enabled, name.GetString(), modVersion ) ) continue;
+				using var manifest = ReadObject( fs, $"{folder}/mod.json" );
+				if ( manifest is null ) continue;
+				var json = manifest.RootElement;
+				if ( !json.TryGetProperty( "Name", out var name ) || name.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace( name.GetString() ) )
+					throw new InvalidDataException( $"{folder}/mod.json: expected a nonempty Name." );
+				var modVersion = "0.0.0";
+				if ( json.TryGetProperty( "Version", out var v ) )
+				{
+					if ( v.ValueKind != JsonValueKind.String )
+						throw new InvalidDataException( $"{folder}/mod.json: expected a string Version." );
+					modVersion = v.GetString();
+				}
+				if ( !IsEnabled( enabled, name.GetString(), modVersion ) ) continue;
 
-			var priority = 0;
-			if ( json.TryGetProperty( "LoadPriority", out var rank ) && (rank.ValueKind != JsonValueKind.Number || !rank.TryGetInt32( out priority )) )
-				throw new InvalidDataException( $"{folder}/mod.json: expected an integer LoadPriority." );
-			mods.Add( new( folder, name.GetString(), priority ) );
+				var priority = 0;
+				if ( json.TryGetProperty( "LoadPriority", out var rank ) && (rank.ValueKind != JsonValueKind.Number || !rank.TryGetInt32( out priority )) )
+					throw new InvalidDataException( $"{folder}/mod.json: expected an integer LoadPriority." );
+				mods.Add( new( folder, name.GetString(), priority ) );
+			}
+			catch ( Exception e ) when ( e is IOException or InvalidDataException )
+			{
+				Log.Warning( $"{DefaultDirectory}: skipping mod '{folder}': {e.Message}" );
+			}
 		}
 
 		var unique = new List<Mod>();
@@ -96,16 +103,24 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 	{
 		var global = new List<string>();
 		var mapScoped = new List<string>();
-		using var config = ReadObject( fs, $"{folder}/vpk.json" );
-		foreach ( var file in fs.FindFile( folder, $"{VpkPrefix}*{VpkSuffix}" ).Order( StringComparer.Ordinal ) )
+		try
 		{
-			if ( !IsSegment( file ) ) continue;
-			var stem = file[VpkPrefix.Length..^VpkSuffix.Length];
-			var common = stem.Equals( "client_mp_common", StringComparison.OrdinalIgnoreCase ) || stem.Equals( "client_mp_northstar_common", StringComparison.OrdinalIgnoreCase );
-			var isPreload = config is not null && Declares( config, "Preload", file, stem );
-			var isMapOnly = config is not null && Declares( config, "MapOnly", file, stem );
-			var isGlobal = config is null ? common : isPreload && !isMapOnly;
-			(isGlobal ? global : mapScoped).Add( $"{folder}/{file}" );
+			using var config = ReadObject( fs, $"{folder}/vpk.json" );
+			foreach ( var file in fs.FindFile( folder, $"{VpkPrefix}*{VpkSuffix}" ).Order( StringComparer.Ordinal ) )
+			{
+				if ( !IsSegment( file ) ) continue;
+				var stem = file[VpkPrefix.Length..^VpkSuffix.Length];
+				var common = stem.Equals( "client_mp_common", StringComparison.OrdinalIgnoreCase ) || stem.Equals( "client_mp_northstar_common", StringComparison.OrdinalIgnoreCase );
+				var isPreload = config is not null && Declares( config, "Preload", file, stem );
+				var isMapOnly = config is not null && Declares( config, "MapOnly", file, stem );
+				var isGlobal = config is null ? common : isPreload && !isMapOnly;
+				(isGlobal ? global : mapScoped).Add( $"{folder}/{file}" );
+			}
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException )
+		{
+			Log.Warning( $"{folder}: skipping Northstar VPKs: {e.Message}" );
+			return ([], []);
 		}
 		return (global, mapScoped);
 	}

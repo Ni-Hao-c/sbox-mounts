@@ -31,9 +31,16 @@ partial class RespawnAssets
 		var aliases = new List<(string Alias, string Target)>();
 		foreach ( var root in modRoots )
 		{
-			var (modRules, modAliases) = ReadModPakRules( root );
-			rules.AddRange( modRules );
-			aliases.AddRange( modAliases );
+			try
+			{
+				var (modRules, modAliases) = ReadModPakRules( root );
+				rules.AddRange( modRules );
+				aliases.AddRange( modAliases );
+			}
+			catch ( Exception e ) when ( e is IOException or InvalidDataException )
+			{
+				Log.Warning( $"{root}/paks/rpak.json: skipping Northstar mod RPak rules: {e.Message}" );
+			}
 		}
 
 		var globalLoaded = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
@@ -62,7 +69,8 @@ partial class RespawnAssets
 			try { pak = new RPakFile( _fileSystem, rule.Path ); }
 			catch ( Exception e ) when ( IsPakReadError( e ) )
 			{
-				throw new InvalidDataException( $"{rule.Path}: could not index Northstar RPak: {e.Message}", e );
+				Log.Warning( $"{rule.Path}: skipping unreadable Northstar RPak: {e.Message}" );
+				continue;
 			}
 			_modPaks.Add( rule.Path );
 			foreach ( var asset in pak.Assets )
