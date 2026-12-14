@@ -316,6 +316,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
+	private Texture _skyTexture;
 
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
@@ -352,17 +353,23 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			?.GetValueOrDefault( "missionSelectImage" );
 	}
 
-	/// <summary>The 3D skybox: the sky room's bounds, the sky_camera in it and how much bigger the room draws.</summary>
-	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale );
+	/// <summary>The 3D skybox: the sky room's bounds, the level's sky_camera, its scale, and any other sky_cameras in the map.</summary>
+	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale, Vector3[] OtherCameras );
 
 	/// <summary>
-	/// The level's sky_camera. Maps can carry others for scripted moments (mp_angel_city's skybox_cam_intro); the level's
-	/// is named skybox_cam_level.
+	/// The level's sky_camera. Maps can carry others for scripted moments (mp_angel_city's skybox_cam_intro); prefer
+	/// skybox_cam_level, then any level-named camera, then one that isn't an intro/evac camera.
 	/// </summary>
 	private static Dictionary<string, string> FindSkyCamera( List<Dictionary<string, string>> entities )
 	{
 		var cameras = entities.Where( e => e.GetValueOrDefault( "classname" ) == "sky_camera" ).ToList();
-		return cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" ) == "skybox_cam_level" ) ?? cameras.FirstOrDefault();
+		return cameras.FirstOrDefault( e => string.Equals( e.GetValueOrDefault( "targetname" ), "skybox_cam_level", StringComparison.OrdinalIgnoreCase ) )
+			?? cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" )?.Contains( "level", StringComparison.OrdinalIgnoreCase ) == true )
+			?? cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" ) is not { } name
+				|| (!name.Contains( "intro", StringComparison.OrdinalIgnoreCase )
+					&& !name.Contains( "evac", StringComparison.OrdinalIgnoreCase )
+					&& !name.Contains( "dropship", StringComparison.OrdinalIgnoreCase )) )
+			?? cameras.FirstOrDefault();
 	}
 
 	/// <summary>
@@ -377,6 +384,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( camera is null )
 			return null;
 		var origin = ParseVector( camera.GetValueOrDefault( "origin" ) );
+		var otherCameras = entities
+			.Where( e => !ReferenceEquals( e, camera ) && e.GetValueOrDefault( "classname" ) == "sky_camera" )
+			.Select( e => ParseVector( e.GetValueOrDefault( "origin" ) ) )
+			.ToArray();
 		var scale = float.TryParse( camera.GetValueOrDefault( "skyscale" ) ?? camera.GetValueOrDefault( "scale" ), System.Globalization.NumberStyles.Float,
 			System.Globalization.CultureInfo.InvariantCulture, out var s ) && s > 0 ? s : 16;
 		var shell = Enumerable.Range( 0, Math.Min( meshBoxes.Length, meshes.Length ) )
@@ -386,7 +397,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			.Cast<BBox?>()
 			.FirstOrDefault();
 		if ( shell is { } walls )
-			return new SkyRoom( walls, origin, scale );
+			return new SkyRoom( walls, origin, scale, otherCameras );
 		var worldspawn = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "worldspawn" );
 		BBox? world = worldspawn?.GetValueOrDefault( "world_mins" ) is { } mins && worldspawn.GetValueOrDefault( "world_maxs" ) is { } maxs
 			? new BBox( ParseVector( mins ), ParseVector( maxs ) ) : null;
@@ -397,13 +408,14 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				continue;
 			room = room is { } r ? r.AddBBox( box ) : box;
 		}
-		return room is { } bounds ? new SkyRoom( bounds, origin, scale ) : null;
+		return room is { } bounds ? new SkyRoom( bounds, origin, scale, otherCameras ) : null;
 	}
 
 	protected override void BuildScene()
 	{
 		_models.Clear();
 		_worldPhysics.Clear();
+		_skyTexture = null;
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var (pakLoads, pakSeconds) = (RespawnAssets.PakLoads, RespawnAssets.PakSeconds);
 		try
@@ -414,8 +426,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
 			if ( skybox && sky is null )
 				return;
-			// The map leaves out the sky room, the skybox keeps only it.
-			bool Keep( Vector3 position ) => skybox == (sky is { } room && room.Bounds.Contains( position ));
+			// The map leaves out the sky room; when one skybox shell wraps multiple sky_cameras (e.g. mp_nexus's
+			// level and intro rooms), the 3D skybox keeps only what is nearest the level's sky_camera.
+			bool InSkyRoom( Vector3 position ) => sky is { } room && room.Bounds.Contains( position );
+			bool BelongsToSelectedSky( Vector3 position ) => sky is { } room
+				&& room.Bounds.Contains( position )
+				&& !room.OtherCameras.Any( other => position.DistanceSquared( other ) < position.DistanceSquared( room.Origin ) );
+			bool Keep( Vector3 position ) => skybox ? BelongsToSelectedSky( position ) : !InSkyRoom( position );
 
 			// The skybox is a separate scaled scene, not a second instance of world CM.
 			var worldCollision = skybox ? null : bsp.ReadWorldCollision();
@@ -425,7 +442,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 			var world = new GameObject( true, skybox ? "3d skybox content" : "worldspawn" );
 			if ( skybox )
+			{
 				world.Tags.Add( "skybox" );
+				world.AddComponent<RespawnSkyboxProjection>();
+			}
 			var worldLights = bsp.WorldLights();
 			var skyColor = SkyColor( worldLights );
 			// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
@@ -825,7 +845,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
 			if ( (prop.Flags & StaticPropFlagNoShadow) != 0 )
 				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
-			if ( prop.SolidType == 0 )
+			if ( skybox || prop.SolidType == 0 )
 				continue;
 			if ( prop.CollisionFlagsRemove != 0 )
 			{
@@ -937,17 +957,24 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		sun.WorldRotation = sunEntity is null ? Rotation.From( 50, 135, 0 ) : new Angles( angles.x, angles.y, 0 ).ToRotation();
 		var light = sun.AddComponent<DirectionalLight>();
 		light.LightColor = sunEntity is null ? Color.White * 3 : ParseColor( sunEntity.GetValueOrDefault( "_light" ), LightScale );
-		// Light probe volumes give what they light (static props, dynamic models) the sun as indexed light 0; mixed shadows
-		// keep the cascades on it. Lightmapped world surfaces aren't probe-lit and take it as a dynamic light.
-		light.BakeLightIndex = 0;
-		light.MixedShadows = true;
-		// Mixed shadows skip static casters by default; the lightmaps hold no sun, so static props must still cast into it.
-		light.IncludeStaticShadowCasters = true;
+		if ( !skybox )
+		{
+			// Light probe volumes give what they light (static props, dynamic models) the sun as indexed light 0; mixed shadows
+			// keep the cascades on it. Lightmapped world surfaces aren't probe-lit and take it as a dynamic light.
+			light.BakeLightIndex = 0;
+			light.MixedShadows = true;
+			// Mixed shadows skip static casters by default; the lightmaps hold no sun, so static props must still cast into it.
+			light.IncludeStaticShadowCasters = true;
+		}
+		else
+		{
+			light.Shadows = false;
+		}
 		// Only what's outside both the lightmaps and the light probe volumes takes this as its ambient.
 		var ambient = sun.AddComponent<AmbientLight>();
 		ambient.Color = sunEntity?.GetValueOrDefault( "_ambient" ) is { } ambientText ? ParseColor( ambientText, LightScale ) : Color.White * 0.2f;
 		if ( !skybox )
-			new GameObject( true, "sky" ) { Parent = world }.AddComponent<SkyBox2D>();
+			BuildSky2D( world );
 
 		var dynamic = new GameObject( true, "entities" ) { Parent = world };
 		foreach ( var entity in entities )
@@ -989,7 +1016,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			if ( float.TryParse( entity.GetValueOrDefault( "modelscale" ), System.Globalization.CultureInfo.InvariantCulture, out var scale ) && scale > 0 )
 				go.WorldScale = scale;
 			go.AddComponent<ModelRenderer>().Model = resource;
-			go.AddComponent<ModelCollider>().Model = resource;
+			if ( !skybox )
+				go.AddComponent<ModelCollider>().Model = resource;
 		}
 
 		if ( !skybox && entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) is "info_spawnpoint_human_start" or "info_spawnpoint_human" or "info_player_start" ) is { } spawn )

@@ -32,12 +32,17 @@ struct PixelInput
 #if ( PROGRAM == VFX_PROGRAM_VS )
 #include "sbox/vertex.slangh"
 
+float g_flR2SkyProjectionNear < Attribute( "R2SkyProjectionNear" ); Default( 0.0 ); >;
+
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput o = ProcessVertex( v );
 	o.vR2LightmapUv = v.vTexCoord2;
 	o.vR2VertexColor = v.vR2VertexColor;
-	return FinalizeVertex( o );
+	o = FinalizeVertex( o );
+	if ( g_flR2SkyProjectionNear > 0.0 && o.vPositionPs.w > 0.0 )
+		o.vPositionPs.z = min( g_flR2SkyProjectionNear, o.vPositionPs.w * ( 1.0 - g_flR2SkyProjectionNear ) );
+	return o;
 }
 #endif
 
