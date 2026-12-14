@@ -348,6 +348,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private readonly List<Texture> _mapTextures = [];
 	private BspProbeTextures _probeTextures;
 
+	private const string AngelCityOceanMaterial = "world/homestead/homestead_test_water_slow_01";
+
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
 	/// <summary>The level's name in the game's menus: a campaign level's mission (#SP_*_CAMPAIGN_NAME), a multiplayer map's #MP_*.</summary>
@@ -480,7 +482,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var sunEntity = FindEnvironment( entities );
 			var worldLights = bsp.WorldLights();
 			var skyColor = SkyColor( worldLights, sunEntity );
-			var models = BuildModels( bsp, skyColor, worldLights, useRenderMeshCollision, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
+			var replaceAngelCityOcean = !skybox && MapName.Equals( "mp_angel_city", StringComparison.OrdinalIgnoreCase );
+			var models = BuildModels( bsp, skyColor, worldLights, useRenderMeshCollision, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ),
+				replaceAngelCityOcean, out var angelCityOceanBounds );
 			var worldSeconds = timer.Elapsed.TotalSeconds;
 			if ( models.Length > 0 && models[0] is { } worldModel )
 			{
@@ -490,6 +494,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				if ( useRenderMeshCollision )
 					geometry.AddComponent<ModelCollider>().Model = worldModel;
 			}
+			if ( angelCityOceanBounds is { } oceanBounds )
+				BuildAngelCityOcean( world, oceanBounds );
 			if ( worldCollision is not null )
 				BuildWorldCollision( bsp, world, worldCollision );
 			if ( !skybox )
@@ -588,8 +594,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	};
 
 	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
-	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, bool worldRenderMeshCollision, Func<int, bool> includeMesh )
+	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, bool worldRenderMeshCollision, Func<int, bool> includeMesh,
+		bool replaceAngelCityOcean, out BBox? angelCityOceanBounds )
 	{
+		angelCityOceanBounds = null;
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
 		// Lazily create the world lights GPU texture only if at least one lightmap page actually uses realtime lights.
@@ -629,19 +637,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var name = names[sort.TexData];
 				if ( name.StartsWith( "tools/" ) )
 					continue;
+				var type = mesh.Flags & 0x600;
+				var (_, stride) = VertexLumps[type];
+				var data = vertexData[type];
+				if ( modelIndex == 0 && replaceAngelCityOcean && name.Equals( AngelCityOceanMaterial, StringComparison.OrdinalIgnoreCase ) )
+				{
+					for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
+					{
+						var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
+						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( data.Span[(vertex * stride)..] )];
+						angelCityOceanBounds = angelCityOceanBounds is { } bounds ? bounds.AddPoint( position ) : new BBox( position, position );
+					}
+					continue;
+				}
 				if ( !materials.TryGetValue( name, out var material ) )
 					materials[name] = material = LoadWorldMaterial( name );
 				if ( material is null || Mount.Assets?.IsEffectCard( material ) == true )
 					continue;
-				var type = mesh.Flags & 0x600;
-				var (_, stride) = VertexLumps[type];
-				var data = vertexData[type];
-				// Lit vertex types (flat, bump) carry lightmap coordinates at +20; unlit ones have none.
+				// Lit vertex types (flat, bump) carry RGBA8 vertex colour at +16 and lightmap coordinates at +20; unlit ones have none.
 				var lit = type is 0x000 or 0x200;
-				var lightmap = lit && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
+				var isWater = Mount.Assets?.IsWaterMaterial( material ) == true;
+				var lightmap = lit && !isWater && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.ContainsKey( key ) )
-					variants[key] = (lightmap < 0
+					variants[key] = isWater ? material : (lightmap < 0
 						? CreateWorldVertexColorMaterial( name )
 						: CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight )) ?? material;
 				if ( !groups.TryGetValue( key, out var group ) )
@@ -708,6 +727,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		return result.ToArray();
 	}
 
+	/// <summary>Replaces mp_angel_city's flat ocean plane locally with a finite <see cref="WaterBody"/>.</summary>
+	private static void BuildAngelCityOcean( GameObject world, BBox oceanBounds )
+	{
+		var ocean = new GameObject( true, "ocean" )
+		{
+			Parent = world,
+			LocalPosition = new Vector3( oceanBounds.Center.x, oceanBounds.Center.y, oceanBounds.Maxs.z )
+		};
+		var water = ocean.AddComponent<WaterBody>( false );
+		water.Ocean = false;
+		water.Size = new Vector2( oceanBounds.Size.x, oceanBounds.Size.y );
+		water.Depth = 512f;
+		water.Material = Material.Load( "materials/water/blue.water.vmat" );
+		water.Waves = true;
+		water.WaveHeight = 4f;
+		water.WaveLength = 512f;
+		water.WaveWidth = 512f;
+		water.WaveSteepness = 0.25f;
+		water.WaveSpeed = 0.75f;
+		water.Reflections = WaterBody.ReflectionType.ScreenSpace;
+		water.ReflectionEnvironment = WaterBody.EnvironmentMode.Sky;
+		water.Enabled = true;
+	}
+
 	/// <summary>
 	/// RPak material, else a VMT shipped in the VPKs. Names with neither are dev and effect surfaces (team edge
 	/// detection, holo grids, debugempty) that need Respawn's own shaders; they are left out rather than drawn as errors.
@@ -754,9 +797,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// <summary>A map-scoped RPak world material with vertex colors enabled, leaving shared prop materials untouched.</summary>
 	private Material CreateWorldVertexColorMaterial( string name )
 	{
-		var material = Mount.Assets?.LoadMaterial( name, $"source1/{Host.Ident}/{path}/world/{RespawnAssets.NormalizeName( name )}.vmat" );
+		var normalized = RespawnAssets.NormalizeName( name );
+		var baseResourceName = $"source1/{Host.Ident}/materials/{normalized}.vmat";
+		var copyResourceName = $"source1/{Host.Ident}/{path}/world/{normalized}.vmat";
+		var material = Mount.Assets?.CreateMaterialCopy( name, baseResourceName, copyResourceName );
 		if ( material is null )
 			return null;
+		_mapMaterials.Add( material );
 		material.SetFeature( "F_R2_VERTEX_COLOR", 1 );
 		return material;
 	}

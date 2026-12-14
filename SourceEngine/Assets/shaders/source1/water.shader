@@ -9,19 +9,27 @@ Feature( F_SOURCE_WATER, 0..1, "Source 1" );
 Feature( F_SOURCE_ALPHA_SINE, 0..1, "Source 1" );
 Feature( F_SOURCE_PROXIES, 0..1, "Source 1" );
 Feature( F_SOURCE_TEXTURE_ANIMATION, 0..1, "Source 1" );
+Feature( F_SOURCE_VERTEX_ALPHA, 0..1, "Source 1" );
 
 #define S_TRANSLUCENT 1
 #define CUSTOM_MATERIAL_INPUTS
+StaticCombo( S_SOURCE_VERTEX_ALPHA, F_SOURCE_VERTEX_ALPHA, Sys( ALL ) );
 #include "sbox/shared.slangh"
 
 struct VertexInput
 {
 	#include "sbox/common_vertex_input.slangh"
+	#if S_SOURCE_VERTEX_ALPHA
+		float4 vSourceColor : COLOR0 < Semantic( Color ); >;
+	#endif
 };
 
 struct PixelInput
 {
 	#include "sbox/common_pixel_input.slangh"
+	#if S_SOURCE_VERTEX_ALPHA
+		float4 vSourceColor : COLOR0;
+	#endif
 	nointerpolation float flSourceAlpha : TEXCOORD15;
 	nointerpolation float flSourceFrame : TEXCOORD16;
 };
@@ -34,6 +42,9 @@ struct PixelInput
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput i = ProcessVertex( v );
+	#if S_SOURCE_VERTEX_ALPHA
+		i.vSourceColor = v.vSourceColor;
+	#endif
 	i.flSourceAlpha = SourceAlpha();
 	i.flSourceFrame = SourceFrame();
 	return FinalizeVertex( i );
@@ -117,6 +128,7 @@ float g_flSourceCheapWater < Default( 0 ); >;
 float g_flSourceWaterBlend < Default( 1 ); >;
 float g_flSourceBlurRefract < Default( 0 ); >;
 float g_flSourceWaterMultiTexture < Default( 0 ); >;
+float g_flSourceNormalReconstructZ < Default( 0 ); >;
 
 bool SourceCheapWater()
 {
@@ -201,18 +213,29 @@ float SourceWaterDepth( float2 position, float waterHeight, float capturedAlpha 
 	#endif
 }
 
+float3 DecodeSurfaceNormal( float3 encoded )
+{
+	if ( g_flSourceNormalReconstructZ > 0.5 )
+	{
+		// BC5 tangent-space normals store X/Y in R/G; negate Y to match r2_model.shader TransformNormal.
+		float2 xy = encoded.rg * 2 - 1;
+		return float3( xy.x, -xy.y, sqrt( saturate( 1 - dot( xy, xy ) ) ) );
+	}
+	return encoded * 2 - 1;
+}
+
 float3 SampleSurfaceNormal( PixelInput i, float2 uv, out float4 normalSample )
 {
 	#if S_SOURCE_WATER
 		normalSample = SourceWaterNormal( uv, i.vTextureCoords.xy, i.flSourceFrame );
-		float3 normalTs = normalSample.xyz * 2 - 1;
+		float3 normalTs = DecodeSurfaceNormal( normalSample.xyz );
 	#else
 		normalSample = g_tNormal.Sample( g_sNormal, SourceFrameUv( uv + g_vSourceNormalLayerScroll.xy * g_flTime, i.flSourceFrame ) );
-		float3 normalTs = normalize( normalSample.xyz * 2 - 1 );
+		float3 normalTs = normalize( DecodeSurfaceNormal( normalSample.xyz ) );
 	#endif
 	if ( g_flSourceHasNormal2 > 0.5 )
 	{
-		float3 second = g_tNormal2.Sample( g_sNormal2, uv + g_vSourceNormalLayerScroll.zw * g_flTime ).xyz * 2 - 1;
+		float3 second = DecodeSurfaceNormal( g_tNormal2.Sample( g_sNormal2, uv + g_vSourceNormalLayerScroll.zw * g_flTime ).xyz );
 		normalTs = normalize( float3( normalTs.xy + second.xy, normalTs.z * second.z ) );
 	}
 	return normalTs;
@@ -256,6 +279,9 @@ float3 CheapWaterColor( PixelInput i )
 		return ForwardOut( DepthNormals::Output( normalWs, waterRoughness, 1 ), 0 );
 	#else
 	float alpha = saturate( i.flSourceAlpha );
+	#if S_SOURCE_VERTEX_ALPHA
+		alpha *= saturate( i.vSourceColor.a );
+	#endif
 	float3 positionWs = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
 	float3 perturbation = Vector3WsToVs( normalTs.x * i.vTangentUWs + normalTs.y * i.vTangentVWs );
 	float2 offset = float2( perturbation.x, -perturbation.y ) * g_flSourceRefractAmount * alpha;
@@ -339,7 +365,7 @@ float3 CheapWaterColor( PixelInput i )
 			float3 cheapNormalWs = normalWs;
 			if ( !planarReflection )
 			{
-				float3 cheapNormalTs = SourceWaterNormal( i.vTextureCoords.xy, i.vTextureCoords.xy, i.flSourceFrame ).xyz * 2 - 1;
+				float3 cheapNormalTs = DecodeSurfaceNormal( SourceWaterNormal( i.vTextureCoords.xy, i.vTextureCoords.xy, i.flSourceFrame ).xyz );
 				cheapNormalWs = cheapNormalTs.x * i.vTangentUWs + cheapNormalTs.y * i.vTangentVWs + cheapNormalTs.z * i.vNormalWs;
 			}
 		#endif

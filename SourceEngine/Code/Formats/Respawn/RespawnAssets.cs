@@ -27,12 +27,16 @@ internal sealed partial class RespawnAssets
 	private readonly ConcurrentDictionary<string, Material> _commonMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, WeakReference<Material>> _weakMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _effectCards = new( StringComparer.OrdinalIgnoreCase );
+	private readonly ConcurrentDictionary<string, bool> _waterMaterials = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
 	/// Whether a material is an atmosphere effect card: the unlit, distance-faded godrays, dust and haze sheets
 	/// (shader sets "uberUnlit...Adf..."). They're left out of maps; they don't hold up outside the game's renderer.
 	/// </summary>
 	public bool IsEffectCard( Material material ) => material?.Name is { } name && _effectCards.ContainsKey( name );
+
+	/// <summary>Whether a material was routed to the shared Source 1 water/refract shader.</summary>
+	public bool IsWaterMaterial( Material material ) => material?.Name is { } name && _waterMaterials.ContainsKey( name );
 	private const long MipCacheBudget = 256L * 1024 * 1024;
 	private const int HeadlessMaxTextureDimension = 1024;
 	private const int DefaultMaxTextureDimension = 2048;
@@ -693,7 +697,7 @@ internal sealed partial class RespawnAssets
 			return cached;
 		if ( !TryFindMaterial( name, out var guid ) || !TryResolveAsset( guid, out var pakIndex, out _ ) )
 			return null;
-		var material = CreateMaterial( guid, resourceName );
+		var material = CreateMaterial( guid, name, resourceName );
 		if ( IsPersistentPak( pakIndex ) )
 			return _commonMaterials.GetOrAdd( resourceName, material );
 		_weakMaterials[resourceName] = new WeakReference<Material>( material );
@@ -765,17 +769,55 @@ internal sealed partial class RespawnAssets
 		("_ao", "g_tOcclusion"), ("_cav", "g_tCavity"), ("_ilm", "g_tEmissive"), ("_opa", "g_tOpacity"),
 	];
 
-	private static HashSet<string> ParseShaderFeatures( string name ) =>
-		name is null ? [] : Regex.Matches( name.Split( '_' )[0], "[A-Z][a-z0-9]*" ).Select( m => m.Value ).ToHashSet();
+	private static readonly string[] LiquidNameTokens = ["water", "puddle", "sludge", "pool", "river", "ocean", "canal", "stream"];
 
-	private Material CreateMaterial( ulong guid, string resourceName )
+	private string GetSurfaceProp( ulong material ) =>
+		TryResolveAsset( material, out var pak, out _ ) ? Extract( pak ).MaterialSurfaceProps.GetValueOrDefault( material ) : null;
+
+	private static HashSet<string> ParseShaderFeatures( string shaderSetName ) => shaderSetName is null
+		? []
+		: Regex.Matches( shaderSetName.Split( '_' )[0], "[A-Z][a-z0-9]*" ).Select( m => m.Value ).ToHashSet();
+
+	private static bool IsLiquidWaterMaterial( string name, string surfaceProp, HashSet<string> features, bool additive, bool alphaTest, bool hasOpacity )
 	{
-		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
+		if ( surfaceProp is null || !(surfaceProp.Equals( "water", StringComparison.OrdinalIgnoreCase ) || surfaceProp.Equals( "slime", StringComparison.OrdinalIgnoreCase )) )
+			return false;
+		if ( additive || alphaTest || hasOpacity )
+			return false;
+		if ( features.Contains( "Unlit" ) || features.Contains( "Cut" ) || features.Contains( "Opam" )
+			|| features.Contains( "Lyr" ) || features.Contains( "Lyrtrans" ) )
+			return false;
+		var normalized = NormalizeName( name );
+		if ( normalized.StartsWith( "world/decal/", StringComparison.OrdinalIgnoreCase ) )
+			return false;
+		return LiquidNameTokens.Any( token => normalized.Contains( token, StringComparison.OrdinalIgnoreCase ) );
+	}
+
+	private Material CreateMaterial( ulong guid, string name, string resourceName )
+	{
 		var shaderSetName = GetShaderSetName( guid );
 		var features = ParseShaderFeatures( shaderSetName );
+		var (rawHandles, textures) = GetMaterialTextureSlots( guid );
+		if ( TryResolveAsset( guid, out var headerPak, out _ )
+			&& Extract( headerPak ).MaterialHeaders.TryGetValue( guid, out var header ) )
+		{
+			var state = header.AsSpan()[0x50..0x70];
+			var blend = BinaryPrimitives.ReadUInt32LittleEndian( state );
+			var rasterizer = BinaryPrimitives.ReadUInt16LittleEndian( state[0x16..] );
+			var hasOpacity = textures.Any( t => t.Name.EndsWith( "_opa", StringComparison.OrdinalIgnoreCase ) );
+			var translucent = (blend & 2) != 0;
+			const int BlendOne = 2;
+			var additive = translucent && ((blend >> 7) & 31) + 1 == BlendOne;
+			var alphaTest = hasOpacity || (BinaryPrimitives.ReadUInt32LittleEndian( header.AsSpan()[0xC0..] ) & 0x10) != 0;
+			var doubleSided = (rasterizer & 0b110) == 0b010;
+
+			if ( IsLiquidWaterMaterial( name, GetSurfaceProp( guid ), features, additive, alphaTest, hasOpacity ) )
+				return CreateWaterMaterial( guid, name, resourceName, textures.Select( t => (t.Guid, t.Name) ).ToList(), features, translucent, doubleSided );
+		}
+
+		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
 		var boundSlots = new Dictionary<string, int>();
 		var boundTextures = new List<Texture>();
-		var (rawHandles, textures) = GetMaterialTextureSlots( guid );
 		var hasEmul = features.Contains( "Emul" );
 		var hasEmit = features.Contains( "Emit" );
 		var isLayered = features.Contains( "Lyr" );
@@ -837,6 +879,112 @@ internal sealed partial class RespawnAssets
 		TrackMaterialTextures( material, boundTextures.ToArray() );
 		ApplyRenderState( material, guid, boundSlots.ContainsKey( "g_tOpacity" ) );
 		ApplyShaderFeatures( material, guid, shaderSetName, features, rawHandles, boundSlots );
+		return material;
+	}
+
+	private Material CreateWaterMaterial( ulong guid, string name, string resourceName,
+		IReadOnlyList<(ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
+	{
+		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
+		_waterMaterials[material.Name] = true;
+		material.SetFeature( "F_SOURCE_WATER", 0 );
+		material.SetFeature( "F_RENDER_BACKFACES", doubleSided ? 1 : 0 );
+		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", translucent || features.Contains( "Vcola" ) ? 1 : 0 );
+
+		Texture tintTexture = null;
+		Texture normal1 = null;
+		Texture normal2 = null;
+		foreach ( var (index, (texture, textureName)) in textures.Index() )
+		{
+			if ( tintTexture is null && (textureName.EndsWith( "_col", StringComparison.OrdinalIgnoreCase )
+				|| (index == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) ))) )
+			{
+				tintTexture = LoadTexture( texture );
+			}
+			else if ( textureName.EndsWith( "_nml", StringComparison.OrdinalIgnoreCase ) )
+			{
+				if ( normal1 is null )
+					normal1 = LoadTexture( texture );
+				else if ( normal2 is null )
+					normal2 = LoadTexture( texture );
+			}
+		}
+
+		material.Set( "g_tNormal", normal1 ?? FlatNormal );
+		if ( normal1 is not null )
+		{
+			material.Set( "g_tNormal2", normal2 ?? normal1 );
+			material.Set( "g_flSourceHasNormal2", 1f );
+		}
+		material.Set( "g_flSourceNormalReconstructZ", 1f );
+
+		if ( tintTexture is not null )
+		{
+			material.Set( "g_tSourceTint", tintTexture );
+			material.Set( "g_flSourceHasTint", 1f );
+		}
+		var waterTextures = new List<Texture>( 3 );
+		if ( tintTexture is not null ) waterTextures.Add( tintTexture );
+		if ( normal1 is not null ) waterTextures.Add( normal1 );
+		if ( normal2 is not null ) waterTextures.Add( normal2 );
+		TrackMaterialTextures( material, waterTextures.ToArray() );
+
+		var constants = GetMaterialConstants( guid );
+		float F( int offset ) => BinaryPrimitives.ReadSingleLittleEndian( constants.AsSpan( offset ) );
+
+		var refractTint = Vector3.One;
+		var alpha = 1f;
+		var scroll1 = Vector2.Zero;
+		var scroll2 = Vector2.Zero;
+		if ( constants is not null )
+		{
+			var r = F( 96 );
+			var g = F( 100 );
+			var b = F( 104 );
+			if ( r > 0f || g > 0f || b > 0f )
+				refractTint = new Vector3( Math.Clamp( r, 0f, 1f ), Math.Clamp( g, 0f, 1f ), Math.Clamp( b, 0f, 1f ) );
+			if ( translucent && F( 108 ) is > 0f and < 1f )
+				alpha = Math.Clamp( F( 108 ), 0.35f, 1f );
+
+			if ( features.Any( f => f.StartsWith( "Uv1", StringComparison.Ordinal ) ) )
+			{
+				var sx = F( 0 );
+				var sy = F( 4 );
+				var tx = F( 8 );
+				var ty = F( 12 );
+				if ( sx * sx + sy * sy > 1e-6f && tx * tx + ty * ty > 1e-6f )
+				{
+					material.Set( "g_vSourceNormalTransformU", new Vector3( sx, sy, 0 ) );
+					material.Set( "g_vSourceNormalTransformV", new Vector3( tx, ty, 0 ) );
+				}
+			}
+			if ( features.Any( f => f.StartsWith( "Uv1", StringComparison.Ordinal ) && f.Contains( 'a' ) ) )
+				scroll1 = new Vector2( F( 16 ), F( 20 ) );
+			if ( features.Any( f => f.StartsWith( "Uv2", StringComparison.Ordinal ) && f.Contains( 'a' ) ) )
+				scroll2 = new Vector2( F( 40 ), F( 44 ) );
+		}
+
+		if ( !name.Contains( "frozen", StringComparison.OrdinalIgnoreCase ) )
+		{
+			if ( scroll1 == Vector2.Zero && scroll2 == Vector2.Zero )
+			{
+				scroll1 = new Vector2( 0.02f, 0.01f );
+				scroll2 = new Vector2( -0.015f, 0.02f );
+			}
+			else if ( scroll1 == Vector2.Zero )
+				scroll1 = scroll2 * 0.5f;
+			else if ( scroll2 == Vector2.Zero || scroll2 == scroll1 )
+				scroll2 = new Vector2( scroll1.x * 0.7f - scroll1.y * 0.3f, scroll1.y * 0.7f + scroll1.x * 0.3f );
+		}
+
+		material.Set( "g_vSourceNormalLayerScroll", new Vector4( scroll1.x, scroll1.y, scroll2.x, scroll2.y ) );
+		material.Set( "g_vSourceRefractTint", refractTint );
+		material.Set( "g_flSourceAlpha", alpha );
+		material.Set( "g_flSourceRefractAmount", 0.04f );
+		material.Set( "g_flSourceSceneReflection", 1f );
+		material.Set( "g_flSourceFresnel", 1f );
+		material.Set( "g_flSourceReflectAmount", 0.85f );
+		material.Set( "g_vSourceReflectTint", Vector3.One );
 		return material;
 	}
 
