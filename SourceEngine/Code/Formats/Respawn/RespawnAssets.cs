@@ -422,6 +422,7 @@ internal sealed partial class RespawnAssets
 		if ( features.Contains( "Unlit" ) && features.Contains( "Adf" ) )
 		{
 			_effectCards[material.Name] = true;
+			material.SetFeature( "F_ALPHA_TEST", 0 );
 			material.SetFeature( "F_R2_HIDDEN", 1 );
 		}
 		if ( features.Contains( "Unlit" ) )
