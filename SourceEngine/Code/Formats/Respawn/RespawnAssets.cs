@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Sandbox.Engine.Settings;
 
@@ -19,8 +20,12 @@ internal sealed partial class RespawnAssets
 	private readonly BaseFileSystem _fileSystem;
 	private readonly string _gameDirectory;
 	private readonly List<string> _paks = [];
+	private readonly string[] _pakFamilies = [];
+	private readonly bool[] _persistentPaks = [];
 	private readonly Dictionary<ulong, (int Pak, RPakFile.Asset Asset)> _assets = [];
-	private readonly ConcurrentDictionary<string, Material> _materials = new( StringComparer.OrdinalIgnoreCase );
+	// Common/UI assets stay strongly cached; map-specific materials and textures use weak references so switching maps frees VRAM.
+	private readonly ConcurrentDictionary<string, Material> _commonMaterials = new( StringComparer.OrdinalIgnoreCase );
+	private readonly ConcurrentDictionary<string, WeakReference<Material>> _weakMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _effectCards = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
@@ -31,8 +36,14 @@ internal sealed partial class RespawnAssets
 	private const long MipCacheBudget = 256L * 1024 * 1024;
 	private const int HeadlessMaxTextureDimension = 1024;
 	private const int DefaultMaxTextureDimension = 2048;
-	private readonly ConcurrentDictionary<ulong, Texture> _textures = new();
+	private readonly ConcurrentDictionary<ulong, Texture> _commonTextures = new();
+	private readonly ConcurrentDictionary<ulong, WeakReference<Texture>> _weakTextures = new();
+	private readonly ConcurrentDictionary<ulong, byte> _missingTextures = new();
+	// Keeps textures bound to a Material (and copies made from it) alive as long as the Material is reachable.
+	private readonly ConditionalWeakTable<Material, Texture[]> _materialTextures = new();
 	private readonly ConcurrentDictionary<int, Lazy<PakData>> _extracted = new();
+	private volatile int _preferredPak = -1;
+	private volatile int _preferredCommonPak = -1;
 	private readonly ConcurrentDictionary<int, WeakReference<PakMips>> _weakMips = new();
 	private readonly Dictionary<int, (PakMips Mips, LinkedListNode<int> Node)> _strongMips = [];
 	private readonly LinkedList<int> _mipLru = new();
@@ -72,11 +83,15 @@ internal sealed partial class RespawnAssets
 			if ( !families.TryGetValue( family, out var current ) || current.Patch < patch )
 				families[family] = (patch, path);
 		}
-		_paks.AddRange( families
+		var ordered = families
 			.OrderBy( f => !f.Key.Equals( "common", StringComparison.OrdinalIgnoreCase ) )
 			.ThenBy( f => f.Key.EndsWith( "_loadscreen", StringComparison.OrdinalIgnoreCase ) )
 			.ThenBy( f => f.Key, StringComparer.OrdinalIgnoreCase )
-			.Select( f => f.Value.Path ) );
+			.ToArray();
+		_paks.AddRange( ordered.Select( f => f.Value.Path ) );
+		_pakFamilies = ordered.Select( f => f.Key ).ToArray();
+		_persistentPaks = ordered.Select( f => f.Key.Equals( "common", StringComparison.OrdinalIgnoreCase )
+			|| f.Key.StartsWith( "ui", StringComparison.OrdinalIgnoreCase ) ).ToArray();
 
 		var indexed = ReadIndexCache() ?? BuildIndex();
 		for ( var i = 0; i < indexed.Length; i++ )
@@ -184,6 +199,7 @@ internal sealed partial class RespawnAssets
 	private sealed class PakData
 	{
 		public string[] StarPaks;
+		public readonly Dictionary<ulong, RPakFile.Asset> Assets = [];
 		public readonly Dictionary<ulong, byte[]> MaterialHeaders = [];
 		public readonly Dictionary<ulong, ulong[]> MaterialTextures = [];
 		public readonly Dictionary<ulong, byte[]> MaterialConstants = [];
@@ -200,12 +216,107 @@ internal sealed partial class RespawnAssets
 		public long Bytes;
 	}
 
+	private bool IsPersistentPak( int index ) => (uint)index < _persistentPaks.Length && _persistentPaks[index];
+
+	private int FindPakIndex( string family )
+	{
+		for ( var i = 0; i < _pakFamilies.Length; i++ )
+			if ( _pakFamilies[i].Equals( family, StringComparison.OrdinalIgnoreCase ) )
+				return i;
+		return -1;
+	}
+
+	/// <summary>
+	/// Prefers the active map's RPak (and its mode common pak) for non-common assets so loading a map
+	/// does not pull in unrelated alphabetically-earlier map RPaks that also contain the same GUID.
+	/// </summary>
+	internal void SetPreferredMap( string mapName )
+	{
+		if ( string.IsNullOrEmpty( mapName ) )
+		{
+			_preferredPak = -1;
+			_preferredCommonPak = -1;
+			return;
+		}
+		_preferredPak = FindPakIndex( mapName );
+		_preferredCommonPak = mapName.StartsWith( "sp_", StringComparison.OrdinalIgnoreCase ) ? FindPakIndex( "common_sp" )
+			: mapName.StartsWith( "mp_", StringComparison.OrdinalIgnoreCase ) ? FindPakIndex( "common_mp" )
+			: -1;
+	}
+
+	internal void ClearPreferredMap( string mapName )
+	{
+		if ( string.IsNullOrEmpty( mapName ) )
+			return;
+		var pak = FindPakIndex( mapName );
+		if ( pak >= 0 && _preferredPak == pak )
+		{
+			_preferredPak = -1;
+			_preferredCommonPak = -1;
+		}
+	}
+
+	private bool TryResolveAsset( ulong guid, out int pakIndex, out RPakFile.Asset asset )
+	{
+		if ( !_assets.TryGetValue( guid, out var primary ) )
+		{
+			pakIndex = -1;
+			asset = default;
+			return false;
+		}
+		if ( IsPersistentPak( primary.Pak ) )
+		{
+			pakIndex = primary.Pak;
+			asset = primary.Asset;
+			return true;
+		}
+
+		var preferredPak = _preferredPak;
+		if ( preferredPak >= 0 )
+		{
+			if ( primary.Pak == preferredPak )
+			{
+				pakIndex = primary.Pak;
+				asset = primary.Asset;
+				return true;
+			}
+			if ( Extract( preferredPak ).Assets.TryGetValue( guid, out var preferredAsset ) )
+			{
+				pakIndex = preferredPak;
+				asset = preferredAsset;
+				return true;
+			}
+		}
+
+		var preferredCommon = _preferredCommonPak;
+		if ( preferredCommon >= 0 )
+		{
+			if ( primary.Pak == preferredCommon )
+			{
+				pakIndex = primary.Pak;
+				asset = primary.Asset;
+				return true;
+			}
+			if ( preferredCommon != preferredPak && Extract( preferredCommon ).Assets.TryGetValue( guid, out var commonAsset ) )
+			{
+				pakIndex = preferredCommon;
+				asset = commonAsset;
+				return true;
+			}
+		}
+
+		pakIndex = primary.Pak;
+		asset = primary.Asset;
+		return true;
+	}
+
 	private const int MaterialHeaderSize = 0xD0;
 	/// <summary>The size of the game shaders' CBufUberStatic, the per-material constants.</summary>
 	private const int UberStaticSize = 0xE0;
 
 	/// <summary>A material's CBufUberStatic bytes, or null.</summary>
-	public byte[] GetMaterialConstants( ulong guid ) => Extract( _assets[guid].Pak ).MaterialConstants?.GetValueOrDefault( guid );
+	public byte[] GetMaterialConstants( ulong guid ) =>
+		TryResolveAsset( guid, out var pak, out _ ) ? Extract( pak ).MaterialConstants?.GetValueOrDefault( guid ) : null;
 
 	/// <summary>
 	/// The name of a material's shader set (the material header's pointer at 0x90), e.g. "uberUnlitVcoltVcolaAdfAefAddNoCocNoTsaaSamp2_fix".
@@ -214,9 +325,13 @@ internal sealed partial class RespawnAssets
 	public string GetShaderSetName( ulong material )
 	{
 		// Shader sets aren't indexed: they ship in the material's own pak or in common (the first pak).
-		var pak = _assets[material].Pak;
-		var set = BinaryPrimitives.ReadUInt64LittleEndian( Extract( pak ).MaterialHeaders[material].AsSpan( 0x90 ) );
-		return Extract( pak ).ShaderSetNames?.GetValueOrDefault( set ) ?? (pak != 0 && _paks.Count > 0 ? Extract( 0 ).ShaderSetNames?.GetValueOrDefault( set ) : null);
+		if ( !TryResolveAsset( material, out var pak, out _ ) )
+			return null;
+		var data = Extract( pak );
+		if ( !data.MaterialHeaders.TryGetValue( material, out var header ) )
+			return null;
+		var set = BinaryPrimitives.ReadUInt64LittleEndian( header.AsSpan( 0x90 ) );
+		return data.ShaderSetNames?.GetValueOrDefault( set ) ?? (pak != 0 && _paks.Count > 0 ? Extract( 0 ).ShaderSetNames?.GetValueOrDefault( set ) : null);
 	}
 	private const int TextureHeaderSize = 56;
 
@@ -236,6 +351,7 @@ internal sealed partial class RespawnAssets
 			{
 				if ( asset.Type == Matl )
 				{
+					data.Assets.TryAdd( asset.Guid, asset );
 					data.MaterialHeaders[asset.Guid] = pak.Read( asset.Header, MaterialHeaderSize ).ToArray();
 					// The header points to the texture GUIDs at 0x98 and to a second list at 0xA0 that follows them, which bounds the first.
 					var handles = pak.ReadPointer( asset.Header, 0x98 );
@@ -260,10 +376,11 @@ internal sealed partial class RespawnAssets
 					data.ShaderSetNames[asset.Guid] = pak.ReadString( pak.ReadPointer( asset.Header, 8 ) ) ?? "";
 				else if ( asset.Type == Txtr )
 				{
+					data.Assets.TryAdd( asset.Guid, asset );
 					var header = pak.Read( asset.Header, TextureHeaderSize ).ToArray();
 					var name = pak.ReadString( pak.ReadPointer( asset.Header, 8 ) ) ?? "";
 					data.Textures[asset.Guid] = (header, name);
-					if ( !_textures.ContainsKey( asset.Guid ) && PermanentMipBytes( header ) is var size and > 0 )
+					if ( !HasCachedTexture( asset.Guid ) && PermanentMipBytes( header ) is var size and > 0 )
 					{
 						var mips = pak.Read( asset.Cpu, size ).ToArray();
 						if ( pakMips.ByGuid.TryAdd( asset.Guid, mips ) )
@@ -351,7 +468,7 @@ internal sealed partial class RespawnAssets
 			{
 				if ( asset.Type != Txtr )
 					continue;
-				if ( asset.Guid != guid && _textures.ContainsKey( asset.Guid ) )
+				if ( asset.Guid != guid && HasCachedTexture( asset.Guid ) )
 					continue;
 				var header = pak.Read( asset.Header, TextureHeaderSize ).ToArray();
 				if ( PermanentMipBytes( header ) is var size and > 0 )
@@ -407,6 +524,33 @@ internal sealed partial class RespawnAssets
 			_strongMips.Clear();
 			_mipLru.Clear();
 			_strongMipBytes = 0;
+		}
+	}
+
+	/// <summary>
+	/// Releases transient per-map caches: CPU mip cache, non-persistent (map) extracted RPak metadata, and dead weak entries.
+	/// Common and UI RPaks stay extracted across map switches.
+	/// </summary>
+	internal void ReleaseMapCache()
+	{
+		ReleaseMipCache();
+		foreach ( var index in _extracted.Keys )
+		{
+			if ( !IsPersistentPak( index ) )
+			{
+				_extracted.TryRemove( index, out _ );
+				_weakMips.TryRemove( index, out _ );
+			}
+		}
+		foreach ( var (guid, weak) in _weakTextures )
+		{
+			if ( !weak.TryGetTarget( out _ ) )
+				_weakTextures.TryRemove( new KeyValuePair<ulong, WeakReference<Texture>>( guid, weak ) );
+		}
+		foreach ( var (name, weak) in _weakMaterials )
+		{
+			if ( !weak.TryGetTarget( out _ ) )
+				_weakMaterials.TryRemove( new KeyValuePair<string, WeakReference<Material>>( name, weak ) );
 		}
 	}
 
@@ -470,8 +614,36 @@ internal sealed partial class RespawnAssets
 		return name;
 	}
 
+	private bool TryGetCachedMaterial( string resourceName, out Material material )
+	{
+		if ( _commonMaterials.TryGetValue( resourceName, out material ) )
+			return true;
+		if ( _weakMaterials.TryGetValue( resourceName, out var weak ) && weak.TryGetTarget( out material ) )
+			return true;
+		material = null;
+		return false;
+	}
+
+	private bool TryGetCachedTexture( ulong guid, out Texture texture )
+	{
+		if ( _commonTextures.TryGetValue( guid, out texture ) && texture.IsValid )
+			return true;
+		if ( _weakTextures.TryGetValue( guid, out var weak ) && weak.TryGetTarget( out texture ) && texture.IsValid )
+			return true;
+		texture = null;
+		return false;
+	}
+
+	private bool HasCachedTexture( ulong guid ) => TryGetCachedTexture( guid, out _ );
+
+	private void TrackMaterialTextures( Material material, Texture[] textures )
+	{
+		if ( material is not null && textures is { Length: > 0 } )
+			_materialTextures.AddOrUpdate( material, textures );
+	}
+
 	/// <summary>A plain surface of one grey level, for a material the paks don't have.</summary>
-	public Material SolidMaterial( string resourceName, float level, float gloss = 0.3f ) => _materials.GetOrAdd( resourceName, _ =>
+	public Material SolidMaterial( string resourceName, float level, float gloss = 0.3f ) => _commonMaterials.GetOrAdd( resourceName, _ =>
 	{
 		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
 		material.Set( "g_tColor", SolidTexture( level ) );
@@ -486,9 +658,30 @@ internal sealed partial class RespawnAssets
 
 	public Material LoadMaterial( string name, string resourceName )
 	{
-		if ( !TryFindMaterial( name, out var guid ) )
+		if ( TryGetCachedMaterial( resourceName, out var cached ) )
+			return cached;
+		if ( !TryFindMaterial( name, out var guid ) || !TryResolveAsset( guid, out var pakIndex, out _ ) )
 			return null;
-		return _materials.GetOrAdd( resourceName, _ => CreateMaterial( guid, resourceName ) );
+		var material = CreateMaterial( guid, resourceName );
+		if ( IsPersistentPak( pakIndex ) )
+			return _commonMaterials.GetOrAdd( resourceName, material );
+		_weakMaterials[resourceName] = new WeakReference<Material>( material );
+		return material;
+	}
+
+	/// <summary>
+	/// Creates a per-map copy of an RPak material without caching the copy in <see cref="RespawnAssets"/>.
+	/// Callers own the returned copy and should release it via <see cref="Material.ReleaseCopy"/> when unloading.
+	/// </summary>
+	public Material CreateMaterialCopy( string name, string baseResourceName, string copyResourceName )
+	{
+		var baseMaterial = LoadMaterial( name, baseResourceName );
+		if ( baseMaterial is null )
+			return null;
+		var copy = baseMaterial.CreateCopy( copyResourceName );
+		if ( _materialTextures.TryGetValue( baseMaterial, out var textures ) )
+			TrackMaterialTextures( copy, textures );
+		return copy;
 	}
 
 	/// <summary>Texture GUIDs bound by a material, with the texture names that identify their slots.</summary>
@@ -502,10 +695,12 @@ internal sealed partial class RespawnAssets
 	public IReadOnlyList<(ulong Guid, string Name)> GetMaterialTextures( ulong guid )
 	{
 		var result = new List<(ulong, string)>();
-		foreach ( var texture in Extract( _assets[guid].Pak ).MaterialTextures.GetValueOrDefault( guid ) ?? [] )
+		if ( !TryResolveAsset( guid, out var materialPak, out _ ) )
+			return result;
+		foreach ( var texture in Extract( materialPak ).MaterialTextures.GetValueOrDefault( guid ) ?? [] )
 		{
-			if ( texture != 0 && _assets.TryGetValue( texture, out var entry ) && entry.Asset.Type == Txtr
-				&& Extract( entry.Pak ).Textures.TryGetValue( texture, out var data ) )
+			if ( texture != 0 && TryResolveAsset( texture, out var texPak, out var texAsset ) && texAsset.Type == Txtr
+				&& Extract( texPak ).Textures.TryGetValue( texture, out var data ) )
 				result.Add( (texture, data.Name) );
 		}
 		return result;
@@ -521,6 +716,7 @@ internal sealed partial class RespawnAssets
 	{
 		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
 		var bound = new HashSet<string>();
+		var boundTextures = new List<Texture>();
 		var textures = GetMaterialTextures( guid );
 		foreach ( var (index, (texture, textureName)) in textures.Index() )
 		{
@@ -531,7 +727,10 @@ internal sealed partial class RespawnAssets
 			if ( slot.Attribute is null || !bound.Add( slot.Attribute ) )
 				continue;
 			if ( LoadTexture( texture ) is { } loaded )
+			{
 				material.Set( slot.Attribute, loaded );
+				boundTextures.Add( loaded );
+			}
 		}
 		if ( !bound.Contains( "g_tNormal" ) )
 			material.Set( "g_tNormal", FlatNormal );
@@ -541,6 +740,7 @@ internal sealed partial class RespawnAssets
 		foreach ( var attribute in new[] { "g_tColor", "g_tOcclusion", "g_tCavity", "g_tOpacity" } )
 			if ( !bound.Contains( attribute ) )
 				material.Set( attribute, Texture.White );
+		TrackMaterialTextures( material, boundTextures.ToArray() );
 		ApplyRenderState( material, guid, bound.Contains( "g_tOpacity" ) );
 		ApplyShaderFeatures( material, guid );
 		return material;
@@ -590,7 +790,8 @@ internal sealed partial class RespawnAssets
 	/// </summary>
 	private void ApplyRenderState( Material material, ulong guid, bool hasOpacity )
 	{
-		var header = Extract( _assets[guid].Pak ).MaterialHeaders[guid];
+		if ( !TryResolveAsset( guid, out var pak, out _ ) || !Extract( pak ).MaterialHeaders.TryGetValue( guid, out var header ) )
+			return;
 		var state = header.AsSpan()[0x50..0x70];
 		var blend = BinaryPrimitives.ReadUInt32LittleEndian( state );
 		var rasterizer = BinaryPrimitives.ReadUInt16LittleEndian( state[0x16..] );
@@ -629,11 +830,23 @@ internal sealed partial class RespawnAssets
 
 	public Texture LoadTexture( ulong guid )
 	{
-		if ( _textures.TryGetValue( guid, out var cached ) )
+		if ( TryGetCachedTexture( guid, out var cached ) )
 			return cached;
-		var texture = _textures.GetOrAdd( guid, CreateTexture );
-		if ( texture is not null && _assets.TryGetValue( guid, out var entry ) )
-			ReleaseTextureMip( entry.Pak, guid );
+		if ( _missingTextures.ContainsKey( guid ) )
+			return null;
+		if ( !TryResolveAsset( guid, out var pakIndex, out var asset ) || asset.Type != Txtr )
+			return null;
+		var texture = CreateTexture( guid, pakIndex, asset );
+		if ( texture is null )
+		{
+			_missingTextures.TryAdd( guid, 0 );
+			return null;
+		}
+		if ( IsPersistentPak( pakIndex ) )
+			_commonTextures[guid] = texture;
+		else
+			_weakTextures[guid] = new WeakReference<Texture>( texture );
+		ReleaseTextureMip( pakIndex, guid );
 		return texture;
 	}
 
@@ -670,12 +883,9 @@ internal sealed partial class RespawnAssets
 	/// Texture v8: mips are stored smallest first. Permanent mips sit in the asset's CPU page; streamed (largest) mips
 	/// in the starpak at the asset's stream offset. Each mip is padded to 16 bytes.
 	/// </summary>
-	private Texture CreateTexture( ulong guid )
+	private Texture CreateTexture( ulong guid, int pakIndex, RPakFile.Asset asset )
 	{
-		if ( !_assets.TryGetValue( guid, out var entry ) )
-			return null;
-		var pak = Extract( entry.Pak );
-		var asset = entry.Asset;
+		var pak = Extract( pakIndex );
 		if ( !pak.Textures.TryGetValue( guid, out var texture ) || TextureLayout.Read( texture.Header ) is not { } layout )
 		{
 			Log.Trace( $"RPak texture {guid:X16}: its format or layer count is not supported." );
@@ -744,7 +954,7 @@ internal sealed partial class RespawnAssets
 		byte[] permanentMips = null;
 		if ( permanent > 0 && lastMip >= streamedCount )
 		{
-			permanentMips = GetTextureMips( entry.Pak, guid );
+			permanentMips = GetTextureMips( pakIndex, guid );
 			if ( permanentMips is null )
 			{
 				Log.Trace( $"RPak texture {guid:X16}: permanent mips are unavailable." );
