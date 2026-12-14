@@ -91,7 +91,8 @@ RenderState( DepthBiasClamp, F_R2_DECAL ? 0.0005 : 0 );
 	RenderState( DepthEnable, false );
 #endif
 
-SamplerState g_sSampler < Filter( Anisotropic ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState g_sSampler < Filter( Anisotropic ); MaxAniso( 4 ); AddressU( WRAP ); AddressV( WRAP ); >;
+SamplerState g_sAuxSampler < Filter( Bilinear ); AddressU( WRAP ); AddressV( WRAP ); >;
 
 CreateInputTexture2D( Color, Srgb, 8, "None", "_col", ",0/,0/0", Default4( 1.0, 1.0, 1.0, 1.0 ) );
 Texture2D g_tColor < Channel( RGBA, Box( Color ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
@@ -443,7 +444,7 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	bool colorSampled = false;
 	float opacity = g_vR2AlbedoTint.a;
 	if ( g_flR2HasOpacity > 0.5 )
-		opacity *= Tex2DS( g_tOpacity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r;
+		opacity *= Tex2DS( g_tOpacity, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.w ) ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
 		color = Tex2DS( g_tColor, g_sSampler, colorUv );
@@ -573,8 +574,8 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	color.rgb *= g_vR2AlbedoTint.rgb;
 	if ( g_flR2VertexTint > 0.5 )
 		color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
-	float occlusion = g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r : 1.0;
-	float cavity = g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r : 1.0;
+	float occlusion = g_flR2HasOcclusion > 0.5 ? Tex2DS( g_tOcclusion, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.x ) ).r : 1.0;
+	float cavity = g_flR2HasCavity > 0.5 ? Tex2DS( g_tCavity, g_sAuxSampler, R2SampleUv( meshUv, uv, g_vR2AuxUvChannels.y ) ).r : 1.0;
 	Material m = Material::Init();
 	m.Albedo = color.rgb;
 	m.Normal = TransformNormal( float3( xy, sqrt( saturate( 1.0 - dot( xy, xy ) ) ) ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );

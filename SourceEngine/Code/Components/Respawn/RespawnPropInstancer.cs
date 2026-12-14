@@ -33,7 +33,7 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 	[Property] public List<ChunkBatch> Batches { get; set; } = [];
 
 	private readonly List<RuntimeBatch> _runtime = [];
-	private bool _hasCullableBatches;
+	private readonly List<int> _cullableIndices = [];
 
 	protected override void OnEnabled()
 	{
@@ -59,7 +59,7 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 
 			var maxDistSq = batch.MaxDrawDistance > 0f ? batch.MaxDrawDistance * batch.MaxDrawDistance : 0f;
 			if ( maxDistSq > 0f )
-				_hasCullableBatches = true;
+				_cullableIndices.Add( _runtime.Count );
 
 			_runtime.Add( new RuntimeBatch
 			{
@@ -76,7 +76,7 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 
 	protected override void OnUpdate()
 	{
-		if ( _runtime.Count == 0 || !_hasCullableBatches )
+		if ( _cullableIndices.Count == 0 )
 			return;
 
 		UpdateVisibility();
@@ -95,12 +95,10 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 		}
 
 		var cameraLocal = WorldTransform.PointToLocal( camera.WorldPosition );
-		for ( var i = 0; i < _runtime.Count; i++ )
+		for ( var c = 0; c < _cullableIndices.Count; c++ )
 		{
+			var i = _cullableIndices[c];
 			var entry = _runtime[i];
-			if ( entry.MaxDrawDistanceSq <= 0f )
-				continue;
-
 			var visible = DistanceSquaredToBox( cameraLocal, entry.BoundsMins, entry.BoundsMaxs ) <= entry.MaxDrawDistanceSq;
 			if ( visible == entry.Visible )
 				continue;
@@ -131,7 +129,7 @@ public sealed class RespawnPropInstancer : Component, Component.ExecuteInEditor
 			_runtime[i].Instances?.Delete();
 
 		_runtime.Clear();
-		_hasCullableBatches = false;
+		_cullableIndices.Clear();
 	}
 
 	private static float DistanceSquaredToBox( Vector3 point, Vector3 mins, Vector3 maxs )

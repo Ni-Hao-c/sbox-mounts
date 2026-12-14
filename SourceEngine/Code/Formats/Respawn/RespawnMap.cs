@@ -779,7 +779,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		[0x600] = (RespawnBsp.VertsUnlitTs, 28),
 	};
 
-	private const float WorldAggregateChunkSize = 1024f;
+	private const float WorldAggregateChunkSize = 2048f;
 	private readonly record struct WorldAggregate( Model Model, List<AggregateFragmentInfo> Fragments );
 
 	private static void BuildWorldAggregates( GameObject geometry, List<WorldAggregate> aggregates )
@@ -1298,8 +1298,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private const byte SolidNone = 0;
 	private const byte StaticPropNoShadow = 0x10;
 	private const int MinInstancedPropsPerModel = 2;
-	private const float MinShadowCastingPropSize = 64f;
-	private const float PropInstanceChunkSize = 1024f;
+	private const float MinShadowCastingPropSize = 96f;
+	private const float PropInstanceChunkSize = 2048f;
 	private const float DrawDistanceBucketStep = 500f;
 	private const float DefaultGrassMaxDrawDistance = 2200f;
 	private const float MaxCullableDrawDistance = 32768f;
@@ -1363,7 +1363,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					loadedInstanced[prop.Model] = instancedModel = LoadInstancedModel( names[prop.Model], includePhysics: true );
 				if ( instancedModel is not null )
 				{
-					var propShadows = castShadows && ShouldPropCastShadows( instancedModel, scale );
+					var propShadows = castShadows && !IsGrassModel( names[prop.Model] ) && ShouldPropCastShadows( instancedModel, scale );
 					AddInstancedProp( chunks, prop, names[prop.Model], instancedModel, scale, propShadows );
 					if ( prop.SolidType != SolidNone && HasStaticPropCollision( prop ) )
 					{
@@ -1464,8 +1464,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		bool castShadows )
 	{
 		var maxDistBucket = QuantizeDrawDistance( prop.FadeMaxDist, modelPath );
-		var cellX = (int)MathF.Floor( prop.Origin.x / PropInstanceChunkSize );
-		var cellY = (int)MathF.Floor( prop.Origin.y / PropInstanceChunkSize );
+		// Non-fade-culled props keep one SceneModelInstances per (model, shadows) so GPU-driven culls and multi-draws them in one batch.
+		var cellX = maxDistBucket > 0 ? (int)MathF.Floor( prop.Origin.x / PropInstanceChunkSize ) : 0;
+		var cellY = maxDistBucket > 0 ? (int)MathF.Floor( prop.Origin.y / PropInstanceChunkSize ) : 0;
 		var key = new ChunkKey( prop.Model, castShadows, maxDistBucket, cellX, cellY );
 		if ( !chunks.TryGetValue( key, out var builder ) )
 			chunks[key] = builder = new ChunkBuilder( model, castShadows, maxDistBucket );
