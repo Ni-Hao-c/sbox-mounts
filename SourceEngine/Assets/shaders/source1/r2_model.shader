@@ -224,7 +224,7 @@ float3 R2ApplyHeightFog( float3 color, float3 position, bool additive = false )
 
 // Specular-gloss shading for Titanfall 2 surfaces: preserves authored _spc F0 on dielectrics (instead of forcing 0.04),
 // multiplies reflections by _cav (cavity), and swaps in the baked lightmap diffuse when S_LIGHTMAP is enabled.
-float4 ShadeR2( PixelInput i, Material m, float3 specular, float cavity, float3 indirect )
+float4 ShadeR2( PixelInput i, Material m, float3 specular, float cavity, float3 indirect, float emissiveAlpha )
 {
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
@@ -268,18 +268,52 @@ float4 ShadeR2( PixelInput i, Material m, float3 specular, float cavity, float3 
 	float3 specularAO = CalculateSpecularAmbientOcclusion( f, lighting );
 	lighting.vIndirectSpecular *= specularAO * cavity;
 	lighting.vSpecular *= lerp( 1.0, specularAO, f.flAmbientOcclusionDirectSpecular ) * cavity;
-	float4 color = float4( ( lighting.vDiffuse + lighting.vIndirectDiffuse ) * f.vDiffuseColor + f.vEmissive
-		+ lighting.vSpecular + lighting.vIndirectSpecular, m.Opacity );
+	float3 diffuse = ( lighting.vDiffuse + lighting.vIndirectDiffuse ) * f.vDiffuseColor;
+	float3 spec = lighting.vSpecular + lighting.vIndirectSpecular;
+	#if S_TRANSLUCENT
+		float3 emitted = f.vEmissive * emissiveAlpha;
+		if ( g_bWireframeMode )
+			return g_vWireframeColor;
+		if ( ToolsVis::WantsToolsVis() )
+		{
+			float4 visColor = float4( diffuse * m.Opacity + emitted + spec, m.Opacity );
+			return ShadingModelStandard::DoToolsVis( visColor, m, lighting );
+		}
+		// Premultiplied (ONE, INV_SRC_ALPHA): diffuse and its fog inscattering scale by opacity,
+		// while emissive (modulated by emissiveAlpha) and glass/screen specular only attenuate by fog transmittance.
+		if ( g_vR2FogDensity.w > 0.0 )
+		{
+			float4 fog = R2ComputeHeightFog( m.WorldPosition, g_vCameraPositionWs );
+			float transmittance = 1.0 - fog.a;
+			diffuse = lerp( diffuse, fog.rgb, fog.a ) * m.Opacity;
+			emitted *= transmittance;
+			spec *= transmittance;
+		}
+		else if ( g_bFogEnabled )
+		{
+			diffuse = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, diffuse ) * m.Opacity;
+			float transmittance = Fog::Transmittance( m.WorldPosition, m.ScreenPosition.xy );
+			emitted *= transmittance;
+			spec *= transmittance;
+		}
+		else
+		{
+			diffuse *= m.Opacity;
+		}
+		return float4( diffuse + emitted + spec, m.Opacity );
+	#else
+		float4 color = float4( diffuse + f.vEmissive + spec, m.Opacity );
 
-	if ( g_bWireframeMode )
-		return g_vWireframeColor;
-	if ( ToolsVis::WantsToolsVis() )
-		return ShadingModelStandard::DoToolsVis( color, m, lighting );
-	if ( g_vR2FogDensity.w > 0.0 )
-		color.rgb = R2ApplyHeightFog( color.rgb, m.WorldPosition, false );
-	else if ( g_bFogEnabled )
-		color.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, color.rgb );
-	return color;
+		if ( g_bWireframeMode )
+			return g_vWireframeColor;
+		if ( ToolsVis::WantsToolsVis() )
+			return ShadingModelStandard::DoToolsVis( color, m, lighting );
+		if ( g_vR2FogDensity.w > 0.0 )
+			color.rgb = R2ApplyHeightFog( color.rgb, m.WorldPosition, false );
+		else if ( g_bFogEnabled )
+			color.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, color.rgb );
+		return color;
+	#endif
 }
 
 float g_flUseColorAlpha < Default( 0.0 ); Range( 0.0, 1.0 ); >;
@@ -379,10 +413,6 @@ float3 g_vR2UvTranslate < Default3( 0.0, 0.0, 0.0 ); >;            // c_uv1Trans
 	m.Transmission = 0;
 	m.TextureCoords = uv;
 
-	float4 shaded = ShadeR2( i, m, specular, cavity, indirect );
-	#if S_TRANSLUCENT
-		shaded.rgb *= shaded.a;
-	#endif
-	return shaded;
+	return ShadeR2( i, m, specular, cavity, indirect, emissiveAlpha );
 }
 #endif

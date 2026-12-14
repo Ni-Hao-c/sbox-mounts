@@ -45,6 +45,7 @@ public sealed class Mount : SourceGameMount
 		{ ".vmt", FileTypes[".vmt"] },
 		{ ".vtf", FileTypes[".vtf"] },
 		{ ".wav", FileTypes[".wav"] },
+		{ ".raw", FileTypes[".raw"] },
 	};
 
 	private protected override Dictionary<string, ResourceFactory> ResourceTypes => R2Types;

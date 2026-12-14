@@ -433,6 +433,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			BuildLightProbeVolumes( bsp, world, skyColor, worldLights, Keep );
 			BuildEnvironmentMaps( entities, world );
 			BuildHeightFog( entities, bspModels, world );
+			BuildColorCorrection( entities, bspModels, world );
 		}
 		if ( !skybox && sky is { } skyRoom )
 		{

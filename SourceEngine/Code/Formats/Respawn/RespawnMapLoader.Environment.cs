@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using Sandbox.Rendering;
+using Sandbox.Volumes;
 
 namespace Source1;
 
@@ -326,4 +327,180 @@ partial class RespawnMapLoader
 			return new BBox( bspModels[index].Mins, bspModels[index].Maxs );
 		return null;
 	}
+
+	private Texture _gradingTexture;
+
+	private readonly record struct GlobalCorrection( string Filename, float Weight, bool Exclusive );
+
+	private void BuildColorCorrection( List<Dictionary<string, string>> entities, RespawnBsp.ModelEntry[] bspModels, GameObject world )
+	{
+		_gradingTexture = null;
+		var globalCorrections = new List<GlobalCorrection>();
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" ) ?? "";
+			var isVolume = string.Equals( classname, "color_correction_volume", StringComparison.OrdinalIgnoreCase );
+			if ( !isVolume && !string.Equals( classname, "color_correction", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			if ( Number( entity, "StartDisabled" ) != 0 )
+				continue;
+			if ( !isVolume && ((int)Number( entity, "spawnflags" ) & 2) != 0 )
+				continue;
+
+			var filename = NormalizeLutPath( entity.GetValueOrDefault( "filename" ) );
+			var weight = MathF.Max( 0f, Number( entity, "maxweight", 1f ) );
+			if ( string.IsNullOrEmpty( filename ) || weight <= 0f )
+				continue;
+
+			if ( !isVolume )
+			{
+				var minFalloff = Number( entity, "minfalloff" );
+				var maxFalloff = Number( entity, "maxfalloff", 1000f );
+				if ( minFalloff == -1f || maxFalloff == -1f || minFalloff == maxFalloff )
+				{
+					globalCorrections.Add( new GlobalCorrection( filename, weight, Number( entity, "exclusive" ) != 0 ) );
+					continue;
+				}
+				AddRadialColorCorrection( entity, world, filename, weight, minFalloff, maxFalloff );
+				continue;
+			}
+
+			AddVolumeColorCorrection( entity, bspModels, world, filename, weight );
+		}
+
+		if ( globalCorrections.Count > 0 )
+			AddGlobalColorCorrection( world, globalCorrections );
+	}
+
+	private void AddGlobalColorCorrection( GameObject world, List<GlobalCorrection> corrections )
+	{
+		PostProcessVolume volume = null;
+		try
+		{
+			Texture texture;
+			float weight;
+			if ( corrections.Count == 1 )
+			{
+				texture = LoadColorLookupTexture( corrections[0].Filename );
+				weight = corrections[0].Weight;
+			}
+			else
+			{
+				var exclusiveWeight = corrections.LastOrDefault( c => c.Exclusive ).Weight;
+				var sources = new List<(SourceColorLookup Lookup, float Weight)>();
+				var lookups = new Dictionary<string, SourceColorLookup>( StringComparer.OrdinalIgnoreCase );
+				string singleFilename = null;
+				float singleWeight = 1f;
+				foreach ( var correction in corrections )
+				{
+					var effectiveWeight = correction.Weight * (correction.Exclusive ? 1f : 1f - exclusiveWeight);
+					if ( effectiveWeight <= 0f )
+						continue;
+					var contentPath = Host.GetContentPath( correction.Filename );
+					if ( contentPath is null )
+					{
+						Log.Trace( $"{path}: color-correction lookup '{correction.Filename}' was not found in mounted content." );
+						continue;
+					}
+					if ( !lookups.TryGetValue( contentPath, out var lookup ) )
+					{
+						using var stream = Host.OpenContentFile( correction.Filename );
+						lookups.Add( contentPath, lookup = new SourceColorLookup( stream ) );
+					}
+					sources.Add( (lookup, effectiveWeight) );
+					singleFilename = correction.Filename;
+					singleWeight = effectiveWeight;
+				}
+				if ( sources.Count == 0 )
+					return;
+				if ( sources.Count == 1 )
+				{
+					texture = LoadColorLookupTexture( singleFilename );
+					weight = singleWeight;
+				}
+				else
+				{
+					_gradingTexture = SourceColorLookup.CreateTexture( $"source1/{Host.Ident}/{path}_grading.vtex", MapColorLookupLoader.CreateNativeData( sources ) );
+					texture = _gradingTexture;
+					weight = 1f;
+				}
+			}
+
+			volume = MapLoader.CreatePostProcessVolume( world, "r2 color correction", new SceneVolume { Type = SceneVolume.VolumeTypes.Infinite } );
+			AttachColorGrading( volume, texture, weight );
+			volume.GameObject.Enabled = true;
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
+		{
+			volume?.GameObject.Destroy();
+			Log.Trace( $"{path}: global color correction was not imported: {e.Message}" );
+		}
+	}
+
+	private void AddRadialColorCorrection( Dictionary<string, string> entity, GameObject world, string filename, float weight, float minFalloff, float maxFalloff )
+	{
+		PostProcessVolume local = null;
+		try
+		{
+			if ( minFalloff < 0f || maxFalloff <= minFalloff )
+				throw new NotSupportedException( "Radial color correction requires 0 <= minfalloff < maxfalloff." );
+			var texture = LoadColorLookupTexture( filename );
+			var name = entity.GetValueOrDefault( "targetname" ) is { Length: > 0 } target ? target : "color correction";
+			local = MapLoader.CreatePostProcessVolume( world, name,
+				new SceneVolume { Type = SceneVolume.VolumeTypes.Sphere, Sphere = new Sphere( Vector3.Zero, maxFalloff ) },
+				ParseVector( entity.GetValueOrDefault( "origin" ) ), priority: 1 );
+			local.BlendDistance = maxFalloff - minFalloff;
+			AttachColorGrading( local, texture, weight );
+			local.GameObject.Enabled = true;
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
+		{
+			local?.GameObject.Destroy();
+			Log.Trace( $"{path}: color correction '{entity.GetValueOrDefault( "targetname" )}' was not imported: {e.Message}" );
+		}
+	}
+
+	private void AddVolumeColorCorrection( Dictionary<string, string> entity, RespawnBsp.ModelEntry[] bspModels, GameObject world, string filename, float weight )
+	{
+		PostProcessVolume local = null;
+		try
+		{
+			if ( TryReadVolumeBounds( entity, bspModels ) is not { } bounds )
+				throw new InvalidDataException( "color_correction_volume has no valid bounds." );
+			var texture = LoadColorLookupTexture( filename );
+			var name = entity.GetValueOrDefault( "targetname" ) is { Length: > 0 } target ? target : "color_correction_volume";
+			var angles = ParseVector( entity.GetValueOrDefault( "angles" ) );
+			local = MapLoader.CreatePostProcessVolume( world, name,
+				new SceneVolume { Type = SceneVolume.VolumeTypes.Box, Box = bounds },
+				ParseVector( entity.GetValueOrDefault( "origin" ) ), new Angles( angles.x, angles.y, angles.z ).ToRotation(), priority: 1 );
+			AttachColorGrading( local, texture, weight );
+			local.GameObject.Enabled = true;
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
+		{
+			local?.GameObject.Destroy();
+			Log.Trace( $"{path}: color correction volume '{entity.GetValueOrDefault( "targetname" )}' was not imported: {e.Message}" );
+		}
+	}
+
+	private Texture LoadColorLookupTexture( string filename )
+	{
+		var contentPath = Host.GetContentPath( filename )
+			?? throw new FileNotFoundException( $"Color-correction lookup '{filename}' was not found in mounted content." );
+		var texture = Texture.Load( $"{contentPath}.vtex", false );
+		if ( texture is null || !texture.IsValid || texture.IsError )
+			throw new InvalidDataException( $"Color-correction texture '{contentPath}.vtex' could not be loaded." );
+		return texture;
+	}
+
+	private static void AttachColorGrading( PostProcessVolume volume, Texture texture, float weight )
+	{
+		var grading = volume.GameObject.AddComponent<ColorGrading>();
+		grading.GradingMethod = ColorGrading.GradingType.LUT;
+		grading.LookupTexture = texture;
+		grading.BlendFactor = weight;
+	}
+
+	private static string NormalizeLutPath( string raw ) => (raw ?? "").Trim().Replace( '\\', '/' ).TrimStart( '/' );
 }
