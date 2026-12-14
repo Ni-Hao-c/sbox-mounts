@@ -7,6 +7,8 @@ partial class RespawnAssets
 {
 	// Retail pak indices, including common at slot zero, remain stable for shader sets, UI and the disk cache.
 	private readonly List<string> _modPaks = [];
+	private readonly List<int> _modUiPaks = [];
+	private readonly Dictionary<string, ulong> _modLoadscreenTextures = new( StringComparer.OrdinalIgnoreCase );
 
 	private string PakPath( int index ) => index < _paks.Count ? _paks[index] : _modPaks[index - _paks.Count];
 
@@ -73,11 +75,19 @@ partial class RespawnAssets
 				continue;
 			}
 			_modPaks.Add( rule.Path );
+			var hasUiImages = false;
 			foreach ( var asset in pak.Assets )
 			{
-				if ( asset.Type == Matl || asset.Type == Txtr )
-					_assets.TryAdd( asset.Guid, (index, asset) );
+				if ( asset.Type == Uimg )
+				{
+					hasUiImages = true;
+					continue;
+				}
+				if ( asset.Type != Matl && asset.Type != Txtr ) continue;
+				_assets.TryAdd( asset.Guid, (index, asset) );
+				IndexModLoadscreen( pak, asset );
 			}
+			if ( hasUiImages ) _modUiPaks.Add( index );
 		}
 	}
 
@@ -117,6 +127,30 @@ partial class RespawnAssets
 		return active;
 	}
 
+	private void IndexModLoadscreen( RPakFile pak, RPakFile.Asset asset )
+	{
+		if ( asset.Type == Txtr && asset.HeaderSize >= TextureHeaderSize )
+		{
+			var name = pak.ReadString( pak.ReadPointer( asset.Header, 8 ) );
+			if ( name is not null && name.StartsWith( "loadscreens/", StringComparison.OrdinalIgnoreCase ) )
+				_modLoadscreenTextures.TryAdd( name, asset.Guid );
+			return;
+		}
+		if ( asset.Type != Matl || asset.HeaderSize < MaterialHeaderSize ) return;
+		var materialName = pak.ReadString( pak.ReadPointer( asset.Header, 0x18 ) );
+		if ( materialName is null || !materialName.StartsWith( "loadscreens/", StringComparison.OrdinalIgnoreCase ) ) return;
+		var handles = pak.ReadPointer( asset.Header, 0x98 );
+		var streaming = pak.ReadPointer( asset.Header, 0xA0 );
+		var count = handles.Index == streaming.Index ? (streaming.Offset - handles.Offset) / 8 : 0;
+		if ( count <= 0 ) return;
+		var bytes = pak.Read( handles, count * 8 );
+		for ( var i = 0; i < count; i++ )
+		{
+			var texture = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian( bytes[(i * 8)..] );
+			if ( texture != 0 ) { _modLoadscreenTextures.TryAdd( materialName, texture ); return; }
+		}
+	}
+
 	private static bool IsPakReadError( Exception e ) => e is IOException or InvalidDataException or ArgumentOutOfRangeException or IndexOutOfRangeException or NotSupportedException;
 
 	private readonly record struct ModPakRule( string Path, bool Preload, bool MapScoped, string After );
@@ -151,6 +185,15 @@ partial class RespawnAssets
 						rules[name] = section.Name == "Preload"
 							? rule with { Preload = item.Value.GetBoolean() }
 							: rule with { After = item.Value.GetString() };
+					}
+				}
+				else if ( section.Name == "Atlases" )
+				{
+					foreach ( var item in section.Value.EnumerateObject() )
+					{
+						ValidatePakFilename( manifest, item.Name );
+						var rule = rules.GetValueOrDefault( item.Name, new ModPakRule( $"{directory}/{item.Name}", false, false, null ) );
+						rules[item.Name] = rule with { After = rule.After ?? "ui.rpak" };
 					}
 				}
 				else if ( section.Name == "Aliases" )

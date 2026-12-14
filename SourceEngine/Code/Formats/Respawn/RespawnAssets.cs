@@ -250,10 +250,10 @@ internal sealed partial class RespawnAssets
 					var mips = PermanentMipBytes( header ) is var size and > 0 ? pak.Read( asset.Cpu, size ).ToArray() : [];
 					data.Textures[asset.Guid] = (header, name, mips);
 				}
-				else if ( index >= _paks.Count )
-					continue; // Mod overlays supply material and texture data, not UI or font providers.
 				else if ( asset.Type == Uimg )
 					ReadUiImages( pak, asset, data.UiImages );
+				else if ( index >= _paks.Count )
+					continue; // Mod overlays supply material, texture and UI image data, not RUI or font providers.
 				else if ( asset.Type == Ui )
 					ReadRui( pak, asset, data.Ruis );
 				else if ( asset.Type == FontAsset )
