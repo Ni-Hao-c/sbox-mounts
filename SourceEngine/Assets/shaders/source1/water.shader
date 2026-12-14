@@ -365,8 +365,8 @@ float3 CheapWaterColor( PixelInput i )
 			float3 litWaterColor = g_vSourceFogColor * ( 0.35 + waterLighting.vDiffuse );
 			color = lerp( scene * shallowTint, litWaterColor, absorption );
 			r2WaterSpecular = waterLighting.vSpecular;
-			// Feather ultra-shallow shoreline contacts (0..4u) for smooth transitions onto rocks and banks.
-			alpha *= saturate( rawDepth * 0.25 );
+			// Feather ultra-shallow shoreline contacts (0..2u) while keeping shallow creek beds visible.
+			alpha *= saturate( rawDepth * 0.5 );
 		}
 		if ( g_bFogEnabled )
 			color += Fog::Apply( positionWs, i.vPositionSs.xy, float3( 0, 0, 0 ) ) * (1 - tint);
