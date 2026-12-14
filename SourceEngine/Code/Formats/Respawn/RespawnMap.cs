@@ -296,6 +296,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
 
+	private const string AngelCityOceanMaterial = "world/homestead/homestead_test_water_slow_01";
+
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
 	/// <summary>The level's name in the game's menus: a campaign level's mission (#SP_*_CAMPAIGN_NAME), a multiplayer map's #MP_*.</summary>
@@ -398,7 +400,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var skyColor = SkyColor( worldLights );
 		// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
 		var lightData = worldLights.Length > 0 ? CreateWorldLightTexture( worldLights ) : null;
-		var models = BuildModels( bsp, skyColor, worldLights, lightData, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
+		var replaceAngelCityOcean = !skybox && MapName.Equals( "mp_angel_city", StringComparison.OrdinalIgnoreCase );
+		var models = BuildModels( bsp, skyColor, worldLights, lightData, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ),
+			replaceAngelCityOcean, out var angelCityOceanBounds );
 		var worldSeconds = timer.Elapsed.TotalSeconds;
 		if ( models.Length > 0 && models[0] is { } worldModel )
 		{
@@ -407,6 +411,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			geometry.AddComponent<ModelRenderer>().Model = worldModel;
 			geometry.AddComponent<ModelCollider>().Model = worldModel;
 		}
+		if ( angelCityOceanBounds is { } oceanBounds )
+			BuildAngelCityOcean( world, oceanBounds );
 
 		BuildStaticProps( bsp, world, Keep );
 		var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
@@ -443,8 +449,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	};
 
 	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
-	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, Func<int, bool> includeMesh )
+	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, Func<int, bool> includeMesh,
+		bool replaceAngelCityOcean, out BBox? angelCityOceanBounds )
 	{
+		angelCityOceanBounds = null;
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
 		var lightData = realTime.Length > 0 && lightTable.Length > 0 ? worldLightData : null;
@@ -481,16 +489,26 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var name = names[sort.TexData];
 				if ( name.StartsWith( "tools/" ) )
 					continue;
+				var type = mesh.Flags & 0x600;
+				var (_, stride) = VertexLumps[type];
+				var data = vertexData[type];
+				if ( modelIndex == 0 && replaceAngelCityOcean && name.Equals( AngelCityOceanMaterial, StringComparison.OrdinalIgnoreCase ) )
+				{
+					for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
+					{
+						var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
+						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( vertex * stride ) )];
+						angelCityOceanBounds = angelCityOceanBounds is { } bounds ? bounds.AddPoint( position ) : new BBox( position, position );
+					}
+					continue;
+				}
 				if ( !materials.TryGetValue( name, out var material ) )
 					materials[name] = material = LoadWorldMaterial( name );
 				if ( material is null || Mount.Assets?.IsEffectCard( material ) == true )
 					continue;
-				var type = mesh.Flags & 0x600;
-				var (_, stride) = VertexLumps[type];
-				var data = vertexData[type];
-				// Lit vertex types (flat, bump) carry lightmap coordinates at +20; unlit ones have none.
+				// Lit vertex types (flat, bump) carry RGBA8 vertex colour at +16 and lightmap coordinates at +20; unlit ones have none.
 				var lit = type is 0x000 or 0x200;
-				var lightmap = lit && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
+				var lightmap = lit && Mount.Assets?.IsWaterMaterial( material ) != true && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.ContainsKey( key ) )
 					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
@@ -506,11 +524,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
 						var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
 						var uv = RespawnBsp.ReadVector2( record[8..] );
+						var color = lit ? new Color32( record[16], record[17], record[18], record[19] ) : Color32.White;
 						var lightmapUv = lit ? RespawnBsp.ReadVector2( record[20..] ) : Vector2.Zero;
 						mapped = group.Vertices.Count;
 						group.Map.Add( vertexKey, mapped );
 						group.Vertices.Add( new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
 						{
+							Color = color,
 							TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 )
 						} );
 					}
@@ -553,6 +573,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			result.Add( created );
 		}
 		return result.ToArray();
+	}
+
+	/// <summary>Replaces mp_angel_city's flat ocean plane locally with a finite <see cref="WaterBody"/>.</summary>
+	private static void BuildAngelCityOcean( GameObject world, BBox oceanBounds )
+	{
+		var ocean = new GameObject( true, "ocean" )
+		{
+			Parent = world,
+			LocalPosition = new Vector3( oceanBounds.Center.x, oceanBounds.Center.y, oceanBounds.Maxs.z )
+		};
+		var water = ocean.AddComponent<WaterBody>( false );
+		water.Ocean = false;
+		water.Size = new Vector2( oceanBounds.Size.x, oceanBounds.Size.y );
+		water.Depth = 512f;
+		water.Material = Material.Load( "materials/water/blue.water.vmat" );
+		water.Waves = true;
+		water.WaveHeight = 4f;
+		water.WaveLength = 512f;
+		water.WaveWidth = 512f;
+		water.WaveSteepness = 0.25f;
+		water.WaveSpeed = 0.75f;
+		water.Reflections = WaterBody.ReflectionType.ScreenSpace;
+		water.ReflectionEnvironment = WaterBody.EnvironmentMode.Sky;
+		water.Enabled = true;
 	}
 
 	/// <summary>
