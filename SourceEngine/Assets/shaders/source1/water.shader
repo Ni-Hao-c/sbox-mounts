@@ -129,6 +129,7 @@ float g_flSourceWaterBlend < Default( 1 ); >;
 float g_flSourceBlurRefract < Default( 0 ); >;
 float g_flSourceWaterMultiTexture < Default( 0 ); >;
 float g_flSourceNormalReconstructZ < Default( 0 ); >;
+float g_flSourceWaterAbsorption < Default( 0 ); >;
 
 bool SourceCheapWater()
 {
@@ -340,7 +341,33 @@ float3 CheapWaterColor( PixelInput i )
 	if ( g_flSourceHasTint > 0.5 )
 		tint *= g_tSourceTint.Sample( g_sSourceTint, uv ).rgb;
 	float3 color = scene * tint;
+	float3 r2WaterSpecular = 0;
 	#if !S_SOURCE_WATER
+		if ( g_flSourceWaterAbsorption > 0 )
+		{
+			float rawDepth = max( SourceSceneDepth( distortedPosition ) - surfaceDepth, 0 );
+			float absorption = 1 - exp( -rawDepth * g_flSourceWaterAbsorption );
+			float3 shallowTint = lerp( float3( 1, 1, 1 ), tint, 0.35 );
+			Material wm = Material::Init( i );
+			wm.WorldPositionWithOffset = i.vPositionWithOffsetWs;
+			wm.WorldPosition = positionWs;
+			wm.ScreenPosition = i.vPositionSs;
+			wm.GeometricNormal = normalize( i.vNormalWs );
+			wm.Normal = normalWs;
+			wm.Roughness = waterRoughness;
+			wm.Albedo = g_vSourceFogColor;
+			wm.Metalness = 0;
+			wm.AmbientOcclusion = 1;
+			CombinerInput waterLightingInput = ShadingModelStandard::MaterialToCombinerInput( wm );
+			waterLightingInput.vSpecularColor = float3( 0.02037, 0.02037, 0.02037 );
+			LightingTerms_t waterLighting = InitLightingTerms();
+			ComputeDirectLighting( waterLighting, waterLightingInput );
+			float3 litWaterColor = g_vSourceFogColor * ( 0.35 + waterLighting.vDiffuse );
+			color = lerp( scene * shallowTint, litWaterColor, absorption );
+			r2WaterSpecular = waterLighting.vSpecular;
+			// Feather ultra-shallow shoreline contacts (0..4u) for smooth transitions onto rocks and banks.
+			alpha *= saturate( rawDepth * 0.25 );
+		}
 		if ( g_bFogEnabled )
 			color += Fog::Apply( positionWs, i.vPositionSs.xy, float3( 0, 0, 0 ) ) * (1 - tint);
 	#endif
@@ -421,6 +448,11 @@ float3 CheapWaterColor( PixelInput i )
 			else
 				reflection *= g_vSourceReflectTint;
 		#else
+			if ( g_flSourceWaterAbsorption > 0 )
+			{
+				float4 ssr = DynamicReflections::Sample( i.vPositionSs.xy - g_vViewportOffset, sqrt( waterRoughness ) );
+				reflection = lerp( reflection, ssr.rgb, saturate( ssr.a ) );
+			}
 			reflection *= g_vSourceReflectTint;
 		#endif
 		#if !S_SOURCE_WATER
@@ -431,7 +463,7 @@ float3 CheapWaterColor( PixelInput i )
 		#if S_SOURCE_WATER
 			color = lerp( color, reflection, saturate( fresnel ) );
 		#else
-			color = lerp( color, reflection, saturate( fresnel * g_flSourceReflectAmount * reflectionMask ) );
+			color = lerp( color, reflection, saturate( fresnel * g_flSourceReflectAmount * reflectionMask ) ) + r2WaterSpecular;
 		#endif
 	}
 

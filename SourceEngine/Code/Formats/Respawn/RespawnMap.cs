@@ -400,7 +400,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
 		var lightData = worldLights.Length > 0 ? CreateWorldLightTexture( worldLights ) : null;
 		var models = BuildModels( bsp, skyColor, worldLights, lightData, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ),
-			out var flatWaterBodies, out var nativeWaterModel );
+			out var flatWaterBodies );
 		var worldSeconds = timer.Elapsed.TotalSeconds;
 		if ( models.Length > 0 && models[0] is { } worldModel )
 		{
@@ -411,16 +411,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 		if ( flatWaterBodies.Count > 0 )
 			BuildFlatWaterBodies( world, flatWaterBodies );
-		if ( !skybox && nativeWaterModel is not null )
-		{
-			var waterGo = new GameObject( true, "r2_water" ) { Parent = world, IsStatic = true };
-			var waterRenderer = waterGo.AddComponent<ModelRenderer>();
-			waterRenderer.Model = nativeWaterModel;
-			var wb = nativeWaterModel.Bounds;
-			var surfaceZ = wb.Size.z <= 32f ? wb.Maxs.z : wb.Mins.z + 18f;
-			var clipZ = wb.Size.z <= 32f ? wb.Maxs.z : wb.Maxs.z + 2f;
-			AttachNativeWaterSurface( waterGo, waterRenderer, surfaceZ, clipZ );
-		}
 
 		BuildStaticProps( bsp, world, Keep );
 		var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
@@ -458,10 +448,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
 	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, Func<int, bool> includeMesh,
-		out List<FlatWaterBodyPlan> flatWaterBodies, out Model nativeWaterModel )
+		out List<FlatWaterBodyPlan> flatWaterBodies )
 	{
 		flatWaterBodies = [];
-		nativeWaterModel = null;
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
 		var lightData = realTime.Length > 0 && lightTable.Length > 0 ? worldLightData : null;
@@ -560,7 +549,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			}
 		}
 
-		var nativeWaterGroups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
 		foreach ( var (modelIndex, model) in bspModels.Index() )
 		{
 			var groups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
@@ -583,14 +571,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					continue;
 				// Lit vertex types (flat, bump) carry RGBA8 vertex colour at +16 and lightmap coordinates at +20; unlit ones have none.
 				var lit = type is 0x000 or 0x200;
-				var isSboxWater = !skybox && modelIndex == 0 && RespawnAssets.IsSboxWaterMaterial( material );
 				var lightmap = lit && Mount.Assets?.IsWaterMaterial( material ) != true && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.ContainsKey( key ) )
 					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
-				var targetGroups = isSboxWater ? nativeWaterGroups : groups;
-				if ( !targetGroups.TryGetValue( key, out var group ) )
-					targetGroups[key] = group = ([], [], []);
+				if ( !groups.TryGetValue( key, out var group ) )
+					groups[key] = group = ([], [], []);
 				for ( var tri = 0; tri < mesh.TriangleCount; tri++ )
 				{
 					if ( modelIndex == 0 && suppressedWaterTris.Contains( (m, tri) ) )
@@ -652,27 +638,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var created = builder.Create();
 			_models.Add( created );
 			result.Add( created );
-		}
-		if ( nativeWaterGroups.Values.Any( g => g.Indices.Count > 0 ) )
-		{
-			var waterBuilder = Model.Builder.WithName( $"source1/{Host.Ident}/{path}/world_water.vmdl" );
-			foreach ( var (key, group) in nativeWaterGroups )
-			{
-				if ( group.Indices.Count == 0 )
-					continue;
-				var vertices = CollectionsMarshal.AsSpan( group.Vertices );
-				ComputeTangents( vertices, group.Indices );
-				var renderMesh = new Mesh( variants[key] );
-				renderMesh.CreateVertexBuffer( group.Vertices.Count, group.Vertices );
-				renderMesh.CreateIndexBuffer( group.Indices.Count, group.Indices );
-				var bounds = new BBox( vertices[0].Position, vertices[0].Position );
-				foreach ( var vertex in vertices )
-					bounds = bounds.AddPoint( vertex.Position );
-				renderMesh.Bounds = bounds;
-				waterBuilder.AddMesh( renderMesh );
-			}
-			nativeWaterModel = waterBuilder.Create();
-			_models.Add( nativeWaterModel );
 		}
 		return result.ToArray();
 	}
@@ -870,13 +835,6 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			renderer.Model = model;
 			if ( prop.Skin > 0 )
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
-			if ( !skybox && model.Materials.Any( RespawnAssets.IsSboxWaterMaterial ) )
-			{
-				var wb = renderer.Bounds;
-				var surfaceZ = wb.Size.z <= 32f ? wb.Maxs.z : wb.Mins.z + 18f;
-				var clipZ = wb.Size.z <= 32f ? wb.Maxs.z : wb.Maxs.z + 2f;
-				AttachNativeWaterSurface( go, renderer, surfaceZ, clipZ );
-			}
 			go.AddComponent<ModelCollider>().Model = model;
 		}
 	}

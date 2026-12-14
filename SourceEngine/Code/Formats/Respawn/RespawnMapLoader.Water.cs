@@ -520,14 +520,4 @@ partial class RespawnMapLoader
 		return Material.Load( "materials/water/clear.water.vmat" ) ?? Material.Load( "materials/water/blue.water.vmat" );
 	}
 
-	private static void AttachNativeWaterSurface( GameObject target, ModelRenderer renderer, float surfaceHeight, float clipHeight )
-	{
-		target.Tags.Add( "r2_water" );
-		renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
-		var surface = target.AddComponent<R2.RespawnWaterSurface>( false );
-		surface.Renderer = renderer;
-		surface.SurfaceHeight = surfaceHeight;
-		surface.ClipHeight = clipHeight;
-		surface.Enabled = true;
-	}
 }
