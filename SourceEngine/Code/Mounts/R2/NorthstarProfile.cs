@@ -160,6 +160,6 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 	{
 		if ( !path.Split( '/' ).All( IsSegment ) ) return false;
 		return Path.GetExtension( path ).ToLowerInvariant() is ".bsp" or ".bsp_lump" or ".ent" or ".mdl" or ".phy" or ".ani" or ".vtx" or ".vvd"
-			or ".vmt" or ".vtf" or ".pcf" or ".wav" or ".txt" or ".dat" or ".lst" or ".res" or ".vcd";
+			or ".vmt" or ".vtf" or ".pcf" or ".wav" or ".txt" or ".dat" or ".lst" or ".res" or ".vcd" or ".raw";
 	}
 }
