@@ -908,7 +908,9 @@ internal sealed partial class RespawnAssets
 		_waterMaterials[material.Name] = true;
 		material.SetFeature( "F_SOURCE_WATER", 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", doubleSided ? 1 : 0 );
-		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", translucent || features.Contains( "Vcola" ) ? 1 : 0 );
+		// Static prop water meshes (e.g. Homestead's creek prop) use SkinnedVertex and lack COLOR0;
+		// rely on water.shader depth feathering instead of unbound vertex alpha.
+		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 0 );
 
 		Texture tintTexture = null;
 		Texture normal1 = null;
