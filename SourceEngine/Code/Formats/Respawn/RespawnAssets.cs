@@ -353,7 +353,11 @@ internal sealed partial class RespawnAssets
 	public IReadOnlyList<(ulong Guid, string Name)> GetMaterialTextures( ulong guid ) =>
 		GetMaterialTextureSlots( guid ).Textures.Select( t => (t.Guid, t.Name) ).ToList();
 
+	private const int NormalSlot = 1;
+	private const int GlossSlot = 2;
+	private const int SpecularSlot = 3;
 	private const int EmissiveSlot = 4;
+	private const int OpacitySlot = 13;
 	private const int EmissiveMultiplySlot = 17;
 	private static readonly Regex UvChannelPattern = new( @"UV[1-4](?<channels>[0-3]+)(?=Samp|_)", RegexOptions.CultureInvariant );
 
@@ -393,17 +397,29 @@ internal sealed partial class RespawnAssets
 		var (rawHandles, textures) = GetMaterialTextureSlots( guid );
 		var hasEmul = features.Contains( "Emul" );
 		var hasEmit = features.Contains( "Emit" );
+		bool HasBaseSuffix( string suffix ) => textures.Any( t =>
+			t.HandleIndex <= OpacitySlot
+			&& !(t.HandleIndex == EmissiveSlot && hasEmit)
+			&& t.Name.EndsWith( suffix, StringComparison.OrdinalIgnoreCase ) );
 		foreach ( var (index, (handleIndex, texture, textureName)) in textures.Index() )
 		{
 			string attribute = null;
 			if ( handleIndex == EmissiveMultiplySlot && hasEmul )
 				attribute = "g_tEmissiveMultiply";
-			else if ( Slots.FirstOrDefault( s => textureName.EndsWith( s.Suffix, StringComparison.OrdinalIgnoreCase ) ).Attribute is { } matched )
-				attribute = matched;
-			else if ( handleIndex == EmissiveSlot && hasEmit && !textures.Any( t => t.Name.EndsWith( "_ilm", StringComparison.OrdinalIgnoreCase ) ) )
+			else if ( handleIndex == EmissiveSlot && hasEmit )
 				attribute = "g_tEmissive";
+			else if ( handleIndex <= OpacitySlot && Slots.FirstOrDefault( s => textureName.EndsWith( s.Suffix, StringComparison.OrdinalIgnoreCase ) ).Attribute is { } matched )
+				attribute = matched;
+			else if ( handleIndex == NormalSlot && !HasBaseSuffix( "_nml" ) )
+				attribute = "g_tNormal";
+			else if ( handleIndex == GlossSlot && textureName.Contains( "_gls", StringComparison.OrdinalIgnoreCase ) && !HasBaseSuffix( "_gls" ) )
+				attribute = "g_tGloss";
+			else if ( handleIndex == SpecularSlot && textureName.Contains( "_spc", StringComparison.OrdinalIgnoreCase ) && !HasBaseSuffix( "_spc" ) )
+				attribute = "g_tSpecular";
+			else if ( handleIndex == OpacitySlot && (textureName.EndsWith( "_msk", StringComparison.OrdinalIgnoreCase ) || !HasBaseSuffix( "_opa" )) )
+				attribute = "g_tOpacity";
 			// The first handle is the albedo even when its name lacks "_col" (e.g. foliage "..._mip0").
-			else if ( index == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) ) )
+			else if ( index == 0 && handleIndex <= OpacitySlot && !HasBaseSuffix( "_col" ) )
 				attribute = "g_tColor";
 			if ( attribute is null || boundSlots.ContainsKey( attribute ) )
 				continue;
@@ -465,11 +481,21 @@ internal sealed partial class RespawnAssets
 
 		void ApplyUvTransform( string prefix, int offset, string rotScaleAttr, string translateAttr )
 		{
-			if ( !features.Any( f => f.StartsWith( prefix ) ) )
+			var hasPrefix = features.Any( f => f.StartsWith( prefix ) );
+			var rotScale = new Vector4( F( offset ), F( offset + 4 ), F( offset + 8 ), F( offset + 12 ) );
+			var tx = F( offset + 16 );
+			var ty = F( offset + 20 );
+			static bool IsValidUvValue( float v ) => float.IsFinite( v ) && MathF.Abs( v ) <= 1_000_000f;
+			if ( !IsValidUvValue( rotScale.x ) || !IsValidUvValue( rotScale.y )
+				|| !IsValidUvValue( rotScale.z ) || !IsValidUvValue( rotScale.w )
+				|| !IsValidUvValue( tx ) || !IsValidUvValue( ty ) )
+				return;
+			var isIdentity = rotScale == new Vector4( 1f, 0f, 0f, 1f ) && tx == 0f && ty == 0f;
+			if ( !hasPrefix && isIdentity )
 				return;
 			var animated = features.Any( f => f.StartsWith( prefix ) && f.Contains( 'a' ) );
-			material.Set( rotScaleAttr, new Vector4( F( offset ), F( offset + 4 ), F( offset + 8 ), F( offset + 12 ) ) );
-			material.Set( translateAttr, new Vector3( F( offset + 16 ), F( offset + 20 ), animated ? 1 : 0 ) );
+			material.Set( rotScaleAttr, rotScale );
+			material.Set( translateAttr, new Vector3( tx, ty, animated ? 1 : 0 ) );
 		}
 	}
 
