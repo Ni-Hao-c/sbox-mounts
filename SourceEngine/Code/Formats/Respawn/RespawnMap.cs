@@ -295,6 +295,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
+	private BspProbeTextures _probeTextures;
 
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
@@ -329,8 +330,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			?.GetValueOrDefault( "missionSelectImage" );
 	}
 
-	/// <summary>The 3D skybox: the sky room's bounds, the sky_camera in it and how much bigger the room draws.</summary>
-	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale );
+	/// <summary>The 3D skybox: the sky room's bounds, the sky_camera in it, how much bigger the room draws, and its entity.</summary>
+	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale, Dictionary<string, string> Camera );
 
 	/// <summary>
 	/// The level's sky_camera. Maps can carry others for scripted moments (mp_angel_city's skybox_cam_intro); the level's
@@ -363,7 +364,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			.Cast<BBox?>()
 			.FirstOrDefault();
 		if ( shell is { } walls )
-			return new SkyRoom( walls, origin, scale );
+			return new SkyRoom( walls, origin, scale, camera );
 		var worldspawn = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "worldspawn" );
 		BBox? world = worldspawn?.GetValueOrDefault( "world_mins" ) is { } mins && worldspawn.GetValueOrDefault( "world_maxs" ) is { } maxs
 			? new BBox( ParseVector( mins ), ParseVector( maxs ) ) : null;
@@ -374,17 +375,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				continue;
 			room = room is { } r ? r.AddBBox( box ) : box;
 		}
-		return room is { } bounds ? new SkyRoom( bounds, origin, scale ) : null;
+		return room is { } bounds ? new SkyRoom( bounds, origin, scale, camera ) : null;
 	}
+
+	protected override void OnSceneUnloaded()
+	{
+		// A live scene still renders the probes through these exact wrappers, so leave those to the GC.
+		if ( _probeTextures is not null && !LiveScenes.Any( scene => scene.GetComponentsInChildren<LightProbeVolume>( true ).Any( UsesProbeTextures ) ) )
+			_probeTextures.Dispose();
+		_probeTextures = null;
+	}
+
+	private bool UsesProbeTextures( LightProbeVolume volume ) =>
+		_probeTextures.Contains( volume.Texture ) || _probeTextures.Contains( volume.IndicesTexture ) || _probeTextures.Contains( volume.ScalarsTexture );
 
 	protected override void BuildScene()
 	{
+		OnSceneUnloaded();
 		_models.Clear();
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var (pakLoads, pakSeconds) = (RespawnAssets.PakLoads, RespawnAssets.PakSeconds);
 		var bsp = new RespawnBsp( Mount, path );
 		var entities = bsp.EntityText().SelectMany( RespawnBsp.ParseEntities ).ToList();
 		var meshBoxes = bsp.MeshBoxes();
+		var bspModels = bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models );
 		var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
 		if ( skybox && sky is null )
 			return;
@@ -393,7 +407,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 		var world = new GameObject( true, skybox ? "3d skybox content" : "worldspawn" );
 		if ( skybox )
+		{
 			world.Tags.Add( "skybox" );
+			world.AddComponent<RespawnSkyboxFog>().Configure( ResolveSkyboxFog( entities, bspModels, sky.Value ) );
+		}
 		var worldLights = bsp.WorldLights();
 		var skyColor = SkyColor( worldLights );
 		// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
@@ -410,12 +427,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 		BuildStaticProps( bsp, world, Keep );
 		var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
-		BuildEntities( entities, models, world, Keep );
+		BuildEntities( entities, models, worldLights, skyColor, world, Keep );
 		if ( !skybox )
 		{
 			BuildLightProbeVolumes( bsp, world, skyColor, worldLights, Keep );
 			BuildEnvironmentMaps( entities, world );
-			BuildFog( entities, world );
+			BuildHeightFog( entities, bspModels, world );
 		}
 		if ( !skybox && sky is { } skyRoom )
 		{
@@ -826,7 +843,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		.Where( e => e.GetValueOrDefault( "classname" ) == "light_environment" )
 		.MaxBy( e => ParseColor( e.GetValueOrDefault( "_light" ), 1 ) is var c ? c.r + c.g + c.b : 0 );
 
-	private void BuildEntities( List<Dictionary<string, string>> entities, Model[] models, GameObject world, Func<Vector3, bool> keep )
+	private void BuildEntities( List<Dictionary<string, string>> entities, Model[] models, RespawnBsp.WorldLight[] worldLights, Vector3 skyColor, GameObject world, Func<Vector3, bool> keep )
 	{
 		var sunEntity = FindEnvironment( entities );
 		var sun = new GameObject( true, "light_environment" ) { Parent = world };
@@ -834,15 +851,22 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		sun.WorldRotation = sunEntity is null ? Rotation.From( 50, 135, 0 ) : new Angles( angles.x, angles.y, 0 ).ToRotation();
 		var light = sun.AddComponent<DirectionalLight>();
 		light.LightColor = sunEntity is null ? Color.White * 3 : ParseColor( sunEntity.GetValueOrDefault( "_light" ), LightScale );
+		light.SkyColor = skyColor.LengthSquared > 0f
+			? new Color( skyColor.x, skyColor.y, skyColor.z ) * LightScale
+			: sunEntity?.GetValueOrDefault( "_ambient" ) is { } fallbackSky ? ParseColor( fallbackSky, LightScale ) : new Color( 0.22f, 0.28f, 0.36f ) * LightScale;
 		// Light probe volumes give what they light (static props, dynamic models) the sun as indexed light 0; mixed shadows
 		// keep the cascades on it. Lightmapped world surfaces aren't probe-lit and take it as a dynamic light.
 		light.BakeLightIndex = 0;
 		light.MixedShadows = true;
 		// Mixed shadows skip static casters by default; the lightmaps hold no sun, so static props must still cast into it.
 		light.IncludeStaticShadowCasters = true;
-		// Only what's outside both the lightmaps and the light probe volumes takes this as its ambient.
-		var ambient = sun.AddComponent<AmbientLight>();
-		ambient.Color = sunEntity?.GetValueOrDefault( "_ambient" ) is { } ambientText ? ParseColor( ambientText, LightScale ) : Color.White * 0.2f;
+		// Main world lighting comes from baked lightmaps, LightProbeVolumes and DirectionalLight.SkyColor;
+		// adding an AmbientLight on top washes out shadows on characters and props to flat grey.
+		if ( skybox || worldLights.Length == 0 )
+		{
+			var ambient = sun.AddComponent<AmbientLight>();
+			ambient.Color = sunEntity?.GetValueOrDefault( "_ambient" ) is { } ambientText ? ParseColor( ambientText, LightScale ) : light.SkyColor;
+		}
 		if ( !skybox )
 			new GameObject( true, "sky" ) { Parent = world }.AddComponent<SkyBox2D>();
 
