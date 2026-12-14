@@ -296,6 +296,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
 
+	private const string AngelCityOceanMaterial = "world/homestead/homestead_test_water_slow_01";
 
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
@@ -399,8 +400,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var skyColor = SkyColor( worldLights );
 		// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
 		var lightData = worldLights.Length > 0 ? CreateWorldLightTexture( worldLights ) : null;
+		var replaceAngelCityOcean = !skybox && MapName.Equals( "mp_angel_city", StringComparison.OrdinalIgnoreCase );
 		var models = BuildModels( bsp, skyColor, worldLights, lightData, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ),
-			out var flatWaterBodies );
+			replaceAngelCityOcean, out var angelCityOceanBounds );
 		var worldSeconds = timer.Elapsed.TotalSeconds;
 		if ( models.Length > 0 && models[0] is { } worldModel )
 		{
@@ -409,8 +411,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			geometry.AddComponent<ModelRenderer>().Model = worldModel;
 			geometry.AddComponent<ModelCollider>().Model = worldModel;
 		}
-		if ( flatWaterBodies.Count > 0 )
-			BuildFlatWaterBodies( world, flatWaterBodies );
+		if ( angelCityOceanBounds is { } oceanBounds )
+			BuildAngelCityOcean( world, oceanBounds );
 
 		BuildStaticProps( bsp, world, Keep );
 		var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
@@ -448,9 +450,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
 	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, Func<int, bool> includeMesh,
-		out List<FlatWaterBodyPlan> flatWaterBodies )
+		bool replaceAngelCityOcean, out BBox? angelCityOceanBounds )
 	{
-		flatWaterBodies = [];
+		angelCityOceanBounds = null;
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
 		var lightData = realTime.Length > 0 && lightTable.Length > 0 ? worldLightData : null;
@@ -474,82 +476,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var variants = new Dictionary<(string Name, int Lightmap), Material>();
 		var result = new List<Model>();
 
-		var bspModels = bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models );
-		HashSet<(int MeshIndex, int TriIndex)> suppressedWaterTris = [];
-		if ( !skybox && bspModels.Length > 0 )
-		{
-			var worldEntry = bspModels[0];
-			var candidateWaterTris = new List<WaterTriangle>();
-			var solidWorldTris = new List<SolidWorldTriangle>();
-			var hasWater = false;
-			for ( var m = worldEntry.FirstMesh; m < worldEntry.FirstMesh + worldEntry.MeshCount && m < meshes.Length; m++ )
-			{
-				if ( !includeMesh( m ) )
-					continue;
-				var mesh = meshes[m];
-				var sort = sorts[mesh.MaterialSort];
-				var name = names[sort.TexData];
-				if ( name.StartsWith( "tools/" ) )
-					continue;
-				if ( !materials.TryGetValue( name, out var mat ) )
-					materials[name] = mat = LoadWorldMaterial( name );
-				if ( mat is null || Mount.Assets?.IsEffectCard( mat ) == true )
-					continue;
-				if ( Mount.Assets?.IsWaterMaterial( mat ) == true && IsFlatWaterCandidateMaterial( name ) )
-				{
-					hasWater = true;
-					var type = mesh.Flags & 0x600;
-					var (_, stride) = VertexLumps[type];
-					var data = vertexData[type];
-					var isSlime = Mount.Assets.IsSlimeMaterial( name );
-					for ( var tri = 0; tri < mesh.TriangleCount; tri++ )
-					{
-						var v0 = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3];
-						var v1 = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3 + 1];
-						var v2 = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3 + 2];
-						var a = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( v0 * stride ) )];
-						var b = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( v1 * stride ) )];
-						var c = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( v2 * stride ) )];
-						candidateWaterTris.Add( new WaterTriangle( a, b, c, m, tri, name, isSlime ) );
-					}
-				}
-			}
-			if ( hasWater )
-			{
-				for ( var m = worldEntry.FirstMesh; m < worldEntry.FirstMesh + worldEntry.MeshCount && m < meshes.Length; m++ )
-				{
-					if ( !includeMesh( m ) )
-						continue;
-					var mesh = meshes[m];
-					var sort = sorts[mesh.MaterialSort];
-					var name = names[sort.TexData];
-					if ( name.StartsWith( "tools/" ) || !materials.TryGetValue( name, out var mat ) || mat is null )
-						continue;
-					if ( Mount.Assets?.IsWaterMaterial( mat ) == true || Mount.Assets?.IsEffectCard( mat ) == true )
-						continue;
-					var type = mesh.Flags & 0x600;
-					var (_, stride) = VertexLumps[type];
-					var data = vertexData[type];
-					for ( var tri = 0; tri < mesh.TriangleCount; tri++ )
-					{
-						var v0 = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3];
-						var v1 = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3 + 1];
-						var v2 = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3 + 2];
-						var a = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( v0 * stride ) )];
-						var b = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( v1 * stride ) )];
-						var c = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( v2 * stride ) )];
-						var minX = MathF.Min( a.x, MathF.Min( b.x, c.x ) );
-						var maxX = MathF.Max( a.x, MathF.Max( b.x, c.x ) );
-						var minY = MathF.Min( a.y, MathF.Min( b.y, c.y ) );
-						var maxY = MathF.Max( a.y, MathF.Max( b.y, c.y ) );
-						solidWorldTris.Add( new SolidWorldTriangle( a, b, c, minX, maxX, minY, maxY ) );
-					}
-				}
-				(flatWaterBodies, suppressedWaterTris) = PlanFlatWaterBodies( candidateWaterTris, solidWorldTris );
-			}
-		}
-
-		foreach ( var (modelIndex, model) in bspModels.Index() )
+		foreach ( var (modelIndex, model) in bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models ).Index() )
 		{
 			var groups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
 			var collision = (Positions: new List<Vector3>(), Indices: new List<int>());
@@ -565,6 +492,16 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var type = mesh.Flags & 0x600;
 				var (_, stride) = VertexLumps[type];
 				var data = vertexData[type];
+				if ( modelIndex == 0 && replaceAngelCityOcean && name.Equals( AngelCityOceanMaterial, StringComparison.OrdinalIgnoreCase ) )
+				{
+					for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
+					{
+						var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
+						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( vertex * stride ) )];
+						angelCityOceanBounds = angelCityOceanBounds is { } bounds ? bounds.AddPoint( position ) : new BBox( position, position );
+					}
+					continue;
+				}
 				if ( !materials.TryGetValue( name, out var material ) )
 					materials[name] = material = LoadWorldMaterial( name );
 				if ( material is null || Mount.Assets?.IsEffectCard( material ) == true )
@@ -577,34 +514,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
 				if ( !groups.TryGetValue( key, out var group ) )
 					groups[key] = group = ([], [], []);
-				for ( var tri = 0; tri < mesh.TriangleCount; tri++ )
+				for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
 				{
-					if ( modelIndex == 0 && suppressedWaterTris.Contains( (m, tri) ) )
-						continue;
-					for ( var corner = 0; corner < 3; corner++ )
+					var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
+					var vertexKey = ((long)type << 32) | (uint)vertex;
+					if ( !group.Map.TryGetValue( vertexKey, out var mapped ) )
 					{
-						var vertex = sort.FirstVertex + indices[mesh.FirstIndex + tri * 3 + corner];
-						var vertexKey = ((long)type << 32) | (uint)vertex;
-						if ( !group.Map.TryGetValue( vertexKey, out var mapped ) )
+						var record = data.AsSpan( vertex * stride );
+						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
+						var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
+						var uv = RespawnBsp.ReadVector2( record[8..] );
+						var color = lit ? new Color32( record[16], record[17], record[18], record[19] ) : Color32.White;
+						var lightmapUv = lit ? RespawnBsp.ReadVector2( record[20..] ) : Vector2.Zero;
+						mapped = group.Vertices.Count;
+						group.Map.Add( vertexKey, mapped );
+						group.Vertices.Add( new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
 						{
-							var record = data.AsSpan( vertex * stride );
-							var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
-							var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
-							var uv = RespawnBsp.ReadVector2( record[8..] );
-							var color = lit ? new Color32( record[16], record[17], record[18], record[19] ) : Color32.White;
-							var lightmapUv = lit ? RespawnBsp.ReadVector2( record[20..] ) : Vector2.Zero;
-							mapped = group.Vertices.Count;
-							group.Map.Add( vertexKey, mapped );
-							group.Vertices.Add( new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
-							{
-								Color = color,
-								TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 )
-							} );
-						}
-						group.Indices.Add( mapped );
+							Color = color,
+							TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 )
+						} );
 					}
+					group.Indices.Add( mapped );
 					// Respawn winds triangles the other way round from the engine; swap the last two corners.
-					(group.Indices[^1], group.Indices[^2]) = (group.Indices[^2], group.Indices[^1]);
+					if ( t % 3 == 2 )
+						(group.Indices[^1], group.Indices[^2]) = (group.Indices[^2], group.Indices[^1]);
 				}
 			}
 			if ( groups.Count == 0 )
@@ -640,6 +573,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			result.Add( created );
 		}
 		return result.ToArray();
+	}
+
+	/// <summary>Replaces mp_angel_city's flat ocean plane locally with a finite <see cref="WaterBody"/>.</summary>
+	private static void BuildAngelCityOcean( GameObject world, BBox oceanBounds )
+	{
+		var ocean = new GameObject( true, "ocean" )
+		{
+			Parent = world,
+			LocalPosition = new Vector3( oceanBounds.Center.x, oceanBounds.Center.y, oceanBounds.Maxs.z )
+		};
+		var water = ocean.AddComponent<WaterBody>( false );
+		water.Ocean = false;
+		water.Size = new Vector2( oceanBounds.Size.x, oceanBounds.Size.y );
+		water.Depth = 512f;
+		water.Material = Material.Load( "materials/water/blue.water.vmat" );
+		water.Waves = true;
+		water.WaveHeight = 4f;
+		water.WaveLength = 512f;
+		water.WaveWidth = 512f;
+		water.WaveSteepness = 0.25f;
+		water.WaveSpeed = 0.75f;
+		water.Reflections = WaterBody.ReflectionType.ScreenSpace;
+		water.ReflectionEnvironment = WaterBody.EnvironmentMode.Sky;
+		water.Enabled = true;
 	}
 
 	/// <summary>
