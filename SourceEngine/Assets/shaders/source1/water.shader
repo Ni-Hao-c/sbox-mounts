@@ -355,10 +355,10 @@ float3 CheapWaterColor( PixelInput i )
 		{
 			float rawDepth = max( SourceSceneDepth( distortedPosition ) - surfaceDepth, 0 );
 			float absorption = 1 - exp( -rawDepth * g_flSourceWaterAbsorption );
-			// Preserve the authored water albedo (_col in g_tSourceTint) blended with subtle depth tint
-			// instead of replacing shallow creeks with flat fog colour.
+			// Keep the authored albedo intact; depth changes the scene-to-body blend, not the texture itself.
+			// Mixing the fixed fog colour into every pixel washed out the creek's retail pattern.
 			float3 waterAlbedo = g_flSourceHasTint > 0.5 ? tint : g_vSourceFogColor;
-			float3 bodyTint = lerp( waterAlbedo, g_vSourceFogColor, 0.35 );
+			float3 bodyTint = waterAlbedo;
 			float3 shallowTint = lerp( float3( 1, 1, 1 ), waterAlbedo, 0.35 );
 			Material wm = Material::Init( i );
 			wm.WorldPositionWithOffset = i.vPositionWithOffsetWs;

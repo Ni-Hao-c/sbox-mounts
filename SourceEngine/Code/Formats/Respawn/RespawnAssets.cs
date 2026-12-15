@@ -393,14 +393,16 @@ internal sealed partial class RespawnAssets
 			GetMaterialTextures( guid );
 	}
 
-	public IReadOnlyList<(ulong Guid, string Name)> GetMaterialTextures( ulong guid )
+	public IReadOnlyList<(int HandleIndex, ulong Guid, string Name)> GetMaterialTextures( ulong guid )
 	{
-		var result = new List<(ulong, string)>();
-		foreach ( var texture in Extract( _assets[guid].Pak ).MaterialTextures.GetValueOrDefault( guid ) ?? [] )
+		var result = new List<(int, ulong, string)>();
+		var handles = Extract( _assets[guid].Pak ).MaterialTextures.GetValueOrDefault( guid ) ?? [];
+		for ( var handleIndex = 0; handleIndex < handles.Length; handleIndex++ )
 		{
+			var texture = handles[handleIndex];
 			if ( texture != 0 && _assets.TryGetValue( texture, out var entry ) && entry.Asset.Type == Txtr
 				&& Extract( entry.Pak ).Textures.TryGetValue( texture, out var data ) )
-				result.Add( (texture, data.Name) );
+				result.Add( (handleIndex, texture, data.Name) );
 		}
 		return result;
 	}
@@ -410,6 +412,17 @@ internal sealed partial class RespawnAssets
 		("_col", "g_tColor"), ("_nml", "g_tNormal"), ("_gls", "g_tGloss"), ("_spc", "g_tSpecular"),
 		("_ao", "g_tOcclusion"), ("_cav", "g_tCavity"), ("_ilm", "g_tEmissive"), ("_opa", "g_tOpacity"),
 	];
+
+	private static bool IsWaterNormalTexture( string name ) =>
+		name.EndsWith( "_nml", StringComparison.OrdinalIgnoreCase )
+		|| name.EndsWith( "_nrm", StringComparison.OrdinalIgnoreCase )
+		|| name.EndsWith( "_nor", StringComparison.OrdinalIgnoreCase )
+		|| name.EndsWith( "_normal", StringComparison.OrdinalIgnoreCase );
+
+	private static bool IsWaterAuxiliaryTexture( string name ) =>
+		IsWaterNormalTexture( name )
+		|| Slots.Any( slot => name.EndsWith( slot.Suffix, StringComparison.OrdinalIgnoreCase ) )
+		|| name.EndsWith( "_dist", StringComparison.OrdinalIgnoreCase );
 
 	private static readonly string[] LiquidNameTokens = ["water", "puddle", "sludge", "pool", "river", "ocean", "canal", "stream"];
 
@@ -460,11 +473,11 @@ internal sealed partial class RespawnAssets
 
 		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
 		var bound = new HashSet<string>();
-		foreach ( var (index, (texture, textureName)) in textures.Index() )
+		foreach ( var (handleIndex, texture, textureName) in textures )
 		{
 			var slot = Slots.FirstOrDefault( s => textureName.EndsWith( s.Suffix, StringComparison.OrdinalIgnoreCase ) );
 			// The first handle is the albedo even when its name lacks "_col" (e.g. foliage "..._mip0").
-			if ( slot.Attribute is null && index == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) ) )
+			if ( slot.Attribute is null && handleIndex == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) ) )
 				slot = Slots[0];
 			if ( slot.Attribute is null || !bound.Add( slot.Attribute ) )
 				continue;
@@ -485,10 +498,11 @@ internal sealed partial class RespawnAssets
 	}
 
 	private Material CreateWaterMaterial( ulong guid, string name, string surfaceProp, string resourceName,
-		IReadOnlyList<(ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
+		IReadOnlyList<(int HandleIndex, ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
 	{
 		var normalized = NormalizeName( name );
-		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
+		// R2 water has its own translucent forward shader; the shared Source 1 water shader writes the opaque SSR normal target.
+		var material = Material.Create( resourceName, "shaders/source1/r2_water.shader", anonymous: false );
 		_waterMaterials[material.Name] = true;
 		if ( features.Contains( "Vcola" ) )
 			_vcolaWaterMaterials[material.Name] = true;
@@ -496,7 +510,7 @@ internal sealed partial class RespawnAssets
 		// set them before Model.Builder bakes mesh/SceneObject render pass flags.
 		material.Attributes.Set( "translucent", 1 );
 		material.Attributes.Set( "bWantsFBCopyTexture", 1 );
-		material.SetFeature( "F_SOURCE_WATER", 0 );
+		material.SetFeature( "F_TRANSLUCENT", 1 );
 		material.SetFeature( "F_RENDER_BACKFACES", doubleSided ? 1 : 0 );
 		// Base material defaults F_SOURCE_VERTEX_ALPHA=0; models with embedded VVC enable it on their vcol variant.
 		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 0 );
@@ -504,14 +518,15 @@ internal sealed partial class RespawnAssets
 		Texture tintTexture = null;
 		Texture normal1 = null;
 		Texture normal2 = null;
-		foreach ( var (index, (texture, textureName)) in textures.Index() )
+		foreach ( var (handleIndex, texture, textureName) in textures )
 		{
 			if ( tintTexture is null && (textureName.EndsWith( "_col", StringComparison.OrdinalIgnoreCase )
-				|| (index == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) ))) )
+				|| (handleIndex == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) )
+					&& !IsWaterAuxiliaryTexture( textureName ))) )
 			{
 				tintTexture = LoadTexture( texture );
 			}
-			else if ( textureName.EndsWith( "_nml", StringComparison.OrdinalIgnoreCase ) )
+			else if ( IsWaterNormalTexture( textureName ) )
 			{
 				if ( normal1 is null )
 					normal1 = LoadTexture( texture );

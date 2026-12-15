@@ -473,6 +473,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var normals = bsp.Lump<Vector3>( RespawnBsp.Normals );
 		var vertexData = VertexLumps.ToDictionary( v => v.Key, v => bsp.Lump( v.Value.Lump ) );
 		var materials = new Dictionary<string, Material>();
+		var waterVertexColorMaterials = new Dictionary<string, Material>();
 		var variants = new Dictionary<(string Name, int Lightmap), Material>();
 		var result = new List<Model>();
 
@@ -508,7 +509,14 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					continue;
 				// Lit vertex types (flat, bump) carry RGBA8 vertex colour at +16 and lightmap coordinates at +20; unlit ones have none.
 				var lit = type is 0x000 or 0x200;
-				var lightmap = lit && Mount.Assets?.IsWaterMaterial( material ) != true && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
+				var isWater = Mount.Assets?.IsWaterMaterial( material ) == true;
+				if ( isWater && lit )
+				{
+					if ( !waterVertexColorMaterials.TryGetValue( name, out var waterVertexColorMaterial ) )
+						waterVertexColorMaterials[name] = waterVertexColorMaterial = CreateWorldWaterVertexColorMaterial( name ) ?? material;
+					material = waterVertexColorMaterial;
+				}
+				var lightmap = lit && !isWater && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.ContainsKey( key ) )
 					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
@@ -640,6 +648,19 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 	/// <summary>One lightmap page's textures, and the map's light data its real-time lights index.</summary>
 	private sealed record Lightmap( Texture Color, Texture Direction, Texture LightIds, Texture LightVisibility, Texture Lights );
+
+	/// <summary>Enables BSP COLOR0 alpha for world water without affecting prop meshes that lack COLOR0.</summary>
+	private Material CreateWorldWaterVertexColorMaterial( string name )
+	{
+		var normalized = RespawnAssets.NormalizeName( name );
+		var copyResourceName = $"source1/{Host.Ident}/{path}/world-water/{normalized}.vmat";
+		var material = Mount.Assets?.LoadMaterial( name, copyResourceName );
+		if ( material is null )
+			return null;
+		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 1 );
+		return material;
+	}
+
 
 	/// <summary>An RPak material lit by one baked lightmap page. VMT fallbacks keep dynamic lighting.</summary>
 	private Material CreateLightmappedMaterial( string name, int page, Lightmap lightmap, Color skyLight )
