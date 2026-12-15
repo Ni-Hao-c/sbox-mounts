@@ -59,6 +59,7 @@ internal sealed partial class SourceModelBuilder
 					var indices = new int[indexCount];
 					vtx.GetIndices( bodyPartIndex, modelIndex, lod, meshIndex, indices );
 					var meshTangents = vtx.GetTangents( bodyPartIndex, modelIndex, lod, meshIndex );
+					var meshColors = vtx.GetVertexColors( bodyPartIndex, modelIndex, lod, meshIndex );
 
 					var vertexCount = 0;
 					bool invalidPositions = false;
@@ -171,6 +172,17 @@ internal sealed partial class SourceModelBuilder
 									lighting.GetColor( lightingKey, original, vertex.position, vertex.normal ) );
 							}
 							renderMesh.CreateVertexBuffer<StaticPropVertex>( litVertices.Length, litVertices );
+						}
+						else if ( !meshColors.IsEmpty )
+						{
+							var coloredVertices = new ColoredSkinnedVertex[uniqueVerts.Length];
+							for ( var original = 0; original < originalToOutput.Length; original++ )
+							{
+								var mapped = originalToOutput[original];
+								if ( mapped < 0 ) continue;
+								coloredVertices[mapped] = new ColoredSkinnedVertex( uniqueVerts[mapped], original < meshColors.Length ? meshColors[original] : Color32.White );
+							}
+							renderMesh.CreateVertexBuffer<ColoredSkinnedVertex>( coloredVertices.Length, coloredVertices );
 						}
 						else
 							renderMesh.CreateVertexBuffer<SkinnedVertex>( uniqueVerts.Length, uniqueVerts );
@@ -310,5 +322,24 @@ internal sealed partial class SourceModelBuilder
 			new ( VertexAttributeType.BlendIndices, VertexAttributeFormat.UInt8, 4 ),
 			new ( VertexAttributeType.BlendWeights, VertexAttributeFormat.UInt8, 4 )
 		];
+	}
+
+	[StructLayout( LayoutKind.Sequential )]
+	private struct ColoredSkinnedVertex( SkinnedVertex vertex, Color32 color )
+	{
+		[VertexLayout.Position]
+		public Vector3 Position = vertex.position;
+		[VertexLayout.Normal]
+		public Vector3 Normal = vertex.normal;
+		[VertexLayout.Tangent]
+		public Vector4 Tangent = vertex.tangent;
+		[VertexLayout.TexCoord]
+		public Vector2 TexCoord = vertex.texcoord;
+		[VertexLayout.BlendIndices]
+		public Color32 BlendIndices = vertex.blendIndices;
+		[VertexLayout.BlendWeight]
+		public Color32 BlendWeights = vertex.blendWeights;
+		[VertexLayout.Color]
+		public Color32 Color = color;
 	}
 }

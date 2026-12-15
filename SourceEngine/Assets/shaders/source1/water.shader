@@ -67,9 +67,17 @@ RenderState( DepthEnable, true );
 RenderState( DepthFunc, GREATER_EQUAL );
 // The expensive water pass (or unblended cheap pass) writes the surface depth in GMod.
 RenderState( DepthWriteEnable, S_SOURCE_WATER != 0 );
-RenderState( BlendEnable, true );
-RenderState( SrcBlend, ONE );
-RenderState( DstBlend, ZERO );
+#if S_SOURCE_WATER
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, ONE );
+	RenderState( DstBlend, ZERO );
+#else
+	// Premultiplied blending against the actual destination avoids overwriting earlier translucent draws
+	// (such as foam/whitewash) with a filtered framebuffer copy where shoreline alpha approaches zero.
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, ONE );
+	RenderState( DstBlend, INV_SRC_ALPHA );
+#endif
 
 SamplerState g_sNormal < Attribute( "g_tNormalSampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
 SamplerState g_sNormal2 < Attribute( "g_tNormal2Sampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
@@ -347,7 +355,11 @@ float3 CheapWaterColor( PixelInput i )
 		{
 			float rawDepth = max( SourceSceneDepth( distortedPosition ) - surfaceDepth, 0 );
 			float absorption = 1 - exp( -rawDepth * g_flSourceWaterAbsorption );
-			float3 shallowTint = lerp( float3( 1, 1, 1 ), tint, 0.35 );
+			// Preserve the authored water albedo (_col in g_tSourceTint) blended with subtle depth tint
+			// instead of replacing shallow creeks with flat fog colour.
+			float3 waterAlbedo = g_flSourceHasTint > 0.5 ? tint : g_vSourceFogColor;
+			float3 bodyTint = lerp( waterAlbedo, g_vSourceFogColor, 0.35 );
+			float3 shallowTint = lerp( float3( 1, 1, 1 ), waterAlbedo, 0.35 );
 			Material wm = Material::Init( i );
 			wm.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 			wm.WorldPosition = positionWs;
@@ -355,18 +367,20 @@ float3 CheapWaterColor( PixelInput i )
 			wm.GeometricNormal = normalize( i.vNormalWs );
 			wm.Normal = normalWs;
 			wm.Roughness = waterRoughness;
-			wm.Albedo = g_vSourceFogColor;
+			wm.Albedo = bodyTint;
 			wm.Metalness = 0;
 			wm.AmbientOcclusion = 1;
 			CombinerInput waterLightingInput = ShadingModelStandard::MaterialToCombinerInput( wm );
 			waterLightingInput.vSpecularColor = float3( 0.02037, 0.02037, 0.02037 );
 			LightingTerms_t waterLighting = InitLightingTerms();
 			ComputeDirectLighting( waterLighting, waterLightingInput );
-			float3 litWaterColor = g_vSourceFogColor * ( 0.35 + waterLighting.vDiffuse );
-			color = lerp( scene * shallowTint, litWaterColor, absorption );
+			float3 litWaterColor = bodyTint * ( 0.45 + waterLighting.vDiffuse );
+			color = lerp( scene * shallowTint, litWaterColor, saturate( 0.18 + 0.77 * absorption ) );
 			r2WaterSpecular = waterLighting.vSpecular;
-			// Feather ultra-shallow shoreline contacts (0..2u) while keeping shallow creek beds visible.
-			alpha *= saturate( rawDepth * 0.5 );
+			#if !S_SOURCE_VERTEX_ALPHA
+				// Feather ultra-shallow shoreline contacts (0..2u) when no vertex alpha is authored.
+				alpha *= saturate( rawDepth * 0.5 );
+			#endif
 		}
 		if ( g_bFogEnabled )
 			color += Fog::Apply( positionWs, i.vPositionSs.xy, float3( 0, 0, 0 ) ) * (1 - tint);
@@ -474,9 +488,13 @@ float3 CheapWaterColor( PixelInput i )
 			color = Fog::Apply( positionWs, i.vPositionSs.xy, color );
 	#endif
 
-	float2 screenUv = saturate( CalculateViewportUv( i.vPositionSs.xy ) ) * g_vFrameBufferCopyInvSizeAndUvScale.zw;
-	float3 background = g_tSourceScene.SampleLevel( g_sSourceClamp, screenUv, 0 ).rgb;
-	return ForwardOut( float4( lerp( background, color, alpha ), 1 ), ForwardNormalsPack( normalWs, waterRoughness ) );
+	#if S_SOURCE_WATER
+		float2 screenUv = saturate( CalculateViewportUv( i.vPositionSs.xy ) ) * g_vFrameBufferCopyInvSizeAndUvScale.zw;
+		float3 background = g_tSourceScene.SampleLevel( g_sSourceClamp, screenUv, 0 ).rgb;
+		return ForwardOut( float4( lerp( background, color, alpha ), 1 ), ForwardNormalsPack( normalWs, waterRoughness ) );
+	#else
+		return ForwardOut( float4( color * alpha, alpha ), ForwardNormalsPack( normalWs, waterRoughness ) );
+	#endif
 	#endif
 }
 #endif

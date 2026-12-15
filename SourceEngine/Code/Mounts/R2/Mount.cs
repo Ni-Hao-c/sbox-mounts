@@ -157,12 +157,14 @@ public sealed class Mount : SourceGameMount
 	/// <summary>The VPKs' "Basic" VMTs (vista grids and light beams) are a texture, additive or not, drawn unlit.</summary>
 	internal override string ResolveShader( string shader ) => shader == "basic" ? "unlitgeneric" : shader;
 
-	internal override Material LoadExternalMaterial( string name )
+	internal override Material LoadExternalMaterial( string name ) => LoadExternalMaterial( name, vertexColor: false );
+
+	internal override Material LoadExternalMaterial( string name, bool vertexColor )
 	{
 		var path = $"source1/{Ident}/materials/{RespawnAssets.NormalizeName( name )}.vmat";
 		// The guns' ammo counter screens (ammo_counter_screen_bg) aren't in the paks, and their VPK VMT is a stale "Basic" one:
 		// a black screen of roughness 0.1, which AmmoCounter draws on.
-		return Assets?.LoadMaterial( name, path )
+		return (vertexColor ? Assets?.LoadVertexColorMaterial( name, path ) : Assets?.LoadMaterial( name, path ))
 			?? (name.Contains( "_screen_bg", StringComparison.OrdinalIgnoreCase ) ? Assets?.SolidMaterial( path, 0, gloss: 0.9f ) : null)
 			?? Assets?.LoadLayeredMaterial( name, path, file => TryOpenContentFile( file, out var stream ) ? stream : null );
 	}

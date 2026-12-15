@@ -22,6 +22,7 @@ internal sealed partial class RespawnAssets
 	private readonly ConcurrentDictionary<string, Material> _materials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _effectCards = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _waterMaterials = new( StringComparer.OrdinalIgnoreCase );
+	private readonly ConcurrentDictionary<string, bool> _vcolaWaterMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _slimeMaterials = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
@@ -353,6 +354,37 @@ internal sealed partial class RespawnAssets
 		return _materials.GetOrAdd( resourceName, _ => CreateMaterial( guid, name, resourceName ) );
 	}
 
+	/// <summary>Loads a variant of an RPak material enabled to read embedded MDL53 VVC vertex colours (COLOR0).</summary>
+	public Material LoadVertexColorMaterial( string name, string baseResourceName )
+	{
+		var baseMaterial = LoadMaterial( name, baseResourceName );
+		if ( baseMaterial is null )
+			return null;
+		var isWater = IsWaterMaterial( baseMaterial );
+		var needsWaterAlpha = isWater && _vcolaWaterMaterials.ContainsKey( baseMaterial.Name );
+		var isR2Model = string.Equals( baseMaterial.ShaderName, "shaders/source1/r2_model.shader", StringComparison.OrdinalIgnoreCase );
+		if ( !needsWaterAlpha && !isR2Model )
+			return baseMaterial;
+		var vcolResourceName = $"source1/r2/materials/vcol/{NormalizeName( name )}.vmat";
+		return _materials.GetOrAdd( vcolResourceName, _ =>
+		{
+			var copy = baseMaterial.CreateCopy( vcolResourceName );
+			if ( baseMaterial.Flags.IsTranslucent )
+				copy.Attributes.Set( "translucent", 1 );
+			if ( isWater )
+			{
+				_waterMaterials[copy.Name] = true;
+				copy.Attributes.Set( "bWantsFBCopyTexture", 1 );
+				copy.SetFeature( "F_SOURCE_VERTEX_ALPHA", 1 );
+			}
+			else
+			{
+				copy.SetFeature( "F_R2_VERTEX_COLOR", 1 );
+			}
+			return copy;
+		} );
+	}
+
 	/// <summary>Texture GUIDs bound by a material, with the texture names that identify their slots.</summary>
 	/// <summary>Decompresses the paks a material and its textures are in, about a second each, so creating it later doesn't.</summary>
 	public void Warm( string name )
@@ -458,10 +490,15 @@ internal sealed partial class RespawnAssets
 		var normalized = NormalizeName( name );
 		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
 		_waterMaterials[material.Name] = true;
+		if ( features.Contains( "Vcola" ) )
+			_vcolaWaterMaterials[material.Name] = true;
+		// Borealis does not auto-populate runtime material flags from standalone shader attributes;
+		// set them before Model.Builder bakes mesh/SceneObject render pass flags.
+		material.Attributes.Set( "translucent", 1 );
+		material.Attributes.Set( "bWantsFBCopyTexture", 1 );
 		material.SetFeature( "F_SOURCE_WATER", 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", doubleSided ? 1 : 0 );
-		// Static prop water meshes (e.g. Homestead's creek prop) use SkinnedVertex and lack COLOR0;
-		// rely on water.shader depth feathering instead of unbound vertex alpha.
+		// Base material defaults F_SOURCE_VERTEX_ALPHA=0; models with embedded VVC enable it on their vcol variant.
 		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 0 );
 
 		Texture tintTexture = null;
@@ -559,7 +596,7 @@ internal sealed partial class RespawnAssets
 			? new Vector3( 0.16f, 0.035f, 0.02f )
 			: isDirty
 				? new Vector3( 0.025f, 0.055f, 0.045f )
-				: new Vector3( 0.018f, 0.095f, 0.105f );
+				: new Vector3( 0.025f, 0.068f, 0.075f );
 
 		material.Set( "g_vSourceNormalLayerScroll", new Vector4( scroll1.x, scroll1.y, scroll2.x, scroll2.y ) );
 		material.Set( "g_vSourceRefractTint", refractTint );
