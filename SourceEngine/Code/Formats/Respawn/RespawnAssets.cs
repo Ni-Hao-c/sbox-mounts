@@ -28,6 +28,7 @@ internal sealed partial class RespawnAssets
 	private readonly ConcurrentDictionary<string, WeakReference<Material>> _weakMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _effectCards = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _waterMaterials = new( StringComparer.OrdinalIgnoreCase );
+	private readonly ConcurrentDictionary<string, bool> _vcolaWaterMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, bool> _slimeMaterials = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
@@ -718,8 +719,44 @@ internal sealed partial class RespawnAssets
 		if ( baseMaterial is null )
 			return null;
 		var copy = baseMaterial.CreateCopy( copyResourceName );
+		if ( baseMaterial.Flags.IsTranslucent )
+			copy.Attributes.Set( "translucent", 1 );
+		if ( IsWaterMaterial( baseMaterial ) )
+			copy.Attributes.Set( "bWantsFBCopyTexture", 1 );
 		if ( _materialTextures.TryGetValue( baseMaterial, out var textures ) )
 			TrackMaterialTextures( copy, textures );
+		return copy;
+	}
+
+	/// <summary>Loads a variant of an RPak material enabled to read embedded MDL53 VVC vertex colours (COLOR0).</summary>
+	public Material LoadVertexColorMaterial( string name, string baseResourceName )
+	{
+		var baseMaterial = LoadMaterial( name, baseResourceName );
+		if ( baseMaterial is null )
+			return null;
+		var isWater = IsWaterMaterial( baseMaterial );
+		var needsWaterAlpha = isWater && _vcolaWaterMaterials.ContainsKey( baseMaterial.Name );
+		var isR2Model = string.Equals( baseMaterial.ShaderName, "shaders/source1/r2_model.shader", StringComparison.OrdinalIgnoreCase );
+		if ( !needsWaterAlpha && !isR2Model )
+			return baseMaterial;
+		var vcolResourceName = $"source1/r2/materials/vcol/{NormalizeName( name )}.vmat";
+		if ( TryGetCachedMaterial( vcolResourceName, out var cached ) )
+			return cached;
+		var copy = CreateMaterialCopy( name, baseResourceName, vcolResourceName );
+		if ( copy is null )
+			return baseMaterial;
+		if ( isWater )
+		{
+			_waterMaterials[copy.Name] = true;
+			copy.SetFeature( "F_SOURCE_VERTEX_ALPHA", 1 );
+		}
+		else
+		{
+			copy.SetFeature( "F_R2_VERTEX_COLOR", 1 );
+		}
+		if ( TryFindMaterial( name, out var guid ) && TryResolveAsset( guid, out var pakIndex, out _ ) && IsPersistentPak( pakIndex ) )
+			return _commonMaterials.GetOrAdd( vcolResourceName, copy );
+		_weakMaterials[vcolResourceName] = new WeakReference<Material>( copy );
 		return copy;
 	}
 
@@ -906,10 +943,15 @@ internal sealed partial class RespawnAssets
 		var normalized = NormalizeName( name );
 		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
 		_waterMaterials[material.Name] = true;
+		if ( features.Contains( "Vcola" ) )
+			_vcolaWaterMaterials[material.Name] = true;
+		// Borealis does not auto-populate runtime material flags from standalone shader attributes;
+		// set them before Model.Builder bakes mesh/SceneObject render pass flags.
+		material.Attributes.Set( "translucent", 1 );
+		material.Attributes.Set( "bWantsFBCopyTexture", 1 );
 		material.SetFeature( "F_SOURCE_WATER", 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", doubleSided ? 1 : 0 );
-		// Static prop water meshes (e.g. Homestead's creek prop) use SkinnedVertex and lack COLOR0;
-		// rely on water.shader depth feathering instead of unbound vertex alpha.
+		// Base material defaults F_SOURCE_VERTEX_ALPHA=0; models with embedded VVC enable it on their vcol variant.
 		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 0 );
 
 		Texture tintTexture = null;
@@ -1012,7 +1054,7 @@ internal sealed partial class RespawnAssets
 			? new Vector3( 0.16f, 0.035f, 0.02f )
 			: isDirty
 				? new Vector3( 0.025f, 0.055f, 0.045f )
-				: new Vector3( 0.018f, 0.095f, 0.105f );
+				: new Vector3( 0.025f, 0.068f, 0.075f );
 
 		material.Set( "g_vSourceNormalLayerScroll", new Vector4( scroll1.x, scroll1.y, scroll2.x, scroll2.y ) );
 		material.Set( "g_vSourceRefractTint", refractTint );

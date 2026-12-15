@@ -89,6 +89,9 @@ internal sealed class SourceModel( SourceGameMount mount, string path, (MdlFile 
 		using var vvdStream = Embedded( mdl.EmbeddedVvd ) ?? throw new InvalidDataException( $"{filename}: model has no embedded vertex data." );
 		using var vtxStream = Embedded( mdl.EmbeddedVtx ) ?? throw new InvalidDataException( $"{filename}: model has no embedded mesh data." );
 		var vvd = new VvdFile( vvdStream );
+		using var vvcStream = Embedded( mdl.EmbeddedVvc );
+		if ( vvcStream is not null )
+			vvd.ReadVertexColors( vvcStream );
 		return new SourceModel( mount, filename, (mdl, new VtxFile( vtxStream, mdl, vvd, readLighting: readLighting ), physics), referencePose, animations );
 	}
 

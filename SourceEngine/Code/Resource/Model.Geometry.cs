@@ -67,6 +67,7 @@ internal sealed partial class SourceModelBuilder
 					var indices = new int[indexCount];
 					vtx.GetIndices( bodyPartIndex, modelIndex, lod, meshIndex, indices );
 					var meshTangents = vtx.GetTangents( bodyPartIndex, modelIndex, lod, meshIndex );
+					var meshColors = vtx.GetVertexColors( bodyPartIndex, modelIndex, lod, meshIndex );
 
 					var vertexCount = 0;
 					bool invalidPositions = false;
@@ -152,6 +153,15 @@ internal sealed partial class SourceModelBuilder
 								Color = Color32.White
 							};
 						}
+						if ( !meshColors.IsEmpty )
+						{
+							for ( var original = 0; original < originalToOutput.Length; original++ )
+							{
+								var mapped = originalToOutput[original];
+								if ( mapped >= 0 && original < meshColors.Length )
+									rigidVertices[mapped].Color = meshColors[original];
+							}
+						}
 						renderMesh.CreateVertexBuffer( rigidVertices.Length, rigidVertices );
 					}
 					else
@@ -180,6 +190,17 @@ internal sealed partial class SourceModelBuilder
 							var eye = mdl.GetEyeball( bodyPartIndex, modelIndex, mesh.MaterialParam );
 							var eyeVertices = CreateEyeVertices( uniqueVerts, eye, mdl.Bones[eye.Bone].PoseToBone, mdl.GetModel( bodyPartIndex, modelIndex ).EyeBallIndex + mesh.MaterialParam, vertexTransforms );
 							renderMesh.CreateVertexBuffer<EyeVertex>( eyeVertices.Length, eyeVertices );
+						}
+						else if ( !meshColors.IsEmpty )
+						{
+							var coloredVertices = new ColoredSkinnedVertex[uniqueVerts.Length];
+							for ( var original = 0; original < originalToOutput.Length; original++ )
+							{
+								var mapped = originalToOutput[original];
+								if ( mapped < 0 ) continue;
+								coloredVertices[mapped] = new ColoredSkinnedVertex( uniqueVerts[mapped], original < meshColors.Length ? meshColors[original] : Color32.White );
+							}
+							renderMesh.CreateVertexBuffer<ColoredSkinnedVertex>( coloredVertices.Length, coloredVertices );
 						}
 						else
 						{
@@ -338,5 +359,24 @@ internal sealed partial class SourceModelBuilder
 			new ( VertexAttributeType.BlendIndices, VertexAttributeFormat.UInt8, 4 ),
 			new ( VertexAttributeType.BlendWeights, VertexAttributeFormat.UInt8, 4 )
 		];
+	}
+
+	[StructLayout( LayoutKind.Sequential )]
+	private struct ColoredSkinnedVertex( SkinnedVertex vertex, Color32 color )
+	{
+		[VertexLayout.Position]
+		public Vector3 Position = vertex.position;
+		[VertexLayout.Normal]
+		public Vector3 Normal = vertex.normal;
+		[VertexLayout.Tangent]
+		public Vector4 Tangent = vertex.tangent;
+		[VertexLayout.TexCoord]
+		public Vector2 TexCoord = vertex.texcoord;
+		[VertexLayout.BlendIndices]
+		public Color32 BlendIndices = vertex.blendIndices;
+		[VertexLayout.BlendWeight]
+		public Color32 BlendWeights = vertex.blendWeights;
+		[VertexLayout.Color]
+		public Color32 Color = color;
 	}
 }
