@@ -1146,6 +1146,7 @@ internal sealed partial class RespawnAssets
 		{
 			var additive = ((blend >> 7) & 31) + 1 == One;
 			material.SetFeature( additive ? "F_ADDITIVE" : "F_TRANSLUCENT", 1 );
+			material.Attributes.Set( "translucent", 1 );
 			if ( !hasOpacity )
 				material.Set( "g_flUseColorAlpha", 1f );
 		}
