@@ -57,12 +57,30 @@ internal sealed partial class RespawnAssets
 	/// permanent mip (the ui atlases keep their only mip in the pak, BC7 or RGBA8). Only the ui paks are searched; null
 	/// when they lack it or the atlas is in another format.
 	/// </summary>
+	/// <summary>Loads a standalone loadscreen texture from a Northstar mod RPak as an uncached thumbnail texture.</summary>
+	public Texture LoadLoadscreenTexture( string mapName )
+	{
+		foreach ( var candidate in new[] { $"loadscreens/{mapName}_lobby", $"loadscreens/{mapName}_widescreen", $"loadscreens/{mapName}" } )
+		{
+			if ( _modLoadscreenTextures.TryGetValue( candidate, out var guid ) && TryResolveAsset( guid, out var pakIndex, out var asset ) && CreateTexture( guid, pakIndex, asset ) is { IsValid: true, IsError: false } texture )
+				return texture;
+		}
+		return null;
+	}
+
+	private IEnumerable<int> UiPakIndices()
+	{
+		foreach ( var pak in _modUiPaks ) yield return pak;
+		for ( var pak = 0; pak < _paks.Count; pak++ )
+			if ( Path.GetFileName( _paks[pak] ).StartsWith( "ui", StringComparison.OrdinalIgnoreCase ) )
+				yield return pak;
+	}
+
 	public Texture LoadUiImage( string name, string resourcePath = null )
 	{
-		for ( var pak = 0; pak < _paks.Count; pak++ )
+		foreach ( var pak in UiPakIndices() )
 		{
-			if ( !Path.GetFileName( _paks[pak] ).StartsWith( "ui", StringComparison.OrdinalIgnoreCase )
-				|| Extract( pak ).UiImages?.TryGetValue( name, out var image ) != true )
+			if ( Extract( pak ).UiImages?.TryGetValue( name, out var image ) != true )
 				continue;
 			if ( !_assets.TryGetValue( image.Atlas, out var entry ) || !Extract( entry.Pak ).Textures.TryGetValue( image.Atlas, out var texture )
 				|| TextureLayout.Read( texture.Header ) is not { Format: ImageFormat.BC7 or ImageFormat.RGBA8888 } layout )

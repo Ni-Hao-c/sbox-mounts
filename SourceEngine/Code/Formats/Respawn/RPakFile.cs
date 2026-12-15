@@ -32,6 +32,7 @@ internal sealed class RPakFile
 	public long Size => _data.Length;
 	private readonly byte[] _data;
 	private readonly int[] _pages;
+	private readonly HashSet<PagePtr> _relocations;
 
 	private static void ValidateHeader( string path, ReadOnlySpan<byte> header )
 	{
@@ -114,6 +115,7 @@ internal sealed class RPakFile
 		offset += segments * 16;
 		var pageHeaders = offset;
 		offset += pages * 12;
+		var pointerTable = offset;
 		offset += pointers * 8;
 		var assetTable = offset;
 		offset += assets * AssetSize;
@@ -158,6 +160,13 @@ internal sealed class RPakFile
 
 		var dataSpan = _data.AsSpan();
 		int DataI32( int at ) => BinaryPrimitives.ReadInt32LittleEndian( _data.AsSpan( at ) );
+
+		_relocations = new HashSet<PagePtr>( pointers );
+		for ( var i = 0; i < pointers; i++ )
+		{
+			var p = pointerTable + i * 8;
+			_relocations.Add( new PagePtr( DataI32( p ), DataI32( p + 4 ) ) );
+		}
 
 		Assets = new Asset[assets];
 		for ( var i = 0; i < assets; i++ )
@@ -209,13 +218,28 @@ internal sealed class RPakFile
 		return new PagePtr( BinaryPrimitives.ReadInt32LittleEndian( span ), BinaryPrimitives.ReadInt32LittleEndian( span[4..] ) );
 	}
 
+	/// <summary>Reads a pointer only when its slot is in the RPak relocation table, distinguishing null (0,0) from page 0.</summary>
+	public bool TryReadPointer( PagePtr pointer, int offset, out PagePtr target )
+	{
+		var slot = pointer with { Offset = pointer.Offset + offset };
+		if ( !_relocations.Contains( slot ) )
+		{
+			target = default;
+			return false;
+		}
+		target = ReadPointer( pointer, offset );
+		return target.IsValid && target.Index < _pages.Length;
+	}
+
 	public string ReadString( PagePtr pointer )
 	{
-		if ( !pointer.IsValid )
+		if ( !pointer.IsValid || pointer.Index >= _pages.Length )
 			return null;
 		var start = _pages[pointer.Index] + pointer.Offset;
+		if ( start < 0 || start >= _data.Length )
+			return null;
 		var end = Array.IndexOf( _data, (byte)0, start );
-		return Encoding.UTF8.GetString( _data, start, end - start );
+		return end < 0 ? null : Encoding.UTF8.GetString( _data, start, end - start );
 	}
 
 	/// <summary>

@@ -9,19 +9,27 @@ Feature( F_SOURCE_WATER, 0..1, "Source 1" );
 Feature( F_SOURCE_ALPHA_SINE, 0..1, "Source 1" );
 Feature( F_SOURCE_PROXIES, 0..1, "Source 1" );
 Feature( F_SOURCE_TEXTURE_ANIMATION, 0..1, "Source 1" );
+Feature( F_SOURCE_VERTEX_ALPHA, 0..1, "Source 1" );
 
 #define S_TRANSLUCENT 1
 #define CUSTOM_MATERIAL_INPUTS
+StaticCombo( S_SOURCE_VERTEX_ALPHA, F_SOURCE_VERTEX_ALPHA, Sys( ALL ) );
 #include "sbox/shared.slangh"
 
 struct VertexInput
 {
 	#include "sbox/common_vertex_input.slangh"
+	#if S_SOURCE_VERTEX_ALPHA
+		float4 vSourceColor : COLOR0 < Semantic( Color ); >;
+	#endif
 };
 
 struct PixelInput
 {
 	#include "sbox/common_pixel_input.slangh"
+	#if S_SOURCE_VERTEX_ALPHA
+		float4 vSourceColor : COLOR0;
+	#endif
 	nointerpolation float flSourceAlpha : TEXCOORD15;
 	nointerpolation float flSourceFrame : TEXCOORD16;
 };
@@ -34,6 +42,9 @@ struct PixelInput
 [shader( "vertex" )] PixelInput MainVs( VertexInput v )
 {
 	PixelInput i = ProcessVertex( v );
+	#if S_SOURCE_VERTEX_ALPHA
+		i.vSourceColor = v.vSourceColor;
+	#endif
 	i.flSourceAlpha = SourceAlpha();
 	i.flSourceFrame = SourceFrame();
 	return FinalizeVertex( i );
@@ -56,9 +67,17 @@ RenderState( DepthEnable, true );
 RenderState( DepthFunc, GREATER_EQUAL );
 // The expensive water pass (or unblended cheap pass) writes the surface depth in GMod.
 RenderState( DepthWriteEnable, S_SOURCE_WATER != 0 );
-RenderState( BlendEnable, true );
-RenderState( SrcBlend, ONE );
-RenderState( DstBlend, ZERO );
+#if S_SOURCE_WATER
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, ONE );
+	RenderState( DstBlend, ZERO );
+#else
+	// Premultiplied blending against the actual destination avoids overwriting earlier translucent draws
+	// (such as foam/whitewash) with a filtered framebuffer copy where shoreline alpha approaches zero.
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, ONE );
+	RenderState( DstBlend, INV_SRC_ALPHA );
+#endif
 
 SamplerState g_sNormal < Attribute( "g_tNormalSampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
 SamplerState g_sNormal2 < Attribute( "g_tNormal2Sampler" ); Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
@@ -117,6 +136,8 @@ float g_flSourceCheapWater < Default( 0 ); >;
 float g_flSourceWaterBlend < Default( 1 ); >;
 float g_flSourceBlurRefract < Default( 0 ); >;
 float g_flSourceWaterMultiTexture < Default( 0 ); >;
+float g_flSourceNormalReconstructZ < Default( 0 ); >;
+float g_flSourceWaterAbsorption < Default( 0 ); >;
 
 bool SourceCheapWater()
 {
@@ -201,18 +222,29 @@ float SourceWaterDepth( float2 position, float waterHeight, float capturedAlpha 
 	#endif
 }
 
+float3 DecodeSurfaceNormal( float3 encoded )
+{
+	if ( g_flSourceNormalReconstructZ > 0.5 )
+	{
+		// BC5 tangent-space normals store X/Y in R/G; negate Y to match r2_model.shader TransformNormal.
+		float2 xy = encoded.rg * 2 - 1;
+		return float3( xy.x, -xy.y, sqrt( saturate( 1 - dot( xy, xy ) ) ) );
+	}
+	return encoded * 2 - 1;
+}
+
 float3 SampleSurfaceNormal( PixelInput i, float2 uv, out float4 normalSample )
 {
 	#if S_SOURCE_WATER
 		normalSample = SourceWaterNormal( uv, i.vTextureCoords.xy, i.flSourceFrame );
-		float3 normalTs = normalSample.xyz * 2 - 1;
+		float3 normalTs = DecodeSurfaceNormal( normalSample.xyz );
 	#else
 		normalSample = g_tNormal.Sample( g_sNormal, SourceFrameUv( uv + g_vSourceNormalLayerScroll.xy * g_flTime, i.flSourceFrame ) );
-		float3 normalTs = normalize( normalSample.xyz * 2 - 1 );
+		float3 normalTs = normalize( DecodeSurfaceNormal( normalSample.xyz ) );
 	#endif
 	if ( g_flSourceHasNormal2 > 0.5 )
 	{
-		float3 second = g_tNormal2.Sample( g_sNormal2, uv + g_vSourceNormalLayerScroll.zw * g_flTime ).xyz * 2 - 1;
+		float3 second = DecodeSurfaceNormal( g_tNormal2.Sample( g_sNormal2, uv + g_vSourceNormalLayerScroll.zw * g_flTime ).xyz );
 		normalTs = normalize( float3( normalTs.xy + second.xy, normalTs.z * second.z ) );
 	}
 	return normalTs;
@@ -256,6 +288,9 @@ float3 CheapWaterColor( PixelInput i )
 		return ForwardOut( DepthNormals::Output( normalWs, waterRoughness, 1 ), 0 );
 	#else
 	float alpha = saturate( i.flSourceAlpha );
+	#if S_SOURCE_VERTEX_ALPHA
+		alpha *= saturate( i.vSourceColor.a );
+	#endif
 	float3 positionWs = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
 	float3 perturbation = Vector3WsToVs( normalTs.x * i.vTangentUWs + normalTs.y * i.vTangentVWs );
 	float2 offset = float2( perturbation.x, -perturbation.y ) * g_flSourceRefractAmount * alpha;
@@ -314,7 +349,39 @@ float3 CheapWaterColor( PixelInput i )
 	if ( g_flSourceHasTint > 0.5 )
 		tint *= g_tSourceTint.Sample( g_sSourceTint, uv ).rgb;
 	float3 color = scene * tint;
+	float3 r2WaterSpecular = 0;
 	#if !S_SOURCE_WATER
+		if ( g_flSourceWaterAbsorption > 0 )
+		{
+			float rawDepth = max( SourceSceneDepth( distortedPosition ) - surfaceDepth, 0 );
+			float absorption = 1 - exp( -rawDepth * g_flSourceWaterAbsorption );
+			// Keep the authored albedo intact; depth changes the scene-to-body blend, not the texture itself.
+			// Mixing the fixed fog colour into every pixel washed out the creek's retail pattern.
+			float3 waterAlbedo = g_flSourceHasTint > 0.5 ? tint : g_vSourceFogColor;
+			float3 bodyTint = waterAlbedo;
+			float3 shallowTint = lerp( float3( 1, 1, 1 ), waterAlbedo, 0.35 );
+			Material wm = Material::Init( i );
+			wm.WorldPositionWithOffset = i.vPositionWithOffsetWs;
+			wm.WorldPosition = positionWs;
+			wm.ScreenPosition = i.vPositionSs;
+			wm.GeometricNormal = normalize( i.vNormalWs );
+			wm.Normal = normalWs;
+			wm.Roughness = waterRoughness;
+			wm.Albedo = bodyTint;
+			wm.Metalness = 0;
+			wm.AmbientOcclusion = 1;
+			CombinerInput waterLightingInput = ShadingModelStandard::MaterialToCombinerInput( wm );
+			waterLightingInput.vSpecularColor = float3( 0.02037, 0.02037, 0.02037 );
+			LightingTerms_t waterLighting = InitLightingTerms();
+			ComputeDirectLighting( waterLighting, waterLightingInput );
+			float3 litWaterColor = bodyTint * ( 0.45 + waterLighting.vDiffuse );
+			color = lerp( scene * shallowTint, litWaterColor, saturate( 0.18 + 0.77 * absorption ) );
+			r2WaterSpecular = waterLighting.vSpecular;
+			#if !S_SOURCE_VERTEX_ALPHA
+				// Feather ultra-shallow shoreline contacts (0..2u) when no vertex alpha is authored.
+				alpha *= saturate( rawDepth * 0.5 );
+			#endif
+		}
 		if ( g_bFogEnabled )
 			color += Fog::Apply( positionWs, i.vPositionSs.xy, float3( 0, 0, 0 ) ) * (1 - tint);
 	#endif
@@ -339,7 +406,7 @@ float3 CheapWaterColor( PixelInput i )
 			float3 cheapNormalWs = normalWs;
 			if ( !planarReflection )
 			{
-				float3 cheapNormalTs = SourceWaterNormal( i.vTextureCoords.xy, i.vTextureCoords.xy, i.flSourceFrame ).xyz * 2 - 1;
+				float3 cheapNormalTs = DecodeSurfaceNormal( SourceWaterNormal( i.vTextureCoords.xy, i.vTextureCoords.xy, i.flSourceFrame ).xyz );
 				cheapNormalWs = cheapNormalTs.x * i.vTangentUWs + cheapNormalTs.y * i.vTangentVWs + cheapNormalTs.z * i.vNormalWs;
 			}
 		#endif
@@ -395,6 +462,11 @@ float3 CheapWaterColor( PixelInput i )
 			else
 				reflection *= g_vSourceReflectTint;
 		#else
+			if ( g_flSourceWaterAbsorption > 0 )
+			{
+				float4 ssr = DynamicReflections::Sample( i.vPositionSs.xy - g_vViewportOffset, sqrt( waterRoughness ) );
+				reflection = lerp( reflection, ssr.rgb, saturate( ssr.a ) );
+			}
 			reflection *= g_vSourceReflectTint;
 		#endif
 		#if !S_SOURCE_WATER
@@ -405,7 +477,7 @@ float3 CheapWaterColor( PixelInput i )
 		#if S_SOURCE_WATER
 			color = lerp( color, reflection, saturate( fresnel ) );
 		#else
-			color = lerp( color, reflection, saturate( fresnel * g_flSourceReflectAmount * reflectionMask ) );
+			color = lerp( color, reflection, saturate( fresnel * g_flSourceReflectAmount * reflectionMask ) ) + r2WaterSpecular;
 		#endif
 	}
 
@@ -416,9 +488,13 @@ float3 CheapWaterColor( PixelInput i )
 			color = Fog::Apply( positionWs, i.vPositionSs.xy, color );
 	#endif
 
-	float2 screenUv = saturate( CalculateViewportUv( i.vPositionSs.xy ) ) * g_vFrameBufferCopyInvSizeAndUvScale.zw;
-	float3 background = g_tSourceScene.SampleLevel( g_sSourceClamp, screenUv, 0 ).rgb;
-	return ForwardOut( float4( lerp( background, color, alpha ), 1 ), ForwardNormalsPack( normalWs, waterRoughness ) );
+	#if S_SOURCE_WATER
+		float2 screenUv = saturate( CalculateViewportUv( i.vPositionSs.xy ) ) * g_vFrameBufferCopyInvSizeAndUvScale.zw;
+		float3 background = g_tSourceScene.SampleLevel( g_sSourceClamp, screenUv, 0 ).rgb;
+		return ForwardOut( float4( lerp( background, color, alpha ), 1 ), ForwardNormalsPack( normalWs, waterRoughness ) );
+	#else
+		return ForwardOut( float4( color * alpha, alpha ), ForwardNormalsPack( normalWs, waterRoughness ) );
+	#endif
 	#endif
 }
 #endif

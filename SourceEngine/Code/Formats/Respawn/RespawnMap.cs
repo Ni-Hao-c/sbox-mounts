@@ -35,7 +35,21 @@ internal sealed class RespawnBsp
 		BinaryPrimitives.ReadInt32LittleEndian( _bsp.AsSpan( 16 + lump * 16 ) ),
 		BinaryPrimitives.ReadInt32LittleEndian( _bsp.AsSpan( 20 + lump * 16 ) ) );
 
-	public ReadOnlyMemory<byte> LumpMemory( int lump )
+	public ReadOnlyMemory<byte> LumpMemory( int lump ) => ReadLumpMemory( lump, strict: false );
+
+	internal IReadOnlyDictionary<uint, RespawnWorldCollision.Group> ReadWorldCollision()
+	{
+		try
+		{
+			return RespawnWorldCollision.Read( id => ReadLumpMemory( id, strict: true ).ToArray() );
+		}
+		catch ( InvalidDataException e )
+		{
+			throw new InvalidDataException( $"{_path}: invalid world CM: {e.Message}", e );
+		}
+	}
+
+	private ReadOnlyMemory<byte> ReadLumpMemory( int lump, bool strict )
 	{
 		var patchPath = $"{_path}.{lump:x4}.bsp_lump";
 		if ( _mount.TryOpenContentFile( patchPath, out var stream ) )
@@ -48,7 +62,13 @@ internal sealed class RespawnBsp
 			}
 		}
 		var (offset, length) = LumpRange( lump );
-		return length <= 0 || offset < 0 || (long)offset + length > _bsp.Length ? ReadOnlyMemory<byte>.Empty : _bsp.AsMemory( offset, length );
+		if ( length == 0 ) return ReadOnlyMemory<byte>.Empty;
+		if ( length < 0 || offset < 0 || (long)offset + length > _bsp.Length )
+		{
+			if ( strict ) throw new InvalidDataException( $"Lump 0x{lump:X2} exceeds the BSP bounds." );
+			return ReadOnlyMemory<byte>.Empty;
+		}
+		return _bsp.AsMemory( offset, length );
 	}
 
 	public T[] Lump<T>( int lump ) where T : unmanaged
@@ -176,11 +196,11 @@ internal sealed class RespawnBsp
 	public (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] LightmapPages() => Pages( 0x62 );
 
 	/// <summary>
-	/// The real-time-light lightmap (lump 0x69), laid out like the sky one: per page the texels' light IDs, a uint each
-	/// (a page index in the top byte, four 6-bit slots below it, 63 for empty; slots index lump 0x7A), then those four
-	/// lights' baked visibilities, RGBA8 (the world shader's lightmapTexture_RealTimeLightIDs and _RealTimeLightVisibilities).
+	/// The real-time-light lightmap (lump 0x69): per page the texels' light IDs, a uint each (a page index in the top byte,
+	/// four 6-bit slots below it, 63 for empty; slots index lump 0x7A), then those four lights' baked visibilities (RGBA8),
+	/// followed by an unused half-resolution RealTimeC plane that must be skipped between pages.
 	/// </summary>
-	public (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] RealTimeLightPages() => Pages( 0x69 );
+	public (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] RealTimeLightPages() => Pages( 0x69, skipHalfPlane: true );
 
 	/// <summary>World light indices for each real-time-light page's 63 slots (lump 0x7A, s_realTimeLightIDs).</summary>
 	public ushort[] RealTimeLightTable() => Lump<ushort>( 0x7A );
@@ -226,7 +246,7 @@ internal sealed class RespawnBsp
 		return lights;
 	}
 
-	private (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] Pages( int lump )
+	private (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] Pages( int lump, bool skipHalfPlane = false )
 	{
 		var headers = LumpMemory( 0x53 ).Span;
 		var data = LumpMemory( lump );
@@ -236,16 +256,33 @@ internal sealed class RespawnBsp
 		{
 			int width = BinaryPrimitives.ReadUInt16LittleEndian( headers[(i + 4)..] );
 			int height = BinaryPrimitives.ReadUInt16LittleEndian( headers[(i + 6)..] );
+			if ( width == 0 || height == 0 )
+				continue;
 			var plane = width * height * 4;
-			if ( offset + plane * 2 > data.Length )
+			if ( (long)offset + plane * 2 > data.Length )
 				break;
 			pages.Add( (width, height, data.Slice( offset, plane ), data.Slice( offset + plane, plane )) );
 			offset += plane * 2;
+			if ( skipHalfPlane )
+			{
+				var halfPlane = Math.Max( 1, width / 2 ) * Math.Max( 1, height / 2 ) * 4;
+				if ( (long)offset + halfPlane <= data.Length )
+					offset += halfPlane;
+			}
 		}
 		return pages.ToArray();
 	}
 
-	public readonly record struct StaticProp( Vector3 Origin, Angles Angles, float Scale, int Model, int Skin );
+	public readonly record struct StaticProp(
+		Vector3 Origin,
+		Angles Angles,
+		float Scale,
+		int Model,
+		int Skin,
+		byte SolidType,
+		byte Flags,
+		float FadeMaxDist,
+		uint CollisionFlagsRemove );
 
 	/// <summary>Static props from the "sprp" game lump (version 13: names, then three counts, then 64-byte props).</summary>
 	public (string[] Models, StaticProp[] Props) StaticProps()
@@ -276,9 +313,16 @@ internal sealed class RespawnBsp
 				var prop = props.Slice( 12 + p * 64, 64 );
 				var origin = ReadVector3( prop );
 				var angles = ReadVector3( prop[12..] );
-				result[p] = new StaticProp( origin, new Angles( angles.x, angles.y, angles.z ),
-					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ), BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ),
-					BinaryPrimitives.ReadInt16LittleEndian( prop[32..] ) );
+				result[p] = new StaticProp(
+					origin,
+					new Angles( angles.x, angles.y, angles.z ),
+					BinaryPrimitives.ReadSingleLittleEndian( prop[24..] ),
+					BinaryPrimitives.ReadUInt16LittleEndian( prop[28..] ),
+					BinaryPrimitives.ReadInt16LittleEndian( prop[32..] ),
+					prop[30],
+					prop[31],
+					BinaryPrimitives.ReadSingleLittleEndian( prop[36..] ),
+					BinaryPrimitives.ReadUInt32LittleEndian( prop[60..] ) );
 			}
 			return (names, result);
 		}
@@ -299,9 +343,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
+	private Texture _skyTexture;
 	private readonly List<Material> _mapMaterials = [];
 	private readonly List<Texture> _mapTextures = [];
 	private BspProbeTextures _probeTextures;
+
+	private const string AngelCityOceanMaterial = "world/homestead/homestead_test_water_slow_01";
 
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
@@ -325,7 +372,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			_ when name.StartsWith( "mp_" ) => $"loadscreens/{name}_lobby",
 			_ => MissionImage( name ),
 		};
-		return image is null ? null : Mount.Assets?.LoadUiImage( image );
+		return (image is null ? null : Mount.Assets?.LoadUiImage( image ))
+			?? (!name.StartsWith( "mp_" ) ? Mount.Assets?.LoadUiImage( $"loadscreens/{name}_lobby" ) : null)
+			?? Mount.Assets?.LoadLoadscreenTexture( name );
 	}
 
 	private string MissionImage( string level )
@@ -336,52 +385,245 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			?.GetValueOrDefault( "missionSelectImage" );
 	}
 
-	/// <summary>The 3D skybox: the sky room's bounds, the sky_camera in it and how much bigger the room draws.</summary>
-	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale );
+	/// <summary>The 3D skybox: the sky room's bounds, the level's sky_camera, its scale, any other sky_cameras, and its entity.</summary>
+	private readonly record struct SkyRoom( BBox Bounds, Vector3 Origin, float Scale, Vector3[] OtherCameras, Dictionary<string, string> Camera );
 
 	/// <summary>
-	/// The level's sky_camera. Maps can carry others for scripted moments (mp_angel_city's skybox_cam_intro); the level's
-	/// is named skybox_cam_level.
+	/// The level's sky_camera. Maps can carry others for scripted moments (mp_angel_city's skybox_cam_intro); prefer
+	/// skybox_cam_level, then any level-named camera, then one that isn't an intro/evac camera.
 	/// </summary>
 	private static Dictionary<string, string> FindSkyCamera( List<Dictionary<string, string>> entities )
 	{
 		var cameras = entities.Where( e => e.GetValueOrDefault( "classname" ) == "sky_camera" ).ToList();
-		return cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" ) == "skybox_cam_level" ) ?? cameras.FirstOrDefault();
+		return cameras.FirstOrDefault( e => string.Equals( e.GetValueOrDefault( "targetname" ), "skybox_cam_level", StringComparison.OrdinalIgnoreCase ) )
+			?? cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" )?.Contains( "level", StringComparison.OrdinalIgnoreCase ) == true )
+			?? cameras.FirstOrDefault( e => e.GetValueOrDefault( "targetname" ) is not { } name
+				|| (!name.Contains( "intro", StringComparison.OrdinalIgnoreCase )
+					&& !name.Contains( "evac", StringComparison.OrdinalIgnoreCase )
+					&& !name.Contains( "dropship", StringComparison.OrdinalIgnoreCase )) )
+			?? cameras.FirstOrDefault();
+	}
+
+	private const uint SkyMeshFlag = 0x4;
+	private const uint VertexTypeMask = 0x600;
+
+	private static bool IsPlayerSpawn( string classname ) =>
+		classname is not null
+		&& (classname.Equals( "info_player_start", StringComparison.OrdinalIgnoreCase )
+			|| classname.StartsWith( "info_spawnpoint_human", StringComparison.OrdinalIgnoreCase )
+			|| classname.StartsWith( "info_spawnpoint_pilot", StringComparison.OrdinalIgnoreCase ));
+
+	private static Vector3[] CollectPlayerSpawns( List<Dictionary<string, string>> entities )
+	{
+		var spawns = new List<Vector3>();
+		foreach ( var entity in entities )
+		{
+			if ( !IsPlayerSpawn( entity.GetValueOrDefault( "classname" ) ) )
+				continue;
+			if ( !entity.TryGetValue( "origin", out var rawOrigin ) || string.IsNullOrWhiteSpace( rawOrigin ) )
+				continue;
+			spawns.Add( ParseVector( rawOrigin ) );
+		}
+		return spawns.ToArray();
+	}
+
+	private static bool ContainsAnySpawn( BBox box, Vector3[] spawns )
+	{
+		foreach ( var spawn in spawns )
+		{
+			if ( box.Contains( spawn ) )
+				return true;
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// Splits a sky mesh into connected components by shared vertex position index and returns the smallest
+	/// positive-volume component bounds containing <paramref name="origin"/>, if any. Needed when a map batches
+	/// the playable world's outer toolsskybox shell with the 3D skybox room into one MeshEntry (e.g. mp_colony02).
+	/// </summary>
+	private static BBox? FindContainingComponentBounds(
+		RespawnBsp.MeshEntry mesh,
+		Vector3 origin,
+		Vector3[] positions,
+		ushort[] indices,
+		RespawnBsp.MaterialSortEntry[] sorts,
+		ReadOnlyMemory<byte> vertexData,
+		int stride )
+	{
+		if ( mesh.TriangleCount == 0 || mesh.MaterialSort >= sorts.Length )
+			return null;
+
+		var indexCount = mesh.TriangleCount * 3;
+		if ( mesh.FirstIndex < 0 || (long)mesh.FirstIndex + indexCount > indices.Length )
+			return null;
+
+		var sort = sorts[mesh.MaterialSort];
+		var localIds = new Dictionary<int, int>();
+		var parent = new List<int>();
+		var points = new List<Vector3>();
+
+		int GetOrAddVertex( int posIndex )
+		{
+			if ( !localIds.TryGetValue( posIndex, out var id ) )
+			{
+				id = parent.Count;
+				localIds.Add( posIndex, id );
+				parent.Add( id );
+				points.Add( positions[posIndex] );
+			}
+			return id;
+		}
+
+		int Find( int x )
+		{
+			var root = x;
+			while ( parent[root] != root )
+				root = parent[root];
+			while ( parent[x] != root )
+			{
+				var next = parent[x];
+				parent[x] = root;
+				x = next;
+			}
+			return root;
+		}
+
+		void Union( int a, int b )
+		{
+			var ra = Find( a );
+			var rb = Find( b );
+			if ( ra != rb )
+				parent[rb] = ra;
+		}
+
+		bool TryReadPositionIndex( int indexOffset, out int posIndex )
+		{
+			posIndex = 0;
+			var vertex = sort.FirstVertex + indices[indexOffset];
+			var byteOffset = (long)vertex * stride;
+			if ( vertex < 0 || byteOffset + stride > vertexData.Length )
+				return false;
+			posIndex = BinaryPrimitives.ReadInt32LittleEndian( vertexData.Span[(int)byteOffset..] );
+			return posIndex >= 0 && posIndex < positions.Length;
+		}
+
+		for ( var tri = 0; tri < mesh.TriangleCount; tri++ )
+		{
+			var baseIndex = mesh.FirstIndex + tri * 3;
+			if ( !TryReadPositionIndex( baseIndex, out var p0 )
+				|| !TryReadPositionIndex( baseIndex + 1, out var p1 )
+				|| !TryReadPositionIndex( baseIndex + 2, out var p2 ) )
+				continue;
+
+			var a = GetOrAddVertex( p0 );
+			var b = GetOrAddVertex( p1 );
+			var c = GetOrAddVertex( p2 );
+			Union( a, b );
+			Union( b, c );
+		}
+
+		var componentBoxes = new Dictionary<int, BBox>();
+		for ( var i = 0; i < points.Count; i++ )
+		{
+			var root = Find( i );
+			var point = points[i];
+			componentBoxes[root] = componentBoxes.TryGetValue( root, out var box )
+				? box.AddPoint( point )
+				: new BBox( point, point );
+		}
+
+		BBox? smallest = null;
+		foreach ( var box in componentBoxes.Values )
+		{
+			if ( box.Volume <= 0 || !box.Contains( origin ) )
+				continue;
+			if ( smallest is null || box.Volume < smallest.Value.Volume )
+				smallest = box;
+		}
+		return smallest;
+	}
+
+	private static BBox? FindSkyShell(
+		RespawnBsp bsp,
+		BBox[] meshBoxes,
+		RespawnBsp.MeshEntry[] meshes,
+		Vector3 origin,
+		Vector3[] playerSpawns )
+	{
+		var candidateMeshes = new List<int>();
+		var meshCount = Math.Min( meshBoxes.Length, meshes.Length );
+		for ( var m = 0; m < meshCount; m++ )
+		{
+			if ( (meshes[m].Flags & SkyMeshFlag) != 0 && meshBoxes[m].Contains( origin ) )
+				candidateMeshes.Add( m );
+		}
+
+		if ( candidateMeshes.Count == 0 )
+			return null;
+
+		var positions = bsp.Lump<Vector3>( RespawnBsp.Vertices );
+		var indices = bsp.Lump<ushort>( RespawnBsp.MeshIndices );
+		var sorts = bsp.Lump<RespawnBsp.MaterialSortEntry>( RespawnBsp.MaterialSorts );
+		var vertexLumps = new Dictionary<uint, ReadOnlyMemory<byte>>();
+
+		BBox? bestShell = null;
+		foreach ( var m in candidateMeshes )
+		{
+			var mesh = meshes[m];
+			var type = mesh.Flags & VertexTypeMask;
+			var (lumpId, stride) = VertexLumps[type];
+			if ( !vertexLumps.TryGetValue( type, out var vertexData ) )
+				vertexLumps[type] = vertexData = bsp.LumpMemory( lumpId );
+
+			var candidate = FindContainingComponentBounds( mesh, origin, positions, indices, sorts, vertexData, stride )
+				?? meshBoxes[m];
+			if ( ContainsAnySpawn( candidate, playerSpawns ) )
+				continue;
+			if ( bestShell is null || candidate.Volume < bestShell.Value.Volume )
+				bestShell = candidate;
+		}
+
+		return bestShell;
 	}
 
 	/// <summary>
 	/// The room the sky_camera sits in: the smallest sky-walled mesh (mesh flag 0x4, the toolsskybox shell) holding the
-	/// camera, which is how mp_angel_city's room is bounded though it pokes into world_mins/world_maxs. Failing that, the
-	/// meshes whose bounds hold the camera and lie outside the playable world, so no level geometry passing under the room
-	/// is taken for it.
+	/// camera, split by connected components when a map merges the world shell with the sky room, and rejecting any
+	/// candidate containing player spawns. Failing that, the meshes whose bounds hold the camera and lie outside the
+	/// playable world.
 	/// </summary>
-	private static SkyRoom? FindSkyRoom( List<Dictionary<string, string>> entities, BBox[] meshBoxes, RespawnBsp.MeshEntry[] meshes )
+	private static SkyRoom? FindSkyRoom( RespawnBsp bsp, List<Dictionary<string, string>> entities, BBox[] meshBoxes, RespawnBsp.MeshEntry[] meshes )
 	{
 		var camera = FindSkyCamera( entities );
 		if ( camera is null )
 			return null;
 		var origin = ParseVector( camera.GetValueOrDefault( "origin" ) );
+		var otherCameras = entities
+			.Where( e => !ReferenceEquals( e, camera ) && e.GetValueOrDefault( "classname" ) == "sky_camera" )
+			.Select( e => ParseVector( e.GetValueOrDefault( "origin" ) ) )
+			.ToArray();
 		var scale = float.TryParse( camera.GetValueOrDefault( "skyscale" ) ?? camera.GetValueOrDefault( "scale" ), System.Globalization.NumberStyles.Float,
 			System.Globalization.CultureInfo.InvariantCulture, out var s ) && s > 0 ? s : 16;
-		var shell = Enumerable.Range( 0, Math.Min( meshBoxes.Length, meshes.Length ) )
-			.Where( m => (meshes[m].Flags & 4) != 0 && meshBoxes[m].Contains( origin ) )
-			.Select( m => meshBoxes[m] )
-			.OrderBy( box => box.Volume )
-			.Cast<BBox?>()
-			.FirstOrDefault();
-		if ( shell is { } walls )
-			return new SkyRoom( walls, origin, scale );
+		var playerSpawns = CollectPlayerSpawns( entities );
+		if ( FindSkyShell( bsp, meshBoxes, meshes, origin, playerSpawns ) is { } walls )
+			return new SkyRoom( walls, origin, scale, otherCameras, camera );
 		var worldspawn = entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) == "worldspawn" );
 		BBox? world = worldspawn?.GetValueOrDefault( "world_mins" ) is { } mins && worldspawn.GetValueOrDefault( "world_maxs" ) is { } maxs
 			? new BBox( ParseVector( mins ), ParseVector( maxs ) ) : null;
 		BBox? room = null;
 		foreach ( var box in meshBoxes )
 		{
-			if ( !box.Contains( origin ) || world is { } w && w.Overlaps( box ) )
+			var invalidFallback = !box.Contains( origin )
+				|| (world is { } w && w.Overlaps( box ))
+				|| ContainsAnySpawn( box, playerSpawns );
+			if ( invalidFallback )
 				continue;
 			room = room is { } r ? r.AddBBox( box ) : box;
 		}
-		return room is { } bounds ? new SkyRoom( bounds, origin, scale ) : null;
+		return room is { } bounds && !ContainsAnySpawn( bounds, playerSpawns )
+			? new SkyRoom( bounds, origin, scale, otherCameras, camera )
+			: null;
 	}
 
 	protected override void BuildScene()
@@ -395,26 +637,55 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var bsp = new RespawnBsp( Mount, path );
 			var entities = bsp.EntityText().SelectMany( RespawnBsp.ParseEntities ).ToList();
 			var meshBoxes = bsp.MeshBoxes();
-			var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
+			var bspModels = bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models );
+			var sky = FindSkyRoom( bsp, entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
 			if ( skybox && sky is null )
 				return;
-			// The map leaves out the sky room, the skybox keeps only it.
-			bool Keep( Vector3 position ) => skybox == (sky is { } room && room.Bounds.Contains( position ));
+			// The map leaves out the sky room; when one skybox shell wraps multiple sky_cameras (e.g. mp_nexus's
+			// level and intro rooms), the 3D skybox keeps only what is nearest the level's sky_camera.
+			bool InSkyRoom( Vector3 position ) => sky is { } room && room.Bounds.Contains( position );
+			bool BelongsToSelectedSky( Vector3 position ) => sky is { } room
+				&& room.Bounds.Contains( position )
+				&& !room.OtherCameras.Any( other => position.DistanceSquared( other ) < position.DistanceSquared( room.Origin ) );
+			bool Keep( Vector3 position ) => skybox ? BelongsToSelectedSky( position ) : !InSkyRoom( position );
+
+			// The skybox is a separate scaled scene, not a second instance of world CM.
+			var worldCollision = skybox ? null : bsp.ReadWorldCollision();
+			var useRenderMeshCollision = !skybox && worldCollision is null;
+			if ( useRenderMeshCollision )
+				Log.Warning( $"{path}: no world CM; using render mesh collision for model 0." );
 
 			var world = new GameObject( true, skybox ? "3d skybox content" : "worldspawn" );
 			if ( skybox )
+			{
 				world.Tags.Add( "skybox" );
+				world.AddComponent<RespawnSkyboxProjection>();
+				world.AddComponent<RespawnSkyboxFog>().Configure( ResolveSkyboxFog( entities, bspModels, sky.Value ) );
+			}
+			var sunEntity = FindEnvironment( entities );
 			var worldLights = bsp.WorldLights();
-			var skyColor = SkyColor( worldLights );
-			var models = BuildModels( bsp, skyColor, worldLights, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
+			var skyColor = SkyColor( worldLights, sunEntity );
+			var replaceAngelCityOcean = !skybox && MapName.Equals( "mp_angel_city", StringComparison.OrdinalIgnoreCase );
+			var models = BuildModels( bsp, skyColor, worldLights, useRenderMeshCollision, meshBoxes, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ),
+				replaceAngelCityOcean, out var worldAggregates, out var angelCityOceanBounds );
 			var worldSeconds = timer.Elapsed.TotalSeconds;
-			if ( models.Length > 0 && models[0] is { } worldModel )
+			if ( (models.Length > 0 && models[0] is not null) || worldAggregates.Count > 0 )
 			{
 				var geometry = new GameObject( true, "world" ) { Parent = world, IsStatic = true };
 				geometry.Tags.Add( "world" );
-				geometry.AddComponent<ModelRenderer>().Model = worldModel;
-				geometry.AddComponent<ModelCollider>().Model = worldModel;
+				if ( models.Length > 0 && models[0] is { } worldModel )
+				{
+					if ( worldModel.MeshCount > 0 )
+						geometry.AddComponent<ModelRenderer>().Model = worldModel;
+					if ( useRenderMeshCollision )
+						geometry.AddComponent<ModelCollider>().Model = worldModel;
+				}
+				BuildWorldAggregates( geometry, worldAggregates );
 			}
+			if ( angelCityOceanBounds is { } oceanBounds )
+				BuildAngelCityOcean( world, oceanBounds );
+			if ( worldCollision is not null )
+				BuildWorldCollision( bsp, world, worldCollision );
 			if ( !skybox )
 			{
 				BuildLightProbeVolumes( bsp, world, skyColor, worldLights, Keep );
@@ -426,9 +697,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 			BuildStaticProps( staticProps, world, Keep );
 			var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
-			BuildEntities( entities, models, world, Keep );
+			BuildEntities( entities, models, worldLights, sunEntity, skyColor, world, Keep );
 			if ( !skybox )
-				BuildFog( entities, world );
+			{
+				BuildHeightFog( entities, bspModels, world );
+				BuildColorCorrection( entities, bspModels, world );
+			}
 			if ( !skybox && sky is { } skyRoom )
 			{
 				var skyboxPath = $"mount://{Host.Ident}/{path}_skybox.scene";
@@ -465,10 +739,14 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				material.ReleaseCopy();
 			foreach ( var texture in _mapTextures )
 				texture.Dispose();
+			_gradingTexture?.Dispose();
 		}
 		_mapMaterials.Clear();
 		_mapTextures.Clear();
 		_models.Clear();
+		_worldPhysics.Clear();
+		_skyTexture = null;
+		_gradingTexture = null;
 
 		if ( !skybox )
 		{
@@ -503,9 +781,32 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		[0x600] = (RespawnBsp.VertsUnlitTs, 28),
 	};
 
-	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
-	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Func<int, bool> includeMesh )
+	private const float WorldAggregateChunkSize = 2048f;
+	private readonly record struct WorldAggregate( Model Model, List<AggregateFragmentInfo> Fragments );
+
+	private static void BuildWorldAggregates( GameObject geometry, List<WorldAggregate> aggregates )
 	{
+		foreach ( var aggregate in aggregates )
+		{
+			var child = new GameObject( true, aggregate.Model.ResourceName )
+			{
+				Parent = geometry,
+				IsStatic = true
+			};
+			child.Tags.Add( "world" );
+			var renderer = child.AddComponent<AggregateRenderer>( false );
+			renderer.Fragments = aggregate.Fragments;
+			renderer.Model = aggregate.Model;
+			renderer.Enabled = true;
+		}
+	}
+
+	/// <summary>Every BSP model; opaque world geometry is spatially chunked into <see cref="AggregateRenderer"/> fragments for GPU culling.</summary>
+	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, bool worldRenderMeshCollision, BBox[] meshBoxes, Func<int, bool> includeMesh,
+		bool replaceAngelCityOcean, out List<WorldAggregate> worldAggregates, out BBox? angelCityOceanBounds )
+	{
+		worldAggregates = [];
+		angelCityOceanBounds = null;
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
 		// Lazily create the world lights GPU texture only if at least one lightmap page actually uses realtime lights.
@@ -528,12 +829,16 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var normals = bsp.Lump<Vector3>( RespawnBsp.Normals );
 		var vertexData = VertexLumps.ToDictionary( v => v.Key, v => bsp.LumpMemory( v.Value.Lump ) );
 		var materials = new Dictionary<string, Material>();
+		var waterVertexColorMaterials = new Dictionary<string, Material>();
 		var variants = new Dictionary<(string Name, int Lightmap), Material>();
 		var result = new List<Model>();
 
 		foreach ( var (modelIndex, model) in bsp.Lump<RespawnBsp.ModelEntry>( RespawnBsp.Models ).Index() )
 		{
+			var useAggregates = !skybox && modelIndex == 0;
 			var groups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
+			var buildCollision = modelIndex != 0 || worldRenderMeshCollision;
+			var aggregateGroups = new Dictionary<(string Name, int Lightmap), Dictionary<(int X, int Y), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>>();
 			var collision = (Positions: new List<Vector3>(), Indices: new List<int>());
 			for ( var m = model.FirstMesh; m < model.FirstMesh + model.MeshCount && m < meshes.Length; m++ )
 			{
@@ -544,21 +849,53 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				var name = names[sort.TexData];
 				if ( name.StartsWith( "tools/" ) )
 					continue;
+				var type = mesh.Flags & 0x600;
+				var (_, stride) = VertexLumps[type];
+				var data = vertexData[type];
+				if ( modelIndex == 0 && replaceAngelCityOcean && name.Equals( AngelCityOceanMaterial, StringComparison.OrdinalIgnoreCase ) )
+				{
+					for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
+					{
+						var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
+						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( data.Span[(vertex * stride)..] )];
+						angelCityOceanBounds = angelCityOceanBounds is { } bounds ? bounds.AddPoint( position ) : new BBox( position, position );
+					}
+					continue;
+				}
 				if ( !materials.TryGetValue( name, out var material ) )
 					materials[name] = material = LoadWorldMaterial( name );
 				if ( material is null || Mount.Assets?.IsEffectCard( material ) == true )
 					continue;
-				var type = mesh.Flags & 0x600;
-				var (_, stride) = VertexLumps[type];
-				var data = vertexData[type];
-				// Lit vertex types (flat, bump) carry lightmap coordinates at +20; unlit ones have none.
+				// Lit vertex types (flat, bump) carry RGBA8 vertex colour at +16 and lightmap coordinates at +20; unlit ones have none.
 				var lit = type is 0x000 or 0x200;
-				var lightmap = lit && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
+				var isWater = Mount.Assets?.IsWaterMaterial( material ) == true;
+				if ( isWater && lit )
+				{
+					if ( !waterVertexColorMaterials.TryGetValue( name, out var waterVertexColorMaterial ) )
+						waterVertexColorMaterials[name] = waterVertexColorMaterial = CreateWorldWaterVertexColorMaterial( name ) ?? material;
+					material = waterVertexColorMaterial;
+				}
+				var lightmap = lit && !isWater && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
-				if ( !variants.ContainsKey( key ) )
-					variants[key] = lightmap < 0 ? material : CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight ) ?? material;
-				if ( !groups.TryGetValue( key, out var group ) )
+				if ( !variants.TryGetValue( key, out var variant ) )
+					variants[key] = variant = isWater ? material : (lightmap < 0
+						? CreateWorldVertexColorMaterial( name )
+						: CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight )) ?? material;
+
+				(List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map) group;
+				if ( useAggregates && !isWater && !variant.Flags.IsTranslucent && m < meshBoxes.Length )
+				{
+					var center = meshBoxes[m].Center;
+					var cell = ((int)MathF.Floor( center.x / WorldAggregateChunkSize ), (int)MathF.Floor( center.y / WorldAggregateChunkSize ));
+					if ( !aggregateGroups.TryGetValue( key, out var cells ) )
+						aggregateGroups[key] = cells = [];
+					if ( !cells.TryGetValue( cell, out group ) )
+						cells[cell] = group = ([], [], []);
+				}
+				else if ( !groups.TryGetValue( key, out group ) )
+				{
 					groups[key] = group = ([], [], []);
+				}
 				for ( var t = 0; t < mesh.TriangleCount * 3; t++ )
 				{
 					var vertex = sort.FirstVertex + indices[mesh.FirstIndex + t];
@@ -569,11 +906,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
 						var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
 						var uv = RespawnBsp.ReadVector2( record[8..] );
+						var vertexColor = lit ? new Color32( record[16], record[17], record[18], record[19] ) : Color32.White;
 						var lightmapUv = lit ? RespawnBsp.ReadVector2( record[20..] ) : Vector2.Zero;
 						mapped = group.Vertices.Count;
 						group.Map.Add( vertexKey, mapped );
 						group.Vertices.Add( new Vertex( position, normal, Vector3.Zero, new Vector4( uv.x, uv.y, 0, 0 ) )
 						{
+							Color = vertexColor,
 							TexCoord1 = new Vector4( lightmapUv.x, lightmapUv.y, 0, 0 )
 						} );
 					}
@@ -583,10 +922,80 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						(group.Indices[^1], group.Indices[^2]) = (group.Indices[^2], group.Indices[^1]);
 				}
 			}
-			if ( groups.Count == 0 )
+			if ( groups.Count == 0 && aggregateGroups.Count == 0 )
 			{
 				result.Add( null );
 				continue;
+			}
+
+			// Pack opaque world chunks into AggregateRenderer models (matching Source 1 Map.World.cs) for GPU culling.
+			var maxFragments = AggregateRenderer.MaxFragments;
+			var aggregateIndex = 0;
+			foreach ( var (key, cells) in aggregateGroups )
+			{
+				var chunks = cells.Values.Where( c => c.Vertices.Count > 0 && c.Indices.Count > 0 ).ToArray();
+				for ( var offset = 0; offset < chunks.Length; offset += maxFragments )
+				{
+					var batch = chunks.AsSpan( offset, Math.Min( maxFragments, chunks.Length - offset ) );
+					var totalVerts = 0;
+					var totalIndices = 0;
+					foreach ( var chunk in batch )
+					{
+						totalVerts += chunk.Vertices.Count;
+						totalIndices += chunk.Indices.Count;
+					}
+					var mergedVerts = new Vertex[totalVerts];
+					var mergedIndices = new int[totalIndices];
+					var fragments = new List<AggregateFragmentInfo>( batch.Length );
+					BBox? totalBounds = null;
+					var vertOffset = 0;
+					var idxOffset = 0;
+					foreach ( var chunk in batch )
+					{
+						var chunkSpan = CollectionsMarshal.AsSpan( chunk.Vertices );
+						ComputeTangents( chunkSpan, chunk.Indices );
+						chunkSpan.CopyTo( mergedVerts.AsSpan( vertOffset ) );
+						CollectionsMarshal.AsSpan( chunk.Indices ).CopyTo( mergedIndices.AsSpan( idxOffset ) );
+						var chunkBounds = new BBox( chunkSpan[0].Position, chunkSpan[0].Position );
+						foreach ( var v in chunkSpan )
+							chunkBounds = chunkBounds.AddPoint( v.Position );
+						if ( buildCollision )
+						{
+							var colStart = collision.Positions.Count;
+							foreach ( var v in chunkSpan )
+								collision.Positions.Add( v.Position );
+							foreach ( var idx in chunk.Indices )
+								collision.Indices.Add( colStart + idx );
+						}
+						totalBounds = totalBounds?.AddBBox( chunkBounds ) ?? chunkBounds;
+						fragments.Add( new AggregateFragmentInfo( chunkBounds ) );
+						vertOffset += chunk.Vertices.Count;
+						idxOffset += chunk.Indices.Count;
+					}
+
+					var mat = variants[key];
+					var aggMesh = new Mesh( mat );
+					aggMesh.CreateVertexBuffer( mergedVerts.Length, mergedVerts );
+					aggMesh.CreateIndexBuffer( mergedIndices.Length, mergedIndices );
+					aggMesh.Bounds = totalBounds!.Value;
+					aggMesh.SetVertexRange( 0, batch[0].Vertices.Count );
+					aggMesh.SetIndexRange( 0, batch[0].Indices.Count );
+					vertOffset = batch[0].Vertices.Count;
+					idxOffset = batch[0].Indices.Count;
+					for ( var i = 1; i < batch.Length; i++ )
+					{
+						aggMesh.AddSubMesh( mat, idxOffset, batch[i].Indices.Count, vertOffset, batch[i].Vertices.Count );
+						vertOffset += batch[i].Vertices.Count;
+						idxOffset += batch[i].Indices.Count;
+					}
+					var aggModel = Model.Builder
+						.WithName( $"source1/{Host.Ident}/{path}/world_agg_{aggregateIndex++}.vmdl" )
+						.AddMesh( aggMesh )
+						.WithViewBounds( totalBounds.Value )
+						.Create();
+					_models.Add( aggModel );
+					worldAggregates.Add( new WorldAggregate( aggModel, fragments ) );
+				}
 			}
 
 			// A .vmdl resource name lets the serialized scene find the model again; the loader keeps it alive.
@@ -604,18 +1013,45 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				renderMesh.Bounds = bounds;
 				builder.AddMesh( renderMesh );
 
+				if ( !buildCollision ) continue;
 				var start = collision.Positions.Count;
 				foreach ( var vertex in vertices )
 					collision.Positions.Add( vertex.Position );
 				foreach ( var index in group.Indices )
 					collision.Indices.Add( start + index );
 			}
-			builder.AddCollisionMesh( collision.Positions, collision.Indices );
-			var created = builder.Create();
-			_models.Add( created );
+			if ( buildCollision && collision.Indices.Count > 0 )
+				builder.AddCollisionMesh( collision.Positions, collision.Indices );
+			var created = groups.Count > 0 || (buildCollision && collision.Indices.Count > 0) ? builder.Create() : null;
+			if ( created is not null )
+				_models.Add( created );
 			result.Add( created );
 		}
 		return result.ToArray();
+	}
+
+	/// <summary>Replaces mp_angel_city's flat ocean plane locally with a finite <see cref="WaterBody"/>.</summary>
+	private static void BuildAngelCityOcean( GameObject world, BBox oceanBounds )
+	{
+		var ocean = new GameObject( true, "ocean" )
+		{
+			Parent = world,
+			LocalPosition = new Vector3( oceanBounds.Center.x, oceanBounds.Center.y, oceanBounds.Maxs.z )
+		};
+		var water = ocean.AddComponent<WaterBody>( false );
+		water.Ocean = false;
+		water.Size = new Vector2( oceanBounds.Size.x, oceanBounds.Size.y );
+		water.Depth = 512f;
+		water.Material = Material.Load( "materials/water/blue.water.vmat" );
+		water.Waves = true;
+		water.WaveHeight = 4f;
+		water.WaveLength = 512f;
+		water.WaveWidth = 512f;
+		water.WaveSteepness = 0.25f;
+		water.WaveSpeed = 0.75f;
+		water.Reflections = WaterBody.ReflectionType.ScreenSpace;
+		water.ReflectionEnvironment = WaterBody.EnvironmentMode.Sky;
+		water.Enabled = true;
 	}
 
 	/// <summary>
@@ -661,6 +1097,34 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// <summary>One lightmap page's textures, and the map's light data its real-time lights index.</summary>
 	private sealed record Lightmap( Texture Color, Texture Direction, Texture LightIds, Texture LightVisibility, Texture Lights );
 
+	/// <summary>A map-scoped RPak world material with vertex colors enabled, leaving shared prop materials untouched.</summary>
+	private Material CreateWorldVertexColorMaterial( string name )
+	{
+		var normalized = RespawnAssets.NormalizeName( name );
+		var baseResourceName = $"source1/{Host.Ident}/materials/{normalized}.vmat";
+		var copyResourceName = $"source1/{Host.Ident}/{path}/world/{normalized}.vmat";
+		var material = Mount.Assets?.CreateMaterialCopy( name, baseResourceName, copyResourceName );
+		if ( material is null )
+			return null;
+		_mapMaterials.Add( material );
+		material.SetFeature( "F_R2_VERTEX_COLOR", 1 );
+		return material;
+	}
+
+	/// <summary>Enables BSP COLOR0 alpha for world water without affecting prop meshes that lack COLOR0.</summary>
+	private Material CreateWorldWaterVertexColorMaterial( string name )
+	{
+		var normalized = RespawnAssets.NormalizeName( name );
+		var baseResourceName = $"source1/{Host.Ident}/materials/{normalized}.vmat";
+		var copyResourceName = $"source1/{Host.Ident}/{path}/world-water/{normalized}.vmat";
+		var material = Mount.Assets?.CreateMaterialCopy( name, baseResourceName, copyResourceName );
+		if ( material is null )
+			return null;
+		_mapMaterials.Add( material );
+		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 1 );
+		return material;
+	}
+
 	/// <summary>An RPak material lit by one baked lightmap page. VMT fallbacks keep dynamic lighting.</summary>
 	private Material CreateLightmappedMaterial( string name, int page, Lightmap lightmap, Color skyLight )
 	{
@@ -672,11 +1136,14 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			return null;
 		_mapMaterials.Add( material );
 		material.SetFeature( "F_LIGHTMAP", 1 );
+		material.SetFeature( "F_R2_VERTEX_COLOR", 1 );
 		material.Set( "g_tLightmapColor", lightmap.Color );
 		material.Set( "g_tLightmapDirection", lightmap.Direction );
 		material.Set( "g_vSkyLightColor", new Vector3( skyLight.r, skyLight.g, skyLight.b ) );
 		material.Set( "g_flLightmapScale", LightScale );
-		if ( lightmap.LightIds is not null )
+		var hasRealTime = lightmap.LightIds is not null;
+		material.Set( "g_flR2HasRealTimeLights", hasRealTime ? 1f : 0f );
+		if ( hasRealTime )
 		{
 			material.Set( "R2RealTimeLightIds", lightmap.LightIds );
 			material.Set( "R2RealTimeLightVisibility", lightmap.LightVisibility );
@@ -750,12 +1217,30 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		return new Texture2DBuilder().WithFormat( ImageFormat.RGBA16161616 ).WithSize( width, height ).WithData( data ).WithStaticUsage().Finish();
 	}
 
-	/// <summary>The sky's colour: the brightest sky-ambient world light (maps also have a dim one for their 3D skybox).</summary>
-	private static Vector3 SkyColor( RespawnBsp.WorldLight[] lights ) => lights
-		.Where( light => light.Type == RespawnBsp.SkyAmbientLight )
-		.Select( light => light.Intensity )
-		.DefaultIfEmpty( Vector3.Zero )
-		.MaxBy( intensity => intensity.x + intensity.y + intensity.z );
+	/// <summary>
+	/// The sky's colour from the map's sky-ambient world light matching the chosen light_environment,
+	/// falling back to the brightest sky-ambient light when no entity match is available.
+	/// </summary>
+	private static Vector3 SkyColor( RespawnBsp.WorldLight[] lights, Dictionary<string, string> environment )
+	{
+		var skyLights = lights.Where( light => light.Type == RespawnBsp.SkyAmbientLight ).ToArray();
+		if ( skyLights.Length == 0 )
+			return Vector3.Zero;
+		if ( environment is not null )
+		{
+			if ( environment.ContainsKey( "origin" ) )
+			{
+				var origin = ParseVector( environment.GetValueOrDefault( "origin" ) );
+				var nearest = skyLights.MinBy( light => light.Origin.DistanceSquared( origin ) );
+				if ( nearest.Origin.DistanceSquared( origin ) <= 4f )
+					return nearest.Intensity;
+			}
+			var index = LightEnvironmentIndex( environment );
+			if ( index >= 0 && index < skyLights.Length )
+				return skyLights[index].Intensity;
+		}
+		return skyLights.MaxBy( light => light.Intensity.x + light.Intensity.y + light.Intensity.z ).Intensity;
+	}
 
 	private static void ComputeTangents( Span<Vertex> vertices, List<int> indices )
 	{
@@ -787,6 +1272,37 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 	}
 
+	private const byte SolidNone = 0;
+	private const byte StaticPropNoShadow = 0x10;
+	private const int MinInstancedPropsPerModel = 2;
+	private const float MinShadowCastingPropSize = 128f;
+	private const float PropInstanceChunkSize = 2048f;
+	private const float DrawDistanceBucketStep = 1000f;
+	private const float DefaultGrassMaxDrawDistance = 2200f;
+	private const float MaxCullableDrawDistance = 4500f;
+
+	private readonly record struct ChunkKey( int Model, bool CastShadows, int MaxDrawDistBucket, int CellX, int CellY );
+
+	private sealed class ChunkBuilder( Model model, bool castShadows, float maxDrawDistance )
+	{
+		public readonly Model Model = model;
+		public readonly bool CastShadows = castShadows;
+		public readonly float MaxDrawDistance = maxDrawDistance;
+		public readonly List<Transform> Transforms = [];
+		public Vector3 BoundsMins = new( float.PositiveInfinity );
+		public Vector3 BoundsMaxs = new( float.NegativeInfinity );
+	}
+
+	// Retail static-prop contents expansion (engine.dll 0x1801affc4..0x1801b0007).
+	private static uint StaticPropContents( uint modelContents, uint flagsRemove )
+	{
+		var contents = modelContents;
+		if ( contents == 0 || (contents & 1) != 0 ) contents = (contents & ~1u) | 0x00EB0280u;
+		if ( (contents & 2) != 0 ) contents = (contents & 0xFFF7FFFDu) | 0x00E30240u;
+		if ( (contents & 8) != 0 ) contents = (contents & 0xFFB7FFF7u) | 0x00A30240u;
+		return contents & ~flagsRemove;
+	}
+
 	/// <summary>Static props, lit by the map's light probe volumes like everything else without lightmaps.</summary>
 	private void BuildStaticProps( (string[] Models, RespawnBsp.StaticProp[] Props) staticProps, GameObject world, Func<Vector3, bool> keep )
 	{
@@ -794,30 +1310,207 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( props.Length == 0 )
 			return;
 		var parent = new GameObject( true, "static_props" ) { Parent = world, IsStatic = true };
+
+		var eligibleCounts = new int[names.Length];
+		if ( !skybox )
+		{
+			for ( var p = 0; p < props.Length; p++ )
+			{
+				var prop = props[p];
+				if ( IsInstanceEligible( prop, names.Length ) && keep( prop.Origin ) )
+					eligibleCounts[prop.Model]++;
+			}
+		}
+
 		var loaded = new Dictionary<int, Model>();
+		var loadedInstanced = new Dictionary<int, Model>();
+		var needsClipRules = false;
+		var chunks = new Dictionary<ChunkKey, ChunkBuilder>();
 		for ( var p = 0; p < props.Length; p++ )
 		{
 			var prop = props[p];
 			if ( (uint)prop.Model >= names.Length || !keep( prop.Origin ) )
 				continue;
+
+			var scale = prop.Scale > 0 ? prop.Scale : 1f;
+			var castShadows = (prop.Flags & StaticPropNoShadow) == 0;
+			if ( !skybox && IsInstanceEligible( prop, names.Length ) && eligibleCounts[prop.Model] >= MinInstancedPropsPerModel )
+			{
+				if ( !loadedInstanced.TryGetValue( prop.Model, out var instancedModel ) )
+					loadedInstanced[prop.Model] = instancedModel = LoadInstancedModel( names[prop.Model], includePhysics: true );
+				if ( instancedModel is not null )
+				{
+					var propShadows = castShadows && !IsGroundFoliageModel( names[prop.Model] ) && ShouldPropCastShadows( instancedModel, scale );
+					AddInstancedProp( chunks, prop, names[prop.Model], instancedModel, scale, propShadows );
+					if ( prop.SolidType != SolidNone && HasStaticPropCollision( prop ) )
+					{
+						var colliderModel = instancedModel.Physics is { Parts.Count: > 0 } ? instancedModel : LoadModel( names[prop.Model] );
+						if ( colliderModel is not null )
+						{
+							var colGo = new GameObject( true, System.IO.Path.GetFileNameWithoutExtension( names[prop.Model] ) )
+							{
+								Parent = parent,
+								IsStatic = true,
+								WorldPosition = prop.Origin,
+								WorldRotation = prop.Angles.ToRotation(),
+								WorldScale = scale,
+							};
+							AttachStaticPropCollider( colGo, prop, colliderModel, ref needsClipRules );
+						}
+					}
+					continue;
+				}
+			}
+
 			if ( !loaded.TryGetValue( prop.Model, out var model ) )
 				loaded[prop.Model] = model = LoadModel( names[prop.Model] );
 			if ( model is null )
 				continue;
+
 			var go = new GameObject( true, System.IO.Path.GetFileNameWithoutExtension( names[prop.Model] ) )
 			{
 				Parent = parent,
 				IsStatic = true,
 				WorldPosition = prop.Origin,
 				WorldRotation = prop.Angles.ToRotation(),
-				WorldScale = prop.Scale > 0 ? prop.Scale : 1,
+				WorldScale = scale,
 			};
 			var renderer = go.AddComponent<ModelRenderer>();
 			renderer.Model = model;
+			if ( !castShadows || !ShouldPropCastShadows( model, scale ) )
+				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 			if ( prop.Skin > 0 )
 				renderer.MaterialGroup = $"Skin {prop.Skin}";
-			go.AddComponent<ModelCollider>().Model = model;
+			if ( !skybox && prop.SolidType != SolidNone && HasStaticPropCollision( prop ) )
+				AttachStaticPropCollider( go, prop, model, ref needsClipRules );
 		}
+		if ( needsClipRules )
+			world.GetOrAddComponent<MapClipRules>();
+
+		if ( chunks.Count == 0 )
+			return;
+
+		var batches = new List<R2.RespawnPropInstancer.ChunkBatch>( chunks.Count );
+		foreach ( var builder in chunks.Values )
+		{
+			batches.Add( new R2.RespawnPropInstancer.ChunkBatch
+			{
+				Model = builder.Model,
+				CastShadows = builder.CastShadows,
+				MaxDrawDistance = builder.MaxDrawDistance,
+				BoundsMins = builder.BoundsMins,
+				BoundsMaxs = builder.BoundsMaxs,
+				Transforms = builder.Transforms.ToArray()
+			} );
+		}
+
+		var instancer = parent.AddComponent<R2.RespawnPropInstancer>( false );
+		instancer.Batches = batches;
+		instancer.Enabled = true;
+	}
+
+	private static bool IsInstanceEligible( RespawnBsp.StaticProp prop, int modelCount ) =>
+		(uint)prop.Model < modelCount && prop.Skin == 0;
+
+	private static bool ShouldPropCastShadows( Model model, float scale )
+	{
+		var size = model.Bounds.Size * scale;
+		return MathF.Max( size.x, MathF.Max( size.y, size.z ) ) >= MinShadowCastingPropSize;
+	}
+
+	private static bool IsGrassModel( string modelPath ) =>
+		modelPath.StartsWith( "models/foliage/grass", StringComparison.OrdinalIgnoreCase )
+		|| modelPath.StartsWith( "models/foliage/plant_grass", StringComparison.OrdinalIgnoreCase );
+
+	private static bool IsGroundFoliageModel( string modelPath ) =>
+		IsGrassModel( modelPath )
+		|| modelPath.StartsWith( "models/foliage/bush", StringComparison.OrdinalIgnoreCase )
+		|| modelPath.StartsWith( "models/foliage/plant_", StringComparison.OrdinalIgnoreCase )
+		|| modelPath.StartsWith( "models/foliage/fern", StringComparison.OrdinalIgnoreCase );
+
+	private static int QuantizeDrawDistance( float fadeMaxDist, string modelPath )
+	{
+		var distance = float.IsFinite( fadeMaxDist ) && fadeMaxDist > 0f
+			? fadeMaxDist
+			: IsGrassModel( modelPath ) ? DefaultGrassMaxDrawDistance : 0f;
+		if ( distance <= 0f || distance >= MaxCullableDrawDistance )
+			return 0;
+		return (int)(MathF.Ceiling( distance / DrawDistanceBucketStep ) * DrawDistanceBucketStep);
+	}
+
+	private static void AddInstancedProp(
+		Dictionary<ChunkKey, ChunkBuilder> chunks,
+		RespawnBsp.StaticProp prop,
+		string modelPath,
+		Model model,
+		float scale,
+		bool castShadows )
+	{
+		var maxDistBucket = QuantizeDrawDistance( prop.FadeMaxDist, modelPath );
+		// Non-fade-culled props keep one SceneModelInstances per (model, shadows) so GPU-driven culls and multi-draws them in one batch.
+		var cellX = maxDistBucket > 0 ? (int)MathF.Floor( prop.Origin.x / PropInstanceChunkSize ) : 0;
+		var cellY = maxDistBucket > 0 ? (int)MathF.Floor( prop.Origin.y / PropInstanceChunkSize ) : 0;
+		var key = new ChunkKey( prop.Model, castShadows, maxDistBucket, cellX, cellY );
+		if ( !chunks.TryGetValue( key, out var builder ) )
+			chunks[key] = builder = new ChunkBuilder( model, castShadows, maxDistBucket );
+
+		builder.Transforms.Add( new Transform( prop.Origin, prop.Angles.ToRotation(), scale ) );
+		var modelRadius = MathF.Max( model.Bounds.Mins.Length, model.Bounds.Maxs.Length );
+		var extent = new Vector3( modelRadius * scale );
+		builder.BoundsMins = Vector3.Min( builder.BoundsMins, prop.Origin - extent );
+		builder.BoundsMaxs = Vector3.Max( builder.BoundsMaxs, prop.Origin + extent );
+	}
+
+	private static bool HasStaticPropCollision( RespawnBsp.StaticProp prop )
+	{
+		if ( prop.CollisionFlagsRemove == 0 )
+			return true;
+		var contents = StaticPropContents( 0, prop.CollisionFlagsRemove );
+		return MapClipRules.Classify( contents ) != MapClipRules.Channels.None || (contents & BspContents.TitanClip) != 0;
+	}
+
+	private static void AttachStaticPropCollider( GameObject go, RespawnBsp.StaticProp prop, Model model, ref bool needsClipRules )
+	{
+		if ( prop.CollisionFlagsRemove == 0 )
+		{
+			go.AddComponent<ModelCollider>().Model = model;
+			return;
+		}
+		var contents = StaticPropContents( 0, prop.CollisionFlagsRemove );
+		var channels = MapClipRules.Classify( contents );
+		var isTitanClip = (contents & BspContents.TitanClip) != 0;
+		if ( MapClipRules.IsClip( channels ) )
+		{
+			go.Tags.Add( MapClipRules.ClipTag( channels ) );
+			needsClipRules = true;
+		}
+		else if ( channels == MapClipRules.Channels.None && isTitanClip )
+		{
+			go.Tags.Add( MapClipRules.TitanClip );
+			needsClipRules = true;
+		}
+		var collider = go.AddComponent<ModelCollider>();
+		if ( (channels & MapClipRules.Channels.Player) == 0 )
+			collider.IsTrigger = true;
+		collider.Model = model;
+	}
+
+	/// <summary>A rigid (unskinned, zero-bone) opaque model for <see cref="R2.RespawnPropInstancer"/> GPU instancing.</summary>
+	private Model LoadInstancedModel( string name, bool includePhysics = false )
+	{
+		if ( Host.GetContentPath( name ) is null )
+			return null;
+		var source = Host.ReadSourceModel( name, animated: false );
+		var model = source.BuildRigid( $"source1/{Host.Ident}/{path}/instanced/{name}.vmdl", includePhysics: includePhysics );
+		if ( model is not { IsValid: true, IsError: false, MeshCount: > 0 } )
+			return null;
+		if ( Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) )
+			return null;
+		// SceneModelInstances only renders opaque meshes; fall back to ModelRenderer for translucent or native-water props.
+		if ( model.Materials.Any( m => m.Flags.IsTranslucent || m.ShaderName == "shaders/source1/water.shader" || m.ShaderName == "shaders/water.shader" ) )
+			return null;
+		_models.Add( model );
+		return model;
 	}
 
 	/// <summary>A model, or null when it's missing or is only atmosphere effect cards (see RespawnAssets.IsEffectCard).</summary>
@@ -887,41 +1580,72 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	// and baked lightmap alike onto s&box intensities so their balance is kept.
 	private const float LightScale = 0.5f;
 
-	/// <summary>
-	/// Maps carry two light_environments: a dim one lighting the 3D skybox and the real sun. The sun is the brighter.
-	/// </summary>
-	private static Dictionary<string, string> FindEnvironment( List<Dictionary<string, string>> entities ) => entities
-		.Where( e => e.GetValueOrDefault( "classname" ) == "light_environment" )
-		.MaxBy( e => ParseColor( e.GetValueOrDefault( "_light" ), 1 ) is var c ? c.r + c.g + c.b : 0 );
+	private static int LightEnvironmentIndex( Dictionary<string, string> entity ) =>
+		entity.TryGetValue( "lightEnvironmentIndex", out var text )
+		&& int.TryParse( text.AsSpan().TrimStart( '*' ), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var index )
+			? index : -1;
 
-	private void BuildEntities( List<Dictionary<string, string>> entities, Model[] models, GameObject world, Func<Vector3, bool> keep )
+	/// <summary>
+	/// Maps can carry multiple light_environments, with local rooms (such as MP intro pods or SP areas) scoped by
+	/// light_environment_volume entities referencing their lightEnvironmentIndex. Prefer an unscoped default over any
+	/// volume-bound light so darker levels (such as mp_wargames) do not inherit a brighter intro pod sun.
+	/// </summary>
+	private static Dictionary<string, string> FindEnvironment( List<Dictionary<string, string>> entities )
 	{
-		var sunEntity = FindEnvironment( entities );
+		var localIndices = entities
+			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "light_environment_volume", StringComparison.OrdinalIgnoreCase ) )
+			.Select( LightEnvironmentIndex )
+			.Where( index => index >= 0 )
+			.ToHashSet();
+		var lights = entities
+			.Where( e => string.Equals( e.GetValueOrDefault( "classname" ), "light_environment", StringComparison.OrdinalIgnoreCase ) )
+			.ToList();
+		var defaults = lights.Where( e => !localIndices.Contains( LightEnvironmentIndex( e ) ) ).ToList();
+		var candidates = defaults.Count > 0 ? defaults : lights;
+		return candidates.MaxBy( e => ParseColor( e.GetValueOrDefault( "_light" ), 1 ) is var c ? c.r + c.g + c.b : 0 );
+	}
+
+	private void BuildEntities( List<Dictionary<string, string>> entities, Model[] models, RespawnBsp.WorldLight[] worldLights, Dictionary<string, string> sunEntity, Vector3 skyColor, GameObject world, Func<Vector3, bool> keep )
+	{
 		var sun = new GameObject( true, "light_environment" ) { Parent = world };
 		var angles = ParseVector( sunEntity?.GetValueOrDefault( "angles" ) );
 		sun.WorldRotation = sunEntity is null ? Rotation.From( 50, 135, 0 ) : new Angles( angles.x, angles.y, 0 ).ToRotation();
 		var light = sun.AddComponent<DirectionalLight>();
 		light.LightColor = sunEntity is null ? Color.White * 3 : ParseColor( sunEntity.GetValueOrDefault( "_light" ), LightScale );
-		// Light probe volumes give what they light (static props, dynamic models) the sun as indexed light 0; mixed shadows
-		// keep the cascades on it. Lightmapped world surfaces aren't probe-lit and take it as a dynamic light.
-		light.BakeLightIndex = 0;
-		light.MixedShadows = true;
-		// Mixed shadows skip static casters by default; the lightmaps hold no sun, so static props must still cast into it.
-		light.IncludeStaticShadowCasters = true;
-		// Only what's outside both the lightmaps and the light probe volumes takes this as its ambient.
-		var ambient = sun.AddComponent<AmbientLight>();
-		ambient.Color = sunEntity?.GetValueOrDefault( "_ambient" ) is { } ambientText ? ParseColor( ambientText, LightScale ) : Color.White * 0.2f;
+		light.SkyColor = skyColor.LengthSquared > 0f
+			? new Color( skyColor.x, skyColor.y, skyColor.z ) * LightScale
+			: sunEntity?.GetValueOrDefault( "_ambient" ) is { } fallbackSky ? ParseColor( fallbackSky, LightScale ) : new Color( 0.22f, 0.28f, 0.36f ) * LightScale;
 		if ( !skybox )
-			new GameObject( true, "sky" ) { Parent = world }.AddComponent<SkyBox2D>();
+		{
+			// Light probe volumes give what they light (static props, dynamic models) the sun as indexed light 0; mixed shadows
+			// keep the cascades on it. Lightmapped world surfaces aren't probe-lit and take it as a dynamic light.
+			light.BakeLightIndex = 0;
+			light.MixedShadows = true;
+			// Mixed shadows skip static casters by default; the lightmaps hold no sun, so static props must still cast into it.
+			light.IncludeStaticShadowCasters = true;
+		}
+		else
+		{
+			light.Shadows = false;
+		}
+		// Main world lighting comes from baked lightmaps, LightProbeVolumes and DirectionalLight.SkyColor;
+		// adding an AmbientLight on top washes out shadows on characters and props to flat grey.
+		if ( skybox || worldLights.Length == 0 )
+		{
+			var ambient = sun.AddComponent<AmbientLight>();
+			ambient.Color = sunEntity?.GetValueOrDefault( "_ambient" ) is { } ambientText ? ParseColor( ambientText, LightScale ) : light.SkyColor;
+		}
+		if ( !skybox )
+			BuildSky2D( world );
 
 		var dynamic = new GameObject( true, "entities" ) { Parent = world };
+		var propsByGuid = new Dictionary<string, GameObject>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var entity in entities )
 		{
 			var classname = entity.GetValueOrDefault( "classname" ) ?? "";
 			var model = entity.GetValueOrDefault( "model" );
 			var isIgnoredEntity = classname.StartsWith( "trigger_", StringComparison.OrdinalIgnoreCase )
 				|| classname.StartsWith( "func_window_hint", StringComparison.OrdinalIgnoreCase )
-				|| classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase )
 				|| classname.StartsWith( "info_", StringComparison.OrdinalIgnoreCase )
 				|| classname.Equals( "script_ref", StringComparison.OrdinalIgnoreCase );
 			if ( string.IsNullOrEmpty( model ) || isIgnoredEntity
@@ -935,6 +1659,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				BuildNpc( entity, dynamic, classname, model );
 				continue;
 			}
+
+			var isDynamicProp = IsDynamicPropClass( classname );
+			var isFuncBrush = classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase );
+			if ( (isDynamicProp || isFuncBrush) && IsHiddenEntity( entity ) )
+				continue;
+
 			Model resource;
 			if ( model.StartsWith( '*' ) )
 				resource = int.TryParse( model.AsSpan( 1 ), out var index ) && index > 0 && index < models.Length ? models[index] : null;
@@ -944,6 +1674,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				continue;
 			if ( resource is null )
 				continue;
+
 			var a = ParseVector( entity.GetValueOrDefault( "angles" ) );
 			var go = new GameObject( true, entity.GetValueOrDefault( "targetname" ) ?? classname )
 			{
@@ -951,17 +1682,424 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				WorldPosition = ParseVector( entity.GetValueOrDefault( "origin" ) ),
 				WorldRotation = new Angles( a.x, a.y, a.z ).ToRotation(),
 			};
-			if ( float.TryParse( entity.GetValueOrDefault( "modelscale" ), System.Globalization.CultureInfo.InvariantCulture, out var scale ) && scale > 0 )
+			if ( TryParseScale( entity, out var scale ) )
 				go.WorldScale = scale;
-			go.AddComponent<ModelRenderer>().Model = resource;
-			go.AddComponent<ModelCollider>().Model = resource;
+			var sequence = isDynamicProp && (resource.BoneCount > 0 || ModelClips.Of( resource ).Count > 0)
+				? SelectDynamicPropSequence( entity, resource )
+				: null;
+			ModelRenderer renderer = sequence is not null ? go.AddComponent<SkinnedModelRenderer>() : go.AddComponent<ModelRenderer>();
+			renderer.Model = resource;
+			if ( TryParseInt( entity, "skin", out var skin ) && skin > 0 )
+				renderer.MaterialGroup = $"Skin {skin}";
+			if ( IsEntityTrue( entity.GetValueOrDefault( "disableshadows" ) ) )
+				renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+			if ( sequence is not null )
+				go.AddComponent<PropAnimation>().Sequence = sequence;
+
+			if ( !skybox && ShouldAddCollider( entity, isDynamicProp, isFuncBrush ) )
+				go.AddComponent<ModelCollider>().Model = resource;
+
+			if ( entity.TryGetValue( "link_guid", out var guid ) && !string.IsNullOrWhiteSpace( guid ) )
+				propsByGuid[guid.Trim()] = go;
 		}
 
-		if ( !skybox && entities.FirstOrDefault( e => e.GetValueOrDefault( "classname" ) is "info_spawnpoint_human_start" or "info_spawnpoint_human" or "info_player_start" ) is { } spawn )
+		BuildRotators( entities, propsByGuid, keep );
+		BuildRopes( entities, world, keep );
+		if ( !skybox )
 		{
-			var a = ParseVector( spawn.GetValueOrDefault( "angles" ) );
-			new GameObject( true, "spawn" ) { Parent = world, WorldPosition = ParseVector( spawn.GetValueOrDefault( "origin" ) ), WorldRotation = new Angles( 0, a.y, 0 ).ToRotation() }
-				.AddComponent<SpawnPoint>();
+			BuildAudio( entities, world, keep );
+			BuildSpawns( entities, models, world, keep );
 		}
+	}
+
+	private static bool IsDynamicPropClass( string classname ) =>
+		classname.Equals( "prop_dynamic", StringComparison.OrdinalIgnoreCase )
+		|| classname.Equals( "prop_dynamic_lightweight", StringComparison.OrdinalIgnoreCase )
+		|| classname.Equals( "prop_dynamic_override", StringComparison.OrdinalIgnoreCase );
+
+	private static bool IsHiddenEntity( Dictionary<string, string> entity ) =>
+		IsEntityTrue( entity.GetValueOrDefault( "StartDisabled" ) )
+		|| (TryParseInt( entity, "rendermode", out var renderMode ) && renderMode == 10);
+
+	private static bool ShouldAddCollider( Dictionary<string, string> entity, bool isDynamicProp, bool isFuncBrush )
+	{
+		if ( isFuncBrush && TryParseInt( entity, "Solidity", out var solidity ) && solidity == 1 )
+			return false;
+		if ( isDynamicProp && TryParseInt( entity, "solid", out var solid ) && solid == 0
+			&& !IsEntityTrue( entity.GetValueOrDefault( "collide_human" ) )
+			&& !IsEntityTrue( entity.GetValueOrDefault( "collide_titan" ) ) )
+			return false;
+		return true;
+	}
+
+	private static string SelectDynamicPropSequence( Dictionary<string, string> entity, Model model )
+	{
+		var clips = ModelClips.Of( model );
+		if ( clips.Count == 0 )
+			return null;
+
+		var sequences = ModelSequences.Of( model );
+		foreach ( var key in new[] { "DefaultAnim", "animation", "sequence" } )
+		{
+			var requested = entity.GetValueOrDefault( key );
+			if ( string.IsNullOrWhiteSpace( requested ) )
+				continue;
+			if ( sequences.Get( requested.Trim() ) is { } matched && clips.ContainsKey( matched.Name ) )
+				return matched.Name;
+		}
+
+		var candidates = sequences.All
+			.Where( s => !s.Delta && clips.ContainsKey( s.Name ) && !s.Name.Equals( "bindpose", StringComparison.OrdinalIgnoreCase ) )
+			.ToArray();
+		var preferred = candidates.FirstOrDefault( s =>
+			s.Name.Contains( "idle", StringComparison.OrdinalIgnoreCase )
+			|| s.Name.Contains( "spin", StringComparison.OrdinalIgnoreCase )
+			|| s.Name.Contains( "loop", StringComparison.OrdinalIgnoreCase ) );
+		return (preferred ?? candidates.FirstOrDefault())?.Name;
+	}
+
+	private static void BuildRotators( List<Dictionary<string, string>> entities, Dictionary<string, GameObject> propsByGuid, Func<Vector3, bool> keep )
+	{
+		if ( propsByGuid.Count == 0 )
+			return;
+
+		foreach ( var entity in entities )
+		{
+			if ( !TryParseFloat( entity, "rotate_forever_speed", out var speed ) || MathF.Abs( speed ) <= 0.001f )
+				continue;
+
+			var isRotator = string.Equals( entity.GetValueOrDefault( "editorclass" ), "script_rotator", StringComparison.OrdinalIgnoreCase )
+				|| (string.Equals( entity.GetValueOrDefault( "classname" ), "script_mover_lightweight", StringComparison.OrdinalIgnoreCase )
+					&& entity.ContainsKey( "rotation_axis" ));
+			if ( !isRotator || !entity.ContainsKey( "origin" ) )
+				continue;
+
+			var pivot = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			if ( !keep( pivot ) )
+				continue;
+
+			var angles = ParseVector( entity.GetValueOrDefault( "angles" ) );
+			var moverRotation = new Angles( angles.x, angles.y, angles.z ).ToRotation();
+			var axisName = entity.GetValueOrDefault( "rotation_axis" ) ?? "yaw";
+			var delay = TryParseFloat( entity, "start_delay", out var parsedDelay ) ? parsedDelay : 0f;
+			var useLocalRotation = IsEntityTrue( entity.GetValueOrDefault( "use_local_rotation" ) );
+
+			foreach ( var (key, value) in entity )
+			{
+				if ( !key.StartsWith( "link_to_guid_", StringComparison.OrdinalIgnoreCase ) || string.IsNullOrWhiteSpace( value ) )
+					continue;
+				if ( !propsByGuid.TryGetValue( value.Trim(), out var target ) || !target.IsValid() )
+					continue;
+
+				var basis = useLocalRotation ? target.WorldRotation : moverRotation;
+				var axis = axisName.ToLowerInvariant() switch
+				{
+					"pitch" => basis.Right,
+					"roll" => basis.Forward,
+					_ => basis.Up,
+				};
+				target.AddComponent<RespawnRotator>().Configure( pivot, axis, speed, delay );
+			}
+		}
+	}
+
+	private const float DefaultAmbientRadius = 1024f;
+	private const float DefaultSoundscapeRadius = 2048f;
+
+	private void BuildAudio( List<Dictionary<string, string>> entities, GameObject world, Func<Vector3, bool> keep )
+	{
+		var emitters = new List<RespawnMapAudio.Emitter>();
+		var zones = new List<RespawnMapAudio.SoundscapeZone>();
+		IReadOnlyDictionary<string, string> soundscapes = null;
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" );
+			if ( string.IsNullOrEmpty( classname ) || !entity.ContainsKey( "origin" ) )
+				continue;
+
+			var origin = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			if ( !keep( origin ) )
+				continue;
+
+			if ( classname.Equals( "ambient_generic", StringComparison.OrdinalIgnoreCase ) )
+			{
+				var enabled = entity.GetValueOrDefault( "enabled" );
+				if ( enabled is "0" || string.Equals( enabled, "false", StringComparison.OrdinalIgnoreCase ) )
+					continue;
+				var soundName = entity.GetValueOrDefault( "soundName" );
+				if ( string.IsNullOrWhiteSpace( soundName ) )
+					continue;
+
+				var radius = TryParseFloat( entity, "radius", out var parsedRadius ) && parsedRadius > 0f ? parsedRadius : DefaultAmbientRadius;
+				var rawVolume = TryParseFloat( entity, "volume", out var parsedVolume ) ? parsedVolume : 10f;
+				var volume = Math.Clamp( rawVolume / 10f, 0.05f, 1f );
+				emitters.Add( new RespawnMapAudio.Emitter( soundName.Trim(), origin, radius, volume ) );
+			}
+			else if ( classname.Equals( "trigger_soundscape", StringComparison.OrdinalIgnoreCase ) )
+			{
+				var startDisabled = entity.GetValueOrDefault( "StartDisabled" );
+				if ( startDisabled is "1" || string.Equals( startDisabled, "true", StringComparison.OrdinalIgnoreCase ) )
+					continue;
+				var playEvent = entity.GetValueOrDefault( "play_event" );
+				if ( string.IsNullOrWhiteSpace( playEvent ) )
+					continue;
+
+				var radius = TryParseFloat( entity, "triggerNearbyRadius", out var parsedRadius ) && parsedRadius > 0f ? parsedRadius : DefaultSoundscapeRadius;
+				soundscapes ??= RespawnSoundscapes.Load( Mount );
+				var eventName = playEvent.Trim();
+				var soundName = soundscapes.TryGetValue( eventName, out var mapped ) && !string.IsNullOrWhiteSpace( mapped ) ? mapped : eventName;
+				zones.Add( new RespawnMapAudio.SoundscapeZone( soundName, origin, radius ) );
+			}
+		}
+
+		if ( emitters.Count == 0 && zones.Count == 0 )
+			return;
+
+		new GameObject( true, "map_audio" ) { Parent = world }
+			.AddComponent<RespawnMapAudio>()
+			.Configure( emitters, zones );
+	}
+
+	private static readonly Color DefaultRopeColor = new( 0.22f, 0.22f, 0.24f );
+
+	private void BuildRopes( List<Dictionary<string, string>> entities, GameObject world, Func<Vector3, bool> keep )
+	{
+		var targetsByName = new Dictionary<string, Dictionary<string, string>>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var entity in entities )
+		{
+			if ( entity.TryGetValue( "targetname", out var name ) && !string.IsNullOrWhiteSpace( name ) )
+				targetsByName[name.Trim()] = entity;
+		}
+
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var textures = new Dictionary<string, Texture>( StringComparer.OrdinalIgnoreCase );
+		GameObject ropesRoot = null;
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" );
+			if ( !string.Equals( classname, "move_rope", StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( classname, "keyframe_rope", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+
+			var next = entity.GetValueOrDefault( "NextKey" )?.Trim();
+			if ( string.IsNullOrEmpty( next ) || !targetsByName.TryGetValue( next, out var target ) )
+				continue;
+			if ( !entity.ContainsKey( "origin" ) || !target.ContainsKey( "origin" ) )
+				continue;
+
+			var start = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			var end = ParseVector( target.GetValueOrDefault( "origin" ) );
+			if ( !keep( start ) && !keep( end ) )
+				continue;
+
+			var delta = end - start;
+			if ( delta.Length < 1f )
+				continue;
+
+			var dedupKey = $"{MathF.Round( start.x, 1 )},{MathF.Round( start.y, 1 )},{MathF.Round( start.z, 1 )}->{next}";
+			if ( !seen.Add( dedupKey ) )
+				continue;
+
+			var width = TryParseFloat( entity, "Width", out var parsedWidth ) ? parsedWidth : 2f;
+			if ( width <= 0f )
+				continue;
+
+			var isZipline = IsEntityTrue( entity.GetValueOrDefault( "Zipline" ) );
+			var slack = TryParseFloat( entity, "Slack", out var parsedSlack ) ? parsedSlack : 0f;
+			var tautZipline = isZipline && slack <= 0f;
+			var restLength = tautZipline ? delta.Length : MathF.Max( 0f, (int)delta.Length + slack - 100f );
+			var localPoints = tautZipline ? [Vector3.Zero, delta] : HangingCable( delta, slack );
+
+			ropesRoot ??= new GameObject( true, "ropes" ) { Parent = world };
+			var go = new GameObject( ropesRoot, false, entity.GetValueOrDefault( "targetname" ) ?? (isZipline ? "zipline" : "cable") )
+			{
+				WorldPosition = start,
+			};
+			var line = go.AddComponent<LineRenderer>();
+			line.UseVectorPoints = true;
+			line.Width = width * 0.5f;
+			line.Opaque = true;
+			line.CastShadows = true;
+
+			var materialName = entity.GetValueOrDefault( "RopeMaterial" ) ?? ((TryParseInt( entity, "RopeShader", out var shader ) ? shader : 0) switch
+			{
+				0 => "cable/cable",
+				1 => "cable/rope",
+				_ => "cable/chain",
+			});
+			var texture = TryLoadRopeTexture( materialName, textures );
+			if ( texture.IsValid() )
+			{
+				var textureScale = TryParseFloat( entity, "TextureScale", out var ts ) ? ts : 4f;
+				var scrollSpeed = TryParseFloat( entity, "ScrollSpeed", out var ss ) ? ss : 0f;
+				line.Color = Color.White;
+#pragma warning disable CS0618
+				line.Texturing = line.Texturing with
+				{
+					Texture = texture,
+					WorldSpace = true,
+					UnitsPerTexture = MathF.Max( 0.1f, textureScale ) * texture.Height / 4f,
+					Scroll = scrollSpeed,
+				};
+#pragma warning restore CS0618
+			}
+			else
+			{
+				line.Color = DefaultRopeColor;
+			}
+
+			var cable = go.AddComponent<SourceMapCable>();
+			cable.NoWind = isZipline || IsEntityTrue( entity.GetValueOrDefault( "NoWind" ) );
+			cable.Collide = !isZipline && IsEntityTrue( entity.GetValueOrDefault( "Collide" ) );
+			cable.RestLength = restLength;
+			cable.NodeCount = tautZipline ? 2 : (TryParseInt( entity, "Type", out var ropeType ) ? ropeType : -1) switch { -1 => 5, 0 => 10, 1 => 4, _ => 2 };
+			cable.LocalPoints = localPoints;
+			cable.Subdivision = tautZipline ? 0 : Math.Clamp( TryParseInt( entity, "Subdiv", out var subdiv ) ? subdiv : 2, 0, 7 );
+
+			if ( isZipline && !skybox )
+			{
+				go.Tags.Add( "r2_zipline" );
+				var zipline = go.AddComponent<RespawnZipline>();
+				zipline.Start = start;
+				zipline.End = end;
+				zipline.AutoDetachDistance = Math.Clamp( TryParseFloat( entity, "ZiplineAutoDetachDistance", out var detach ) ? detach : 150f, 0f, 1000f );
+			}
+
+			go.Enabled = true;
+		}
+	}
+
+	private Texture TryLoadRopeTexture( string materialName, Dictionary<string, Texture> cache )
+	{
+		if ( string.IsNullOrWhiteSpace( materialName ) )
+			return null;
+		var vmtPath = VmtFile.NormalizePath( materialName, ".vmt" );
+		if ( cache.TryGetValue( vmtPath, out var cached ) )
+			return cached;
+
+		Texture loaded = null;
+		if ( Host.GetContentPath( vmtPath ) is not null )
+		{
+			try
+			{
+				var vmt = VmtFile.Load( vmtPath, file => Host.OpenContentFile( file ) );
+				var parameters = new VmtParameters( VmtFile.SelectParameters( vmt ), vmtPath );
+				var baseTexture = parameters.String( "$basetexture" );
+				if ( !string.IsNullOrWhiteSpace( baseTexture ) )
+				{
+					var resource = Host.GetContentPath( VmtFile.NormalizePath( baseTexture, ".vtf" ) );
+					if ( resource is not null )
+					{
+						var texture = Texture.Load( $"{resource}.vtex", false );
+						if ( texture.IsValid() )
+							loaded = texture;
+					}
+				}
+			}
+			catch ( Exception e ) when ( e is IOException or InvalidDataException )
+			{
+				Log.Trace( $"{path}: rope material '{materialName}' was not loaded: {e.Message}" );
+			}
+		}
+
+		cache[vmtPath] = loaded;
+		return loaded;
+	}
+
+	private static List<Vector3> HangingCable( Vector3 delta, float slack )
+	{
+		double length = (int)delta.Length + slack - 100;
+		double horizontal = Math.Sqrt( (double)delta.x * delta.x + (double)delta.y * delta.y );
+		if ( length <= delta.Length || horizontal < 0.001 )
+			return [Vector3.Zero, delta];
+
+		double ratio = Math.Sqrt( length * length - (double)delta.z * delta.z ) / horizontal;
+		double low = 0, high = 1;
+		while ( Math.Sinh( high ) / high < ratio )
+			high *= 2;
+		for ( var i = 0; i < 32; i++ )
+		{
+			var mid = (low + high) * 0.5;
+			if ( Math.Sinh( mid ) / mid < ratio ) low = mid;
+			else high = mid;
+		}
+		double a = horizontal / (low + high);
+		double center = horizontal * 0.5 - a * Math.Atanh( delta.z / length );
+		double offset = Math.Cosh( center / a );
+		List<Vector3> points = [Vector3.Zero];
+		for ( var i = 1; i < 32; i++ )
+		{
+			var t = i / 32f;
+			points.Add( new Vector3( delta.x * t, delta.y * t, (float)(a * (Math.Cosh( (horizontal * t - center) / a ) - offset)) ) );
+		}
+		points.Add( delta );
+		return points;
+	}
+
+	private static void BuildSpawns( List<Dictionary<string, string>> entities, Model[] models, GameObject world, Func<Vector3, bool> keep )
+	{
+		var seen = new HashSet<(float X, float Y, float Z)>();
+		var count = 0;
+
+		foreach ( var entity in entities )
+		{
+			var classname = entity.GetValueOrDefault( "classname" );
+			if ( !string.Equals( classname, "info_spawnpoint_human_start", StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( classname, "info_spawnpoint_human", StringComparison.OrdinalIgnoreCase )
+				&& !string.Equals( classname, "info_player_start", StringComparison.OrdinalIgnoreCase ) )
+				continue;
+			if ( !entity.ContainsKey( "origin" ) )
+				continue;
+
+			var origin = ParseVector( entity.GetValueOrDefault( "origin" ) );
+			if ( !keep( origin ) )
+				continue;
+			if ( !seen.Add( (MathF.Round( origin.x, 1 ), MathF.Round( origin.y, 1 ), MathF.Round( origin.z, 1 )) ) )
+				continue;
+
+			var a = ParseVector( entity.GetValueOrDefault( "angles" ) );
+			new GameObject( true, entity.GetValueOrDefault( "targetname" ) ?? classname )
+			{
+				Parent = world,
+				WorldPosition = origin,
+				WorldRotation = new Angles( a.x, a.y, a.z ).ToRotation(),
+			}.AddComponent<SpawnPoint>();
+			count++;
+		}
+
+		if ( count > 0 )
+			return;
+
+		var fallback = models.Length > 0 && models[0] is { } worldModel
+			? worldModel.Bounds.Center + Vector3.Up * 128f
+			: Vector3.Up * 128f;
+		new GameObject( true, "spawn_fallback" ) { Parent = world, WorldPosition = fallback }.AddComponent<SpawnPoint>();
+	}
+
+	private static bool IsEntityTrue( string value ) =>
+		value is "1" || string.Equals( value, "true", StringComparison.OrdinalIgnoreCase );
+
+	private static bool TryParseScale( Dictionary<string, string> entity, out float scale )
+	{
+		if ( TryParseFloat( entity, "modelscale", out scale ) && scale > 0f )
+			return true;
+		return TryParseFloat( entity, "scale", out scale ) && scale > 0f;
+	}
+
+	private static bool TryParseFloat( Dictionary<string, string> entity, string key, out float value )
+	{
+		value = 0f;
+		return entity.TryGetValue( key, out var text )
+			&& float.TryParse( text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value )
+			&& float.IsFinite( value );
+	}
+
+	private static bool TryParseInt( Dictionary<string, string> entity, string key, out int value )
+	{
+		value = 0;
+		return entity.TryGetValue( key, out var text )
+			&& int.TryParse( text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value );
 	}
 }

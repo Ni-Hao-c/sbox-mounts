@@ -25,6 +25,7 @@ internal sealed partial class MdlFile
 	public bool IsRespawn => _header.Version == 53;
 	public (int Offset, int Size) EmbeddedVtx { get; private set; }
 	public (int Offset, int Size) EmbeddedVvd { get; private set; }
+	public (int Offset, int Size) EmbeddedVvc { get; private set; }
 	public (int Offset, int Size) EmbeddedPhy { get; private set; }
 
 	internal static int PeekVersion( Stream stream )
@@ -98,6 +99,7 @@ internal sealed partial class MdlFile
 		IlluminationAttachment = I( 0x188 );
 		EmbeddedVtx = (I( 0x1AC ), I( 0x1BC ));
 		EmbeddedVvd = (I( 0x1B0 ), I( 0x1C0 ));
+		EmbeddedVvc = (I( 0x1B4 ), I( 0x1C4 ));
 		EmbeddedPhy = (I( 0x1B8 ), I( 0x1C8 ));
 		return header;
 	}
