@@ -182,6 +182,17 @@ public sealed class Mount : SourceGameMount
 	private protected override IEnumerable<ContentSource> FindContent( InitializeContext context ) =>
 		context.GetFileSystem( AppId ) is { } fs ? FindContent( fs ) : null;
 
+	protected override void Shutdown()
+	{
+		if ( assets.IsValueCreated )
+			assets.Value?.ReleaseMapCache();
+		assets = new Lazy<RespawnAssets>( () => null );
+		miles = new Lazy<MilesBank>( () => null );
+		_stockpiles.Clear();
+		_english = null;
+		base.Shutdown();
+	}
+
 	internal IEnumerable<ContentSource> FindContent( BaseFileSystem fs )
 	{
 		assets = new Lazy<RespawnAssets>( () => new RespawnAssets( fs, "r2" ) );

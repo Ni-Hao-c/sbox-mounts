@@ -35,9 +35,10 @@ internal sealed class RespawnBsp
 		BinaryPrimitives.ReadInt32LittleEndian( _bsp.AsSpan( 16 + lump * 16 ) ),
 		BinaryPrimitives.ReadInt32LittleEndian( _bsp.AsSpan( 20 + lump * 16 ) ) );
 
-	public byte[] Lump( int lump )
+	public ReadOnlyMemory<byte> LumpMemory( int lump )
 	{
-		if ( _mount.TryOpenContentFile( $"{_path}.{lump:x4}.bsp_lump", out var stream ) )
+		var patchPath = $"{_path}.{lump:x4}.bsp_lump";
+		if ( _mount.TryOpenContentFile( patchPath, out var stream ) )
 		{
 			using ( stream )
 			{
@@ -47,20 +48,20 @@ internal sealed class RespawnBsp
 			}
 		}
 		var (offset, length) = LumpRange( lump );
-		return length <= 0 || offset < 0 || (long)offset + length > _bsp.Length ? [] : _bsp.AsSpan( offset, length ).ToArray();
+		return length <= 0 || offset < 0 || (long)offset + length > _bsp.Length ? ReadOnlyMemory<byte>.Empty : _bsp.AsMemory( offset, length );
 	}
 
 	public T[] Lump<T>( int lump ) where T : unmanaged
 	{
-		var bytes = Lump( lump );
+		var bytes = LumpMemory( lump ).Span;
 		// Whole records only, as the engine reads them.
 		var length = bytes.Length - bytes.Length % System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
-		return LumpReader<T>.ReadLump( bytes, 0, length );
+		return LumpReader<T>.ReadLump( bytes[..length] );
 	}
 
 	public IEnumerable<string> EntityText()
 	{
-		yield return Encoding.UTF8.GetString( Lump( Entities ) );
+		yield return Encoding.UTF8.GetString( LumpMemory( Entities ).Span );
 		var stem = _path[..^4];
 		foreach ( var suffix in new[] { "_env", "_fx", "_script", "_snd", "_spawn" } )
 			if ( _mount.TryOpenContentFile( $"{stem}{suffix}.ent", out var stream ) )
@@ -141,12 +142,12 @@ internal sealed class RespawnBsp
 	/// <summary>Each mesh's bounds (lump 0x51: centre, then half-extents, 32 bytes).</summary>
 	public BBox[] MeshBoxes()
 	{
-		var data = Lump( MeshBounds );
+		var data = LumpMemory( MeshBounds ).Span;
 		var boxes = new BBox[data.Length / 32];
 		for ( var i = 0; i < boxes.Length; i++ )
 		{
-			var centre = ReadVector3( data.AsSpan( i * 32 ) );
-			var extents = ReadVector3( data.AsSpan( i * 32 + 16 ) );
+			var centre = ReadVector3( data[(i * 32)..] );
+			var extents = ReadVector3( data[(i * 32 + 16)..] );
 			boxes[i] = new BBox( centre - extents, centre + extents );
 		}
 		return boxes;
@@ -154,28 +155,32 @@ internal sealed class RespawnBsp
 
 	public string[] TextureNames()
 	{
-		var strings = Lump( TexDataStrings );
+		var strings = LumpMemory( TexDataStrings );
 		var table = Lump<int>( TexDataTable );
-		return Lump<TexDataEntry>( TexData ).Select( entry =>
+		var entries = Lump<TexDataEntry>( TexData );
+		var span = strings.Span;
+		var result = new string[entries.Length];
+		for ( var i = 0; i < entries.Length; i++ )
 		{
-			var start = table[entry.NameIndex];
-			var end = Array.IndexOf( strings, (byte)0, start );
-			return Encoding.UTF8.GetString( strings, start, (end < 0 ? strings.Length : end) - start ).Replace( '\\', '/' ).ToLowerInvariant();
-		} ).ToArray();
+			var slice = span[table[entries[i].NameIndex]..];
+			var end = slice.IndexOf( (byte)0 );
+			result[i] = Encoding.UTF8.GetString( end < 0 ? slice : slice[..end] ).Replace( '\\', '/' ).ToLowerInvariant();
+		}
+		return result;
 	}
 
 	/// <summary>
 	/// Baked sky lightmap pages: headers (lump 0x53: type, width, height) and lump 0x62, which holds per page a colour
 	/// plane then a direction plane, both RGBA8 (the world shader's lightmapTexture0 and lightmapTexture1).
 	/// </summary>
-	public (int Width, int Height, byte[] Color, byte[] Direction)[] LightmapPages() => Pages( 0x62 );
+	public (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] LightmapPages() => Pages( 0x62 );
 
 	/// <summary>
 	/// The real-time-light lightmap (lump 0x69), laid out like the sky one: per page the texels' light IDs, a uint each
 	/// (a page index in the top byte, four 6-bit slots below it, 63 for empty; slots index lump 0x7A), then those four
 	/// lights' baked visibilities, RGBA8 (the world shader's lightmapTexture_RealTimeLightIDs and _RealTimeLightVisibilities).
 	/// </summary>
-	public (int Width, int Height, byte[] Color, byte[] Direction)[] RealTimeLightPages() => Pages( 0x69 );
+	public (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] RealTimeLightPages() => Pages( 0x69 );
 
 	/// <summary>World light indices for each real-time-light page's 63 slots (lump 0x7A, s_realTimeLightIDs).</summary>
 	public ushort[] RealTimeLightTable() => Lump<ushort>( 0x7A );
@@ -185,7 +190,7 @@ internal sealed class RespawnBsp
 	/// linear SH per colour, the dominant sky direction scaled by how much sky is seen, and sun visibility), then up to four
 	/// static lights (u8 weights at 32, int16 light slots at 36; see RespawnMapLoader.ProbeLightResolver).
 	/// </summary>
-	public byte[] LightProbes() => Lump( 0x65 );
+	public ReadOnlyMemory<byte> LightProbes() => LumpMemory( 0x65 );
 
 	/// <summary>
 	/// Light probe sample points (lump 0x68, 20 bytes): a position and the probe (lump 0x65) lighting it. Probes with the
@@ -193,10 +198,10 @@ internal sealed class RespawnBsp
 	/// </summary>
 	public (Vector3 Position, int Probe)[] LightProbeRefs()
 	{
-		var data = Lump( 0x68 );
+		var data = LumpMemory( 0x68 ).Span;
 		var refs = new (Vector3, int)[data.Length / 20];
 		for ( var i = 0; i < refs.Length; i++ )
-			refs[i] = (ReadVector3( data.AsSpan( i * 20 ) ), BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( i * 20 + 12 ) ));
+			refs[i] = (ReadVector3( data[(i * 20)..] ), BinaryPrimitives.ReadInt32LittleEndian( data[(i * 20 + 12)..] ));
 		return refs;
 	}
 
@@ -209,33 +214,32 @@ internal sealed class RespawnBsp
 
 	public WorldLight[] WorldLights()
 	{
-		var data = Lump( 0x36 );
+		var data = LumpMemory( 0x36 ).Span;
 		var lights = new WorldLight[data.Length / 112];
 		for ( var i = 0; i < lights.Length; i++ )
 		{
-			var start = i * 112;
-			var r = data.AsSpan( start, 112 );
-			float F( int offset ) => BinaryPrimitives.ReadSingleLittleEndian( data.AsSpan( start + offset ) );
+			var r = data.Slice( i * 112, 112 );
+			static float F( ReadOnlySpan<byte> row, int offset ) => BinaryPrimitives.ReadSingleLittleEndian( row[offset..] );
 			lights[i] = new WorldLight( ReadVector3( r ), ReadVector3( r[12..] ), ReadVector3( r[24..] ), BinaryPrimitives.ReadInt32LittleEndian( r[52..] ),
-				F( 60 ), F( 64 ), F( 68 ), F( 72 ), F( 80 ), F( 84 ), BinaryPrimitives.ReadInt32LittleEndian( r[88..] ) );
+				F( r, 60 ), F( r, 64 ), F( r, 68 ), F( r, 72 ), F( r, 80 ), F( r, 84 ), BinaryPrimitives.ReadInt32LittleEndian( r[88..] ) );
 		}
 		return lights;
 	}
 
-	private (int Width, int Height, byte[] Color, byte[] Direction)[] Pages( int lump )
+	private (int Width, int Height, ReadOnlyMemory<byte> Color, ReadOnlyMemory<byte> Direction)[] Pages( int lump )
 	{
-		var headers = Lump( 0x53 );
-		var data = Lump( lump );
-		var pages = new List<(int, int, byte[], byte[])>();
+		var headers = LumpMemory( 0x53 ).Span;
+		var data = LumpMemory( lump );
+		var pages = new List<(int, int, ReadOnlyMemory<byte>, ReadOnlyMemory<byte>)>();
 		var offset = 0;
 		for ( var i = 0; i + 8 <= headers.Length; i += 8 )
 		{
-			int width = BinaryPrimitives.ReadUInt16LittleEndian( headers.AsSpan( i + 4 ) );
-			int height = BinaryPrimitives.ReadUInt16LittleEndian( headers.AsSpan( i + 6 ) );
+			int width = BinaryPrimitives.ReadUInt16LittleEndian( headers[(i + 4)..] );
+			int height = BinaryPrimitives.ReadUInt16LittleEndian( headers[(i + 6)..] );
 			var plane = width * height * 4;
 			if ( offset + plane * 2 > data.Length )
 				break;
-			pages.Add( (width, height, data.AsSpan( offset, plane ).ToArray(), data.AsSpan( offset + plane, plane ).ToArray()) );
+			pages.Add( (width, height, data.Slice( offset, plane ), data.Slice( offset + plane, plane )) );
 			offset += plane * 2;
 		}
 		return pages.ToArray();
@@ -246,18 +250,18 @@ internal sealed class RespawnBsp
 	/// <summary>Static props from the "sprp" game lump (version 13: names, then three counts, then 64-byte props).</summary>
 	public (string[] Models, StaticProp[] Props) StaticProps()
 	{
-		var lump = Lump( GameLump );
+		var lump = LumpMemory( GameLump ).Span;
 		if ( lump.Length < 4 )
 			return ([], []);
 		var count = BinaryPrimitives.ReadInt32LittleEndian( lump );
 		var lumpOffset = LumpRange( GameLump ).Offset;
 		for ( var i = 0; i < count; i++ )
 		{
-			var entry = lump.AsSpan( 4 + i * 16 );
+			var entry = lump[(4 + i * 16)..];
 			if ( BinaryPrimitives.ReadUInt32LittleEndian( entry ) != 0x73707270 || BinaryPrimitives.ReadUInt16LittleEndian( entry[6..] ) != 13 )
 				continue;
 			// Game lump offsets are absolute positions in the .bsp, even when the lump comes from a .bsp_lump file.
-			var data = lump.AsSpan( BinaryPrimitives.ReadInt32LittleEndian( entry[8..] ) - lumpOffset, BinaryPrimitives.ReadInt32LittleEndian( entry[12..] ) );
+			var data = lump.Slice( BinaryPrimitives.ReadInt32LittleEndian( entry[8..] ) - lumpOffset, BinaryPrimitives.ReadInt32LittleEndian( entry[12..] ) );
 			var names = new string[BinaryPrimitives.ReadInt32LittleEndian( data )];
 			for ( var n = 0; n < names.Length; n++ )
 			{
@@ -295,6 +299,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
+	private readonly List<Material> _mapMaterials = [];
+	private readonly List<Texture> _mapTextures = [];
+	private BspProbeTextures _probeTextures;
 
 	private string MapName => System.IO.Path.GetFileNameWithoutExtension( path ).ToLowerInvariant();
 
@@ -379,59 +386,113 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 	protected override void BuildScene()
 	{
-		_models.Clear();
+		OnSceneUnloaded();
+		Mount.Assets?.SetPreferredMap( MapName );
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var (pakLoads, pakSeconds) = (RespawnAssets.PakLoads, RespawnAssets.PakSeconds);
-		var bsp = new RespawnBsp( Mount, path );
-		var entities = bsp.EntityText().SelectMany( RespawnBsp.ParseEntities ).ToList();
-		var meshBoxes = bsp.MeshBoxes();
-		var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
-		if ( skybox && sky is null )
-			return;
-		// The map leaves out the sky room, the skybox keeps only it.
-		bool Keep( Vector3 position ) => skybox == (sky is { } room && room.Bounds.Contains( position ));
-
-		var world = new GameObject( true, skybox ? "3d skybox content" : "worldspawn" );
-		if ( skybox )
-			world.Tags.Add( "skybox" );
-		var worldLights = bsp.WorldLights();
-		var skyColor = SkyColor( worldLights );
-		// The world lights as the shaders' records, for the lightmaps' real-time lights and the props' probe lights.
-		var lightData = worldLights.Length > 0 ? CreateWorldLightTexture( worldLights ) : null;
-		var models = BuildModels( bsp, skyColor, worldLights, lightData, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
-		var worldSeconds = timer.Elapsed.TotalSeconds;
-		if ( models.Length > 0 && models[0] is { } worldModel )
+		try
 		{
-			var geometry = new GameObject( true, "world" ) { Parent = world, IsStatic = true };
-			geometry.Tags.Add( "world" );
-			geometry.AddComponent<ModelRenderer>().Model = worldModel;
-			geometry.AddComponent<ModelCollider>().Model = worldModel;
-		}
+			var bsp = new RespawnBsp( Mount, path );
+			var entities = bsp.EntityText().SelectMany( RespawnBsp.ParseEntities ).ToList();
+			var meshBoxes = bsp.MeshBoxes();
+			var sky = FindSkyRoom( entities, meshBoxes, bsp.Lump<RespawnBsp.MeshEntry>( RespawnBsp.Meshes ) );
+			if ( skybox && sky is null )
+				return;
+			// The map leaves out the sky room, the skybox keeps only it.
+			bool Keep( Vector3 position ) => skybox == (sky is { } room && room.Bounds.Contains( position ));
 
-		BuildStaticProps( bsp, world, Keep );
-		var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
-		BuildEntities( entities, models, world, Keep );
+			var world = new GameObject( true, skybox ? "3d skybox content" : "worldspawn" );
+			if ( skybox )
+				world.Tags.Add( "skybox" );
+			var worldLights = bsp.WorldLights();
+			var skyColor = SkyColor( worldLights );
+			var models = BuildModels( bsp, skyColor, worldLights, mesh => mesh < meshBoxes.Length && Keep( meshBoxes[mesh].Center ) );
+			var worldSeconds = timer.Elapsed.TotalSeconds;
+			if ( models.Length > 0 && models[0] is { } worldModel )
+			{
+				var geometry = new GameObject( true, "world" ) { Parent = world, IsStatic = true };
+				geometry.Tags.Add( "world" );
+				geometry.AddComponent<ModelRenderer>().Model = worldModel;
+				geometry.AddComponent<ModelCollider>().Model = worldModel;
+			}
+			if ( !skybox )
+			{
+				BuildLightProbeVolumes( bsp, world, skyColor, worldLights, Keep );
+				BuildEnvironmentMaps( entities, world );
+			}
+			var staticProps = bsp.StaticProps();
+			// Release the raw BSP buffer before loading static prop models, RPaks and the 3D skybox scene.
+			bsp = null;
+
+			BuildStaticProps( staticProps, world, Keep );
+			var propSeconds = timer.Elapsed.TotalSeconds - worldSeconds;
+			BuildEntities( entities, models, world, Keep );
+			if ( !skybox )
+				BuildFog( entities, world );
+			if ( !skybox && sky is { } skyRoom )
+			{
+				var skyboxPath = $"mount://{Host.Ident}/{path}_skybox.scene";
+				var go = new GameObject( true, "3d skybox" )
+				{
+					Parent = world,
+					LocalPosition = -skyRoom.Origin * skyRoom.Scale,
+					LocalScale = new Vector3( skyRoom.Scale )
+				};
+				var component = go.AddComponent<Skybox3D>( false );
+				component.SkyboxScene = SceneFile.Load( skyboxPath ) ?? throw new InvalidOperationException( $"{path}: could not load skybox scene '{skyboxPath}'." );
+				component.Enabled = true;
+			}
+			Log.Info( $"{path}{(skybox ? " skybox" : "")}: built in {timer.Elapsed.TotalSeconds:0.0}s (world {worldSeconds:0.0}s, static props {propSeconds:0.0}s, "
+				+ $"{RespawnAssets.PakLoads - pakLoads} RPak loads taking {RespawnAssets.PakSeconds - pakSeconds:0.0}s)" );
+		}
+		finally
+		{
+			if ( !skybox )
+				Mount.Assets?.ReleaseMapCache();
+		}
+	}
+
+	protected override void OnSceneUnloaded()
+	{
+		// A live scene may still render probes or world models through these wrappers, so leave active ones to the GC.
+		if ( _probeTextures is not null && !LiveScenes.Any( scene => scene.GetComponentsInChildren<LightProbeVolume>( true ).Any( UsesProbeTextures ) ) )
+			_probeTextures.Dispose();
+		_probeTextures = null;
+
+		if ( !HasLiveModelReference() )
+		{
+			foreach ( var material in _mapMaterials )
+				material.ReleaseCopy();
+			foreach ( var texture in _mapTextures )
+				texture.Dispose();
+		}
+		_mapMaterials.Clear();
+		_mapTextures.Clear();
+		_models.Clear();
+
 		if ( !skybox )
 		{
-			BuildLightProbeVolumes( bsp, world, skyColor, worldLights, Keep );
-			BuildEnvironmentMaps( entities, world );
-			BuildFog( entities, world );
+			Mount.Assets?.ClearPreferredMap( MapName );
+			Mount.Assets?.ReleaseMapCache();
 		}
-		if ( !skybox && sky is { } skyRoom )
-		{
-			var skyboxPath = $"mount://{Host.Ident}/{path}_skybox.scene";
-			var go = new GameObject( true, "3d skybox" )
-			{
-				Parent = world,
-				LocalPosition = -skyRoom.Origin * skyRoom.Scale,
-				LocalScale = new Vector3( skyRoom.Scale )
-			};
-			var component = go.AddComponent<Skybox3D>( false );
-			component.SkyboxScene = SceneFile.Load( skyboxPath ) ?? throw new InvalidOperationException( $"{path}: could not load skybox scene '{skyboxPath}'." );
-			component.Enabled = true;
-		}
-		Log.Info( $"{path}{(skybox ? " skybox" : "")}: built in {timer.Elapsed.TotalSeconds:0.0}s (world {worldSeconds:0.0}s, static props {propSeconds:0.0}s, "
-			+ $"{RespawnAssets.PakLoads - pakLoads} RPak loads taking {RespawnAssets.PakSeconds - pakSeconds:0.0}s)" );
+	}
+
+	private bool HasLiveModelReference()
+	{
+		if ( _models.Count == 0 )
+			return false;
+		var models = _models.ToHashSet();
+		return LiveScenes.Any( scene => scene.GetComponentsInChildren<ModelRenderer>( true ).Any( r => r.Model is not null && models.Contains( r.Model ) ) );
+	}
+
+	private bool UsesProbeTextures( LightProbeVolume volume ) =>
+		_probeTextures.Contains( volume.Texture ) || _probeTextures.Contains( volume.IndicesTexture ) || _probeTextures.Contains( volume.ScalarsTexture );
+
+	private Texture TrackTexture( Texture texture )
+	{
+		if ( texture is not null )
+			_mapTextures.Add( texture );
+		return texture;
 	}
 
 	private static readonly Dictionary<uint, (int Lump, int Stride)> VertexLumps = new()
@@ -443,19 +504,21 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	};
 
 	/// <summary>Every BSP model; meshes grouped by material, tool textures left out.</summary>
-	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Texture worldLightData, Func<int, bool> includeMesh )
+	private Model[] BuildModels( RespawnBsp bsp, Vector3 skyColor, RespawnBsp.WorldLight[] worldLights, Func<int, bool> includeMesh )
 	{
 		var realTime = bsp.RealTimeLightPages();
 		var lightTable = bsp.RealTimeLightTable();
-		var lightData = realTime.Length > 0 && lightTable.Length > 0 ? worldLightData : null;
+		// Lazily create the world lights GPU texture only if at least one lightmap page actually uses realtime lights.
+		var lightData = worldLights.Length > 0 && realTime.Length > 0 && lightTable.Length > 0
+			? new Lazy<Texture>( () => TrackTexture( CreateWorldLightTexture( worldLights ) ) ) : null;
 		// Pages become textures when a mesh first uses one, so the skybox doesn't upload the whole map's.
 		var pages = bsp.LightmapPages();
 		var lightmaps = pages.Select( ( page, i ) => new Lazy<Lightmap>( () => new Lightmap(
-			CreateLightmapTexture( page.Width, page.Height, page.Color ),
-			CreateLightmapTexture( page.Width, page.Height, page.Direction ),
-			lightData is not null && i < realTime.Length ? CreateLightIdTexture( page.Width, page.Height, realTime[i].Color, lightTable, worldLights ) : null,
-			lightData is not null && i < realTime.Length ? CreateLightmapTexture( page.Width, page.Height, realTime[i].Direction ) : null,
-			lightData ) ) ).ToArray();
+			TrackTexture( CreateLightmapTexture( page.Width, page.Height, page.Color.Span ) ),
+			TrackTexture( CreateLightmapTexture( page.Width, page.Height, page.Direction.Span ) ),
+			lightData is not null && i < realTime.Length ? TrackTexture( CreateLightIdTexture( page.Width, page.Height, realTime[i].Color.Span, lightTable, worldLights ) ) : null,
+			lightData is not null && i < realTime.Length ? TrackTexture( CreateLightmapTexture( page.Width, page.Height, realTime[i].Direction.Span ) ) : null,
+			lightData is not null && i < realTime.Length ? lightData.Value : null ) ) ).ToArray();
 		var skyLight = new Color( skyColor.x, skyColor.y, skyColor.z );
 		var names = bsp.TextureNames();
 		var sorts = bsp.Lump<RespawnBsp.MaterialSortEntry>( RespawnBsp.MaterialSorts );
@@ -463,7 +526,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var indices = bsp.Lump<ushort>( RespawnBsp.MeshIndices );
 		var positions = bsp.Lump<Vector3>( RespawnBsp.Vertices );
 		var normals = bsp.Lump<Vector3>( RespawnBsp.Normals );
-		var vertexData = VertexLumps.ToDictionary( v => v.Key, v => bsp.Lump( v.Value.Lump ) );
+		var vertexData = VertexLumps.ToDictionary( v => v.Key, v => bsp.LumpMemory( v.Value.Lump ) );
 		var materials = new Dictionary<string, Material>();
 		var variants = new Dictionary<(string Name, int Lightmap), Material>();
 		var result = new List<Model>();
@@ -502,7 +565,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					var vertexKey = ((long)type << 32) | (uint)vertex;
 					if ( !group.Map.TryGetValue( vertexKey, out var mapped ) )
 					{
-						var record = data.AsSpan( vertex * stride );
+						var record = data.Span[(vertex * stride)..];
 						var position = positions[BinaryPrimitives.ReadInt32LittleEndian( record )];
 						var normal = normals[BinaryPrimitives.ReadInt32LittleEndian( record[4..] )];
 						var uv = RespawnBsp.ReadVector2( record[8..] );
@@ -583,11 +646,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( name.Contains( "light_blue", StringComparison.OrdinalIgnoreCase ) )
 			return source;
 		var material = source.CreateCopy( $"source1/{Host.Ident}/materials/{name}.vmat" );
+		_mapMaterials.Add( material );
 		material.Set( "g_vSourceColorTint", name.Contains( "red", StringComparison.OrdinalIgnoreCase ) ? new Vector3( 4.6f, 0.15f, 0.1f ) : new Vector3( 4.6f, 1.2f, 0.1f ) );
 		return material;
 	}
 
-	private static Texture CreateLightmapTexture( int width, int height, byte[] rgba ) => new Texture2DBuilder()
+	private static Texture CreateLightmapTexture( int width, int height, ReadOnlySpan<byte> rgba ) => new Texture2DBuilder()
 		.WithFormat( ImageFormat.RGBA8888 )
 		.WithSize( width, height )
 		.WithData( rgba )
@@ -600,9 +664,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// <summary>An RPak material lit by one baked lightmap page. VMT fallbacks keep dynamic lighting.</summary>
 	private Material CreateLightmappedMaterial( string name, int page, Lightmap lightmap, Color skyLight )
 	{
-		var material = Mount.Assets?.LoadMaterial( name, $"source1/{Host.Ident}/{path}/lightmap{page}/{RespawnAssets.NormalizeName( name )}.vmat" );
+		var normalized = RespawnAssets.NormalizeName( name );
+		var baseResourceName = $"source1/{Host.Ident}/materials/{normalized}.vmat";
+		var copyResourceName = $"source1/{Host.Ident}/{path}/lightmap{page}/{normalized}.vmat";
+		var material = Mount.Assets?.CreateMaterialCopy( name, baseResourceName, copyResourceName );
 		if ( material is null )
 			return null;
+		_mapMaterials.Add( material );
 		material.SetFeature( "F_LIGHTMAP", 1 );
 		material.Set( "g_tLightmapColor", lightmap.Color );
 		material.Set( "g_tLightmapDirection", lightmap.Direction );
@@ -663,12 +731,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// Stored as 16-bit channels (65535 none) so the shader reads them exactly; lights that aren't real-time ones (the sun,
 	/// sky ambient) are left out here, as the game's loop skips them.
 	/// </summary>
-	private static Texture CreateLightIdTexture( int width, int height, byte[] ids, ushort[] table, RespawnBsp.WorldLight[] lights )
+	private static Texture CreateLightIdTexture( int width, int height, ReadOnlySpan<byte> ids, ushort[] table, RespawnBsp.WorldLight[] lights )
 	{
 		var data = new byte[width * height * 8];
 		for ( var texel = 0; texel < width * height; texel++ )
 		{
-			var packed = BinaryPrimitives.ReadUInt32LittleEndian( ids.AsSpan( texel * 4 ) );
+			var packed = BinaryPrimitives.ReadUInt32LittleEndian( ids[(texel * 4)..] );
 			var page = (int)(packed >> 24);
 			for ( var slot = 0; slot < 4; slot++ )
 			{
@@ -720,9 +788,9 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	}
 
 	/// <summary>Static props, lit by the map's light probe volumes like everything else without lightmaps.</summary>
-	private void BuildStaticProps( RespawnBsp bsp, GameObject world, Func<Vector3, bool> keep )
+	private void BuildStaticProps( (string[] Models, RespawnBsp.StaticProp[] Props) staticProps, GameObject world, Func<Vector3, bool> keep )
 	{
-		var (names, props) = bsp.StaticProps();
+		var (names, props) = staticProps;
 		if ( props.Length == 0 )
 			return;
 		var parent = new GameObject( true, "static_props" ) { Parent = world, IsStatic = true };
@@ -851,7 +919,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		{
 			var classname = entity.GetValueOrDefault( "classname" ) ?? "";
 			var model = entity.GetValueOrDefault( "model" );
-			if ( string.IsNullOrEmpty( model ) || classname.StartsWith( "trigger_" ) || classname.StartsWith( "func_window_hint" )
+			var isIgnoredEntity = classname.StartsWith( "trigger_", StringComparison.OrdinalIgnoreCase )
+				|| classname.StartsWith( "func_window_hint", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase )
+				|| classname.StartsWith( "info_", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "script_ref", StringComparison.OrdinalIgnoreCase );
+			if ( string.IsNullOrEmpty( model ) || isIgnoredEntity
 				|| !keep( ParseVector( entity.GetValueOrDefault( "origin" ) ) ) )
 				continue;
 			// Spawners are templates the level's scripts spawn from as it plays; nothing stands there at load.
