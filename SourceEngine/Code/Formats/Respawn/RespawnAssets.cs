@@ -810,6 +810,17 @@ internal sealed partial class RespawnAssets
 		("_ao", "g_tOcclusion"), ("_cav", "g_tCavity"), ("_ilm", "g_tEmissive"), ("_opa", "g_tOpacity"),
 	];
 
+	private static bool IsWaterNormalTexture( string name ) =>
+		name.EndsWith( "_nml", StringComparison.OrdinalIgnoreCase )
+		|| name.EndsWith( "_nrm", StringComparison.OrdinalIgnoreCase )
+		|| name.EndsWith( "_nor", StringComparison.OrdinalIgnoreCase )
+		|| name.EndsWith( "_normal", StringComparison.OrdinalIgnoreCase );
+
+	private static bool IsWaterAuxiliaryTexture( string name ) =>
+		IsWaterNormalTexture( name )
+		|| Slots.Any( slot => name.EndsWith( slot.Suffix, StringComparison.OrdinalIgnoreCase ) )
+		|| name.EndsWith( "_dist", StringComparison.OrdinalIgnoreCase );
+
 	private static readonly string[] LiquidNameTokens = ["water", "puddle", "sludge", "pool", "river", "ocean", "canal", "stream"];
 
 	private string GetSurfaceProp( ulong material ) =>
@@ -859,7 +870,7 @@ internal sealed partial class RespawnAssets
 			if ( string.Equals( surfaceProp, "slime", StringComparison.OrdinalIgnoreCase ) )
 				_slimeMaterials[NormalizeName( name )] = true;
 			if ( IsLiquidWaterMaterial( name, surfaceProp, features, additive, alphaTest, hasOpacity ) )
-				return CreateWaterMaterial( guid, name, surfaceProp, resourceName, textures.Select( t => (t.Guid, t.Name) ).ToList(), features, translucent, doubleSided );
+				return CreateWaterMaterial( guid, name, surfaceProp, resourceName, textures, features, translucent, doubleSided );
 		}
 
 		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
@@ -938,7 +949,7 @@ internal sealed partial class RespawnAssets
 	}
 
 	private Material CreateWaterMaterial( ulong guid, string name, string surfaceProp, string resourceName,
-		IReadOnlyList<(ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
+		IReadOnlyList<(int HandleIndex, ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
 	{
 		var normalized = NormalizeName( name );
 		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
@@ -957,14 +968,15 @@ internal sealed partial class RespawnAssets
 		Texture tintTexture = null;
 		Texture normal1 = null;
 		Texture normal2 = null;
-		foreach ( var (index, (texture, textureName)) in textures.Index() )
+		foreach ( var (handleIndex, texture, textureName) in textures )
 		{
 			if ( tintTexture is null && (textureName.EndsWith( "_col", StringComparison.OrdinalIgnoreCase )
-				|| (index == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) ))) )
+				|| (handleIndex == 0 && !textures.Any( t => t.Name.EndsWith( "_col", StringComparison.OrdinalIgnoreCase ) )
+					&& !IsWaterAuxiliaryTexture( textureName ))) )
 			{
 				tintTexture = LoadTexture( texture );
 			}
-			else if ( textureName.EndsWith( "_nml", StringComparison.OrdinalIgnoreCase ) )
+			else if ( IsWaterNormalTexture( textureName ) )
 			{
 				if ( normal1 is null )
 					normal1 = LoadTexture( texture );

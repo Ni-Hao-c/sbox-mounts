@@ -829,6 +829,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		var normals = bsp.Lump<Vector3>( RespawnBsp.Normals );
 		var vertexData = VertexLumps.ToDictionary( v => v.Key, v => bsp.LumpMemory( v.Value.Lump ) );
 		var materials = new Dictionary<string, Material>();
+		var waterVertexColorMaterials = new Dictionary<string, Material>();
 		var variants = new Dictionary<(string Name, int Lightmap), Material>();
 		var result = new List<Model>();
 
@@ -868,6 +869,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				// Lit vertex types (flat, bump) carry RGBA8 vertex colour at +16 and lightmap coordinates at +20; unlit ones have none.
 				var lit = type is 0x000 or 0x200;
 				var isWater = Mount.Assets?.IsWaterMaterial( material ) == true;
+				if ( isWater && lit )
+				{
+					if ( !waterVertexColorMaterials.TryGetValue( name, out var waterVertexColorMaterial ) )
+						waterVertexColorMaterials[name] = waterVertexColorMaterial = CreateWorldWaterVertexColorMaterial( name ) ?? material;
+					material = waterVertexColorMaterial;
+				}
 				var lightmap = lit && !isWater && sort.Lightmap >= 0 && sort.Lightmap < lightmaps.Length ? sort.Lightmap : -1;
 				var key = (name, lightmap);
 				if ( !variants.TryGetValue( key, out var variant ) )
@@ -1101,6 +1108,20 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			return null;
 		_mapMaterials.Add( material );
 		material.SetFeature( "F_R2_VERTEX_COLOR", 1 );
+		return material;
+	}
+
+	/// <summary>Enables BSP COLOR0 alpha for world water without affecting prop meshes that lack COLOR0.</summary>
+	private Material CreateWorldWaterVertexColorMaterial( string name )
+	{
+		var normalized = RespawnAssets.NormalizeName( name );
+		var baseResourceName = $"source1/{Host.Ident}/materials/{normalized}.vmat";
+		var copyResourceName = $"source1/{Host.Ident}/{path}/world-water/{normalized}.vmat";
+		var material = Mount.Assets?.CreateMaterialCopy( name, baseResourceName, copyResourceName );
+		if ( material is null )
+			return null;
+		_mapMaterials.Add( material );
+		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 1 );
 		return material;
 	}
 
