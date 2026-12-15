@@ -219,10 +219,10 @@ float4 ShadeLightmapped( PixelInput i, Material m, float3 indirect )
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
 	m.ScreenPosition = i.vPositionSs;
 	m.GeometricNormal = i.vNormalWs.xyz;
-	#if ( S_RENDER_BACKFACES )
+	#if ( S_RENDER_BACKFACES ) || S_DOUBLE_SIDED
 		m.GeometricNormal *= i.face ? 1.0f : -1.0f;
 	#endif
-	#if !( S_RENDER_BACKFACES ) && !defined( SBOX_TURNS_BACK_FACES )
+	#if !( S_RENDER_BACKFACES ) && !S_DOUBLE_SIDED && !defined( SBOX_TURNS_BACK_FACES )
 		if ( !i.face )
 		{
 			m.GeometricNormal = -m.GeometricNormal;
@@ -318,12 +318,14 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 	float4 color = float4( 1.0, 1.0, 1.0, 1.0 );
 	bool colorSampled = false;
 	float opacity = g_vR2AlbedoTint.a;
+	// Match the forward pass's anisotropic sampler in S_MODE_DEPTH so alpha-tested
+	// foliage produces identical depth-prepass and color-pass clip masks (no sky speckles).
 	if ( g_flR2HasOpacity > 0.5 )
-		opacity *= Tex2DS( g_tOpacity, g_sAuxSampler, uv ).r;
+		opacity *= Tex2DS( g_tOpacity, g_sSampler, uv ).r;
 	if ( g_flUseColorAlpha > 0.5 )
 	{
 		#if S_MODE_DEPTH
-			opacity *= Tex2DS( g_tColor, g_sAuxSampler, uv ).a;
+			opacity *= Tex2DS( g_tColor, g_sSampler, uv ).a;
 		#else
 			color = Tex2DS( g_tColor, g_sSampler, uv );
 			colorSampled = true;
@@ -418,6 +420,10 @@ float g_flR2HasRealTimeLights < Default( 1.0 ); >;
 	{
 		m.Normal = normalize( i.vNormalWs );
 	}
+	#if S_DOUBLE_SIDED
+		if ( !i.face )
+			m.Normal = -m.Normal;
+	#endif
 	m.Roughness = saturate( 1.0 - gloss );
 	m.Metalness = metalness;
 	m.AmbientOcclusion = occlusion;
