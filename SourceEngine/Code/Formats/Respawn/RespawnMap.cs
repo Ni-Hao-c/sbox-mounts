@@ -344,6 +344,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
 	private readonly Dictionary<string, Model> _entityModels = new( StringComparer.OrdinalIgnoreCase );
+	private Texture _thumbnail;
+	private bool _thumbnailResolved;
 	private readonly Dictionary<string, uint> _modelContents = new( StringComparer.OrdinalIgnoreCase );
 	private readonly List<Material> _mapMaterials = [];
 	private readonly List<Texture> _mapTextures = [];
@@ -376,6 +378,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	/// </summary>
 	protected override Texture GetThumbnail()
 	{
+		if ( _thumbnailResolved )
+			return _thumbnail;
 		var name = MapName;
 		var image = name switch
 		{
@@ -385,9 +389,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			_ when name.StartsWith( "mp_" ) => $"loadscreens/{name}_lobby",
 			_ => MissionImage( name ),
 		};
-		return (image is null ? null : Mount.Assets?.LoadUiImage( image ))
+		var thumbnail = (image is null ? null : Mount.Assets?.LoadUiImage( image ))
 			?? (!name.StartsWith( "mp_" ) ? Mount.Assets?.LoadUiImage( $"loadscreens/{name}_lobby" ) : null)
 			?? Mount.Assets?.LoadLoadscreenTexture( name );
+		_thumbnail = thumbnail;
+		_thumbnailResolved = true;
+		return thumbnail;
 	}
 
 	private string MissionImage( string level )

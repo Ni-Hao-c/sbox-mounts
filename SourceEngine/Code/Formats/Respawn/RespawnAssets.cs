@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Sandbox.Engine.Settings;
 
 namespace Source1;
@@ -128,29 +129,63 @@ internal sealed partial class RespawnAssets
 				_assets.TryAdd( asset.Guid, (i, asset) );
 	}
 
+	/// <summary>Workers building the RPak index alongside the thread that asked for it.</summary>
+	private const int IndexHelpers = 7;
+
 	private RPakFile.Asset[][] BuildIndex()
 	{
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var indexed = new RPakFile.Asset[_paks.Count][];
-		for ( var i = 0; i < _paks.Count; i++ )
+		var warnings = new string[_paks.Count];
+		int next = -1;
+		int workers = Math.Min( _paks.Count, IndexHelpers );
+		Exception failure = null;
+		using var finished = new SemaphoreSlim( 0 );
+		int unfinished = workers;
+		void Work()
 		{
-			try
+			for ( int i; (i = Interlocked.Increment( ref next )) < _paks.Count; )
 			{
-				indexed[i] = new RPakFile( _fileSystem, _paks[i] ).Assets.Where( a => a.Type == Matl || a.Type == Txtr ).ToArray();
-			}
-			catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
-			{
-				Log.Warning( $"{_paks[i]}: RPak was not indexed: {e.Message}" );
-				indexed[i] = [];
+				try
+				{
+					indexed[i] = new RPakFile( _fileSystem, _paks[i] ).Assets.Where( a => a.Type == Matl || a.Type == Txtr ).ToArray();
+				}
+				catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException )
+				{
+					warnings[i] = $"{_paks[i]}: RPak was not indexed: {e.Message}";
+					indexed[i] = [];
+				}
+				catch ( Exception e )
+				{
+					Interlocked.CompareExchange( ref failure, e, null );
+				}
 			}
 		}
+		void FinishedWork()
+		{
+			Work();
+			if ( Interlocked.Decrement( ref unfinished ) == 0 )
+				finished.Release();
+		}
+		for ( var helper = workers - 1; helper > 0; helper-- )
+			_ = GameTask.RunInThreadAsync( FinishedWork );
+		if ( workers > 0 )
+		{
+			FinishedWork();
+			finished.Wait();
+		}
+		if ( failure is not null )
+			throw failure;
+		foreach ( var warning in warnings )
+			if ( warning is not null )
+				Log.Warning( warning );
 		Log.Info( $"Titanfall 2: indexed {_paks.Count} RPaks in {timer.Elapsed.TotalSeconds:0.0}s" );
 		WriteIndexCache( indexed );
 		return indexed;
 	}
 
 	private const int CacheVersion = 2;
-	private const string CachePath = "sbox-mounts/r2-rpak-index.bin";
+	private const string CacheKey = "source1:r2:rpak-index:v2";
 
 	private (string Path, long Length) Signature( string path ) => (Path.GetFileName( path ), _fileSystem.FileSize( path ));
 
@@ -158,9 +193,10 @@ internal sealed partial class RespawnAssets
 	{
 		try
 		{
-			if ( FileSystem.Data is not { } data || !data.FileExists( CachePath ) )
+			if ( !FileSystem.Cache.TryGet( CacheKey, out var bytes ) )
 				return null;
-			using var reader = new BinaryReader( data.OpenRead( CachePath ) );
+			using var stream = new MemoryStream( bytes, writable: false );
+			using var reader = new BinaryReader( stream );
 			if ( reader.ReadInt32() != CacheVersion || reader.ReadInt32() != _paks.Count )
 				return null;
 			var indexed = new RPakFile.Asset[_paks.Count][];
@@ -174,10 +210,12 @@ internal sealed partial class RespawnAssets
 						new RPakFile.PagePtr( reader.ReadInt32(), reader.ReadInt32() ), new RPakFile.PagePtr( reader.ReadInt32(), reader.ReadInt32() ),
 						reader.ReadInt64(), reader.ReadInt32() );
 			}
+			Log.Info( $"Titanfall 2: loaded RPak index cache for {_paks.Count} RPaks" );
 			return indexed;
 		}
-		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or ArgumentOutOfRangeException )
 		{
+			Log.Trace( $"RPak index cache was not read: {e.Message}" );
 			return null;
 		}
 	}
@@ -186,10 +224,8 @@ internal sealed partial class RespawnAssets
 	{
 		try
 		{
-			if ( FileSystem.Data is not { } data )
-				return;
-			data.CreateDirectory( "sbox-mounts" );
-			using ( var writer = new BinaryWriter( data.OpenWrite( CachePath ) ) )
+			using var memory = new MemoryStream();
+			using ( var writer = new BinaryWriter( memory, System.Text.Encoding.UTF8, leaveOpen: true ) )
 			{
 				writer.Write( CacheVersion );
 				writer.Write( _paks.Count );
@@ -213,6 +249,7 @@ internal sealed partial class RespawnAssets
 					}
 				}
 			}
+			FileSystem.Cache.Set( CacheKey, memory.ToArray() );
 		}
 		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
 		{
