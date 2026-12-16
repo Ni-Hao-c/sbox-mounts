@@ -6,10 +6,13 @@ namespace Source1;
 internal sealed partial class RespawnAssets
 {
 	/// <summary>
-	/// A VPK material the paks lack whose VMT is Respawn's layered UnlitTwoTexture ($addlayers), like the fake sky screen
-	/// on mp_coliseum's dome: each texture tinted by its $layercolorN and $layeralphaN, weighted by its fresnel ($fresnelN's
-	/// sharpness, and its strength facing the view and at grazing angles), and the two added. A cubemap $texture2 (the
-	/// dome's skies/skycube) is a sky, looked up along the view. Null for any other VMT.
+	/// A VPK UnlitTwoTexture material the paks lack. $addlayers VMTs are Respawn's layered materials (like the fake sky
+	/// screen on mp_coliseum's dome): layer 1 is $basetexture and layer 2 is $texture2, each tinted by its $layercolorN and
+	/// $layeralphaN, weighted by its fresnel ($fresnelN's sharpness, and its strength facing the view and at grazing
+	/// angles), and the two are added; a cubemap $texture2 (the dome's skies/skycube) is a sky, looked up along the view.
+	/// Other UnlitTwoTexture VMTs get a basic multiply of $basetexture and $texture2, tinted by $color and $color2. Null
+	/// for any other VMT, or for a non-$addlayers VMT using $alphatest, $vertexcolor, $vertexalpha, $ignorez or a Proxies
+	/// block, which the generic VMT loader handles instead.
 	/// </summary>
 	public Material LoadLayeredMaterial( string name, string resourceName, Func<string, Stream> open )
 	{
@@ -20,6 +23,11 @@ internal sealed partial class RespawnAssets
 			return null;
 		var p = new VmtParameters( vmt.Root.Values, name );
 		var addLayers = p.Boolean( "$addlayers" );
+		var hasUnsupportedParameter = p.Contains( "$alphatest" ) || p.Contains( "$vertexcolor" )
+			|| p.Contains( "$vertexalpha" ) || p.Contains( "$ignorez" );
+		var hasProxies = vmt.Root.GetBlock( "Proxies" ) is not null;
+		if ( !addLayers && (hasUnsupportedParameter || hasProxies) )
+			return null;
 		if ( TryGetCachedMaterial( resourceName, out var cached ) )
 			return cached;
 		var material = Material.Create( resourceName, "shaders/source1/r2_layers.shader", anonymous: false );
@@ -29,6 +37,11 @@ internal sealed partial class RespawnAssets
 		material.SetFeature( "F_TRANSLUCENT", translucent ? 1 : 0 );
 		material.SetFeature( "F_ADDITIVE", additive ? 1 : 0 );
 		material.SetFeature( "F_DOUBLE_SIDED", p.Boolean( "$nocull" ) ? 1 : 0 );
+		if ( translucent )
+		{
+			material.Attributes.Set( "translucent", 1 );
+			material.Attributes.Set( "DoNotCastShadows", 1 );
+		}
 		var colorTexture = LoadVpkTexture( p.String( "$basetexture" ), open, out _ );
 		material.Set( "g_tColor", colorTexture ?? Texture.White );
 		var secondTexture = LoadVpkTexture( p.String( "$texture2" ), open, out var cube );

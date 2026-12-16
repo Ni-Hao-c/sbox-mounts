@@ -1,4 +1,6 @@
 using System;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -8,8 +10,8 @@ partial class RespawnAssets
 {
 	// Retail pak indices, including common at slot zero, remain stable for shader sets, UI and the disk cache.
 	private readonly List<string> _modPaks = [];
-	private readonly List<int> _modUiPaks = [];
-	private readonly Dictionary<string, ulong> _modLoadscreenTextures = new( StringComparer.OrdinalIgnoreCase );
+	private volatile int[] _modUiPaks = [];
+	private readonly ConcurrentDictionary<string, ulong> _modLoadscreenTextures = new( StringComparer.OrdinalIgnoreCase );
 	private ModPakRule[] _modRules = [];
 	private (string Alias, string Target)[] _modAliases = [];
 	private readonly HashSet<string> _globalModRules = new( StringComparer.OrdinalIgnoreCase );
@@ -19,7 +21,11 @@ partial class RespawnAssets
 	private int _globalModPakCount;
 	private string _activeModMap;
 
-	private string PakPath( int index ) => index < _paks.Count ? _paks[index] : _modPaks[index - _paks.Count];
+	private string PakPath( int index )
+	{
+		lock ( _loadLock )
+			return index < _paks.Count ? _paks[index] : _modPaks[index - _paks.Count];
+	}
 
 	private string StarPakPath( int index, string headerPath )
 	{
@@ -70,7 +76,8 @@ partial class RespawnAssets
 	}
 
 	private static bool IsAlwaysLoadedRetailFamily( string family ) =>
-		family.Equals( "common", StringComparison.OrdinalIgnoreCase ) || family.Equals( "ui", StringComparison.OrdinalIgnoreCase );
+		family.Equals( "common", StringComparison.OrdinalIgnoreCase )
+		|| family.StartsWith( "ui", StringComparison.OrdinalIgnoreCase );
 
 	private HashSet<string> ResolveGlobalModPaks( HashSet<string> loaded )
 	{
@@ -99,32 +106,47 @@ partial class RespawnAssets
 
 	private void RefreshModPaksForMap( string mapName )
 	{
-		if ( string.Equals( _activeModMap, mapName, StringComparison.Ordinal ) )
-			return;
-		DeactivateMapModPaks();
-		if ( string.IsNullOrEmpty( mapName ) )
-			return;
-
-		var loaded = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-		for ( var pak = 0; pak < _paks.Count; pak++ )
+		lock ( _loadLock )
 		{
-			var family = _pakFamilies[pak];
-			if ( IsAlwaysLoadedRetailFamily( family ) || pak == _preferredPak || pak == _preferredCommonPak )
-				loaded.Add( family + ".rpak" );
-		}
-		foreach ( var path in _globalModRules )
-			loaded.Add( Path.GetFileName( path ) );
+			if ( string.Equals( _activeModMap, mapName, StringComparison.OrdinalIgnoreCase ) )
+				return;
+			DeactivateMapModPaks();
+			if ( string.IsNullOrEmpty( mapName ) )
+				return;
 
-		var mapActive = ResolveMapModPaks( mapName, loaded );
-		foreach ( var rule in _modRules.Where( r => mapActive.Contains( r.Path ) ) )
-			IndexModPak( rule, mapScoped: true );
-		_activeModMap = mapName;
+			var loaded = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+			for ( var pak = 0; pak < _paks.Count; pak++ )
+			{
+				var family = _pakFamilies[pak];
+				if ( IsAlwaysLoadedRetailFamily( family ) || pak == _preferredPak || pak == _preferredCommonPak )
+					loaded.Add( family + ".rpak" );
+			}
+			foreach ( var path in _globalModRules )
+				loaded.Add( Path.GetFileName( path ) );
+
+			var mapActive = ResolveMapModPaks( mapName, loaded );
+			var indexedAny = false;
+			foreach ( var rule in _modRules.Where( r => mapActive.Contains( r.Path ) ) )
+			{
+				if ( IndexModPak( rule, mapScoped: true ) )
+					indexedAny = true;
+			}
+			if ( indexedAny )
+			{
+				InvalidateMapModTextures( MapModTouchedAssets() );
+				ClearMaterialCaches();
+			}
+			_activeModMap = mapName;
+		}
 	}
 
 	private void DeactivateModPaksForMap( string mapName )
 	{
-		if ( string.Equals( _activeModMap, mapName, StringComparison.OrdinalIgnoreCase ) )
-			DeactivateMapModPaks();
+		lock ( _loadLock )
+		{
+			if ( string.Equals( _activeModMap, mapName, StringComparison.OrdinalIgnoreCase ) )
+				DeactivateMapModPaks();
+		}
 	}
 
 	private HashSet<string> ResolveMapModPaks( string mapName, HashSet<string> loaded )
@@ -166,42 +188,71 @@ partial class RespawnAssets
 		return changed;
 	}
 
+	private static readonly TimeSpan MapRegexTimeout = TimeSpan.FromMilliseconds( 250 );
+
 	private static bool MatchesMap( Regex pattern, string mapName )
 	{
-		var match = pattern.Match( mapName );
-		return match.Success && match.Index == 0 && match.Length == mapName.Length;
+		try
+		{
+			return pattern.IsMatch( mapName );
+		}
+		catch ( RegexMatchTimeoutException )
+		{
+			Log.Warning( $"Northstar RPak map regex '{pattern}' timed out matching map '{mapName}'; ignoring the rule." );
+			return false;
+		}
 	}
 
-	private void IndexModPak( ModPakRule rule, bool mapScoped )
+	private bool IndexModPak( ModPakRule rule, bool mapScoped )
 	{
-		var index = _paks.Count + _modPaks.Count;
-		RPakFile pak;
-		try { pak = new RPakFile( _fileSystem, rule.Path ); }
+		// Read everything from the pak before committing, so a read error leaves the active map and assets untouched.
+		var indexedAssets = new List<RPakFile.Asset>();
+		var loadscreens = new List<(string Name, ulong Guid)>();
+		var hasUiImages = false;
+		try
+		{
+			var pak = new RPakFile( _fileSystem, rule.Path );
+			foreach ( var asset in pak.Assets )
+			{
+				if ( asset.Type == Uimg )
+				{
+					hasUiImages = true;
+					continue;
+				}
+				if ( asset.Type != Matl && asset.Type != Txtr ) continue;
+				indexedAssets.Add( asset );
+				ReadModLoadscreenEntries( pak, asset, loadscreens );
+			}
+		}
 		catch ( Exception e ) when ( IsPakReadError( e ) )
 		{
 			Log.Warning( $"{rule.Path}: skipping unreadable Northstar RPak: {e.Message}" );
-			return;
+			return false;
 		}
-		_modPaks.Add( rule.Path );
-		var hasUiImages = false;
-		var addedLoadscreens = mapScoped ? new List<string>() : null;
-		foreach ( var asset in pak.Assets )
+
+		lock ( _loadLock )
 		{
-			if ( asset.Type == Uimg )
+			var index = _paks.Count + _modPaks.Count;
+			_modPaks.Add( rule.Path );
+			foreach ( var asset in indexedAssets )
 			{
-				hasUiImages = true;
-				continue;
+				if ( mapScoped )
+					AddMapModAsset( index, asset );
+				else
+					_assets.TryAdd( asset.Guid, (index, asset) );
 			}
-			if ( asset.Type != Matl && asset.Type != Txtr ) continue;
-			if ( mapScoped )
-				AddMapModAsset( index, asset );
-			else
-				_assets.TryAdd( asset.Guid, (index, asset) );
-			IndexModLoadscreen( pak, asset, addedLoadscreens );
+			var addedLoadscreens = mapScoped ? new List<string>() : null;
+			foreach ( var (name, guid) in loadscreens )
+			{
+				if ( _modLoadscreenTextures.TryAdd( name, guid ) )
+					addedLoadscreens?.Add( name );
+			}
+			if ( hasUiImages )
+				_modUiPaks = [.. _modUiPaks, index];
+			if ( addedLoadscreens is { Count: > 0 } )
+				_mapModLoadscreenOwners.Add( index, addedLoadscreens );
 		}
-		if ( hasUiImages ) _modUiPaks.Add( index );
-		if ( addedLoadscreens is { Count: > 0 } )
-			_mapModLoadscreenOwners.Add( index, addedLoadscreens );
+		return true;
 	}
 
 	private void AddMapModAsset( int index, RPakFile.Asset asset )
@@ -219,50 +270,98 @@ partial class RespawnAssets
 
 	private void DeactivateMapModPaks()
 	{
-		foreach ( var (guid, previous) in _mapModReplacedAssets )
-			_assets[guid] = previous;
-		_mapModReplacedAssets.Clear();
-		foreach ( var guid in _mapModAddedAssets )
-			_assets.TryRemove( guid, out _ );
-		_mapModAddedAssets.Clear();
-		foreach ( var names in _mapModLoadscreenOwners.Values )
+		lock ( _loadLock )
 		{
-			foreach ( var name in names )
-				_modLoadscreenTextures.Remove( name );
-		}
-		_mapModLoadscreenOwners.Clear();
-
-		var tailPakIndex = _paks.Count + _globalModPakCount;
-		_modUiPaks.RemoveAll( index => index >= tailPakIndex );
-		for ( var offset = _globalModPakCount; offset < _modPaks.Count; offset++ )
-			ForgetModPak( _paks.Count + offset );
-		if ( _modPaks.Count > _globalModPakCount )
-			_modPaks.RemoveRange( _globalModPakCount, _modPaks.Count - _globalModPakCount );
-		_activeModMap = null;
-	}
-
-	private void ForgetModPak( int index )
-	{
-		_extracted.TryRemove( index, out _ );
-		_weakMips.TryRemove( index, out _ );
-		lock ( _mipCacheLock )
-		{
-			if ( _strongMips.Remove( index, out var entry ) )
+			var touched = MapModTouchedAssets();
+			var hadMapMods = _modPaks.Count > _globalModPakCount || touched.Count > 0;
+			foreach ( var (guid, previous) in _mapModReplacedAssets )
+				_assets[guid] = previous;
+			_mapModReplacedAssets.Clear();
+			foreach ( var guid in _mapModAddedAssets )
+				_assets.TryRemove( guid, out _ );
+			_mapModAddedAssets.Clear();
+			foreach ( var names in _mapModLoadscreenOwners.Values )
 			{
-				_mipLru.Remove( entry.Node );
-				_strongMipBytes -= entry.Mips.Bytes;
+				foreach ( var name in names )
+					_modLoadscreenTextures.TryRemove( name, out _ );
+			}
+			_mapModLoadscreenOwners.Clear();
+
+			var tailPakIndex = _paks.Count + _globalModPakCount;
+			_modUiPaks = _modUiPaks.Where( index => index < tailPakIndex ).ToArray();
+			for ( var offset = _globalModPakCount; offset < _modPaks.Count; offset++ )
+				ForgetModPak( _paks.Count + offset );
+			if ( _modPaks.Count > _globalModPakCount )
+				_modPaks.RemoveRange( _globalModPakCount, _modPaks.Count - _globalModPakCount );
+			_activeModMap = null;
+
+			if ( hadMapMods )
+			{
+				InvalidateMapModTextures( touched );
+				ClearMaterialCaches();
 			}
 		}
 	}
 
-	private void IndexModLoadscreen( RPakFile pak, RPakFile.Asset asset, List<string> added )
+	private HashSet<ulong> MapModTouchedAssets()
+	{
+		var touched = new HashSet<ulong>( _mapModReplacedAssets.Keys );
+		touched.UnionWith( _mapModAddedAssets );
+		return touched;
+	}
+
+	private void InvalidateMapModTextures( HashSet<ulong> touched )
+	{
+		if ( touched.Count == 0 )
+			return;
+		foreach ( var guid in touched )
+			_commonTextures.TryRemove( guid, out _ );
+		lock ( _weakTextureCacheLock )
+		{
+			foreach ( var guid in touched )
+				_weakTextures.TryRemove( guid, out _ );
+		}
+		foreach ( var key in _missingTextures.Keys )
+		{
+			if ( touched.Contains( key.Guid ) )
+				_missingTextures.TryRemove( key, out _ );
+		}
+	}
+
+	private void ClearMaterialCaches()
+	{
+		_commonMaterials.Clear();
+		_weakMaterials.Clear();
+		_effectCards.Clear();
+		_waterMaterials.Clear();
+		_vcolaWaterMaterials.Clear();
+		_slimeMaterials.Clear();
+	}
+
+	private void ForgetModPak( int index )
+	{
+		lock ( _loadLock )
+		{
+			_extracted.TryRemove( index, out _ );
+			_weakMips.TryRemove( index, out _ );
+			lock ( _mipCacheLock )
+			{
+				if ( _strongMips.Remove( index, out var entry ) )
+				{
+					_mipLru.Remove( entry.Node );
+					_strongMipBytes -= entry.Mips.Bytes;
+				}
+			}
+		}
+	}
+
+	private static void ReadModLoadscreenEntries( RPakFile pak, RPakFile.Asset asset, List<(string Name, ulong Guid)> entries )
 	{
 		if ( asset.Type == Txtr && asset.HeaderSize >= TextureHeaderSize )
 		{
 			var name = pak.ReadString( pak.ReadPointer( asset.Header, 8 ) );
-			if ( name is not null && name.StartsWith( "loadscreens/", StringComparison.OrdinalIgnoreCase )
-				&& _modLoadscreenTextures.TryAdd( name, asset.Guid ) )
-				added?.Add( name );
+			if ( name is not null && name.StartsWith( "loadscreens/", StringComparison.OrdinalIgnoreCase ) )
+				entries.Add( (name, asset.Guid) );
 			return;
 		}
 		if ( asset.Type != Matl || asset.HeaderSize < MaterialHeaderSize ) return;
@@ -275,10 +374,9 @@ partial class RespawnAssets
 		var bytes = pak.Read( handles, count * 8 );
 		for ( var i = 0; i < count; i++ )
 		{
-			var texture = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian( bytes[(i * 8)..] );
+			var texture = BinaryPrimitives.ReadUInt64LittleEndian( bytes[(i * 8)..] );
 			if ( texture == 0 ) continue;
-			if ( _modLoadscreenTextures.TryAdd( materialName, texture ) )
-				added?.Add( materialName );
+			entries.Add( (materialName, texture) );
 			return;
 		}
 	}
@@ -346,7 +444,10 @@ partial class RespawnAssets
 					if ( string.IsNullOrWhiteSpace( pattern ) )
 						throw new InvalidDataException( $"{manifest}: expected a map regex string for '{section.Name}'." );
 					Regex mapPattern;
-					try { mapPattern = new Regex( pattern, RegexOptions.CultureInvariant ); }
+					try
+					{
+						mapPattern = new Regex( $@"\A(?:{pattern})\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, MapRegexTimeout );
+					}
 					catch ( ArgumentException e )
 					{
 						throw new InvalidDataException( $"{manifest}: invalid map regex '{pattern}' for '{section.Name}': {e.Message}", e );

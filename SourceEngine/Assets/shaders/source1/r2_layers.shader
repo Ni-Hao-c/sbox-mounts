@@ -33,23 +33,37 @@ struct PixelInput
 #endif
 
 #if ( PROGRAM == VFX_PROGRAM_PS )
-#include "sbox/pixel.slangh"
-
+// Declare translucent/additive combos before pixel.slangh so its pass metadata sees them.
 StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 StaticCombo( S_ADDITIVE, F_ADDITIVE, Sys( ALL ) );
+#define DEPTH_STATE_ALREADY_SET
+#define BLEND_MODE_ALREADY_SET
+#include "sbox/pixel.slangh"
+
 StaticCombo( S_DOUBLE_SIDED, F_DOUBLE_SIDED, Sys( ALL ) );
 StaticCombo( S_TEXTURE2_CUBE, F_TEXTURE2_CUBE, Sys( ALL ) );
 
+#if S_TRANSLUCENT || S_ADDITIVE
+	BoolAttribute( DoNotCastShadows, true );
+#endif
+#if S_ADDITIVE && !S_TRANSLUCENT
+	BoolAttribute( translucent, true );
+#endif
+
+RenderState( DepthEnable, true );
+RenderState( DepthFunc, GREATER_EQUAL );
 #if S_ADDITIVE
+	RenderState( DepthWriteEnable, false );
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, ONE );
-	RenderState( DepthWriteEnable, false );
 #elif S_TRANSLUCENT
+	RenderState( DepthWriteEnable, false );
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, INV_SRC_ALPHA );
-	RenderState( DepthWriteEnable, false );
+#else
+	RenderState( DepthWriteEnable, true );
 #endif
 
 #if S_DOUBLE_SIDED
@@ -99,13 +113,13 @@ float Fresnel( float3 fresnel, float facing )
 			? layer1.rgb * layer2.rgb * g_vLayer1Color
 			: layer1.rgb * g_vLayer1Color * Fresnel( g_vLayer1Fresnel, facing )
 				+ layer2.rgb * g_vLayer2Color * Fresnel( g_vLayer2Fresnel, facing );
+		bool additiveLayers = S_ADDITIVE || ( !multiplyLayers && S_TRANSLUCENT );
 		if ( g_bFogEnabled )
 		{
-			#if S_ADDITIVE
+			if ( additiveLayers )
 				color *= Fog::Transmittance( world, i.vPositionSs.xy );
-			#else
+			else
 				color = Fog::Apply( world, i.vPositionSs.xy, color );
-			#endif
 		}
 		if ( multiplyLayers )
 		{

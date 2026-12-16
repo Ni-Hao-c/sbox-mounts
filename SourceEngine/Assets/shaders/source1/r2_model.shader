@@ -8,7 +8,9 @@ public struct R2VertexPaint
 	public float4 Color : COLOR0;
 }
 
-[VertexLayout( VertexLayout.Standard ), Stream( Stream.Color ), Stream( Stream.SecondaryUv ), ShaderFlag( "NeedsLightProbe" )]
+[VertexLayout( VertexLayout.Standard ), Stream( Stream.Color ), Stream( Stream.SecondaryUv ), ShaderFlag( "NeedsLightProbe" ),
+	ShaderFlagOf( "translucent", "Translucent || Additive || R2Hidden" ),
+	ShaderFlagOf( "DoNotCastShadows", "Translucent || Additive || R2Hidden" )]
 public struct R2Model : ISurface
 {
 	typealias Varyings = R2VertexPaint;
@@ -263,6 +265,11 @@ public struct R2Model : ISurface
 		o.Opacity = opacity;
 		o.AlphaTestReference = R2AlphaReference;
 
+		// SurfaceAlphaTest always discards below 1/255; clip first so cut-out pixels skip PBR, lightmap and lighting.
+		// g_nMSAASampleCount isn't visible in surface modules, so MSAA passes keep their A2C edges for the engine's test.
+		if ( AlphaTest )
+			clip( opacity - 1.0 / 255.0 );
+
 		if ( ( Translucent || Additive ) && ( R2HasEmissive < 0.5 || R2EmissiveTint.w > 0.5 ) )
 			clip( opacity - 0.0001 );
 
@@ -292,7 +299,10 @@ public struct R2Model : ISurface
 			if ( g_vR2FogDensity.w > 0.0 )
 				addColor = R2ApplyHeightFog( addColor, i.Position, i.Camera, true );
 			else if ( lighting.FogEnabled() )
-				addColor = lighting.Fog( addColor ) - lighting.Fog( 0 );
+			{
+				float3 fogZero = lighting.VolumetricFog( lighting.Fog( 0 ) );
+				addColor = lighting.VolumetricFog( lighting.Fog( addColor ) ) - fogZero;
+			}
 			return float4( addColor, 1.0 );
 		}
 
@@ -307,7 +317,7 @@ public struct R2Model : ISurface
 			if ( g_vR2FogDensity.w > 0.0 )
 				unlit = R2ApplyHeightFog( unlit, i.Position, i.Camera, false );
 			else if ( lighting.FogEnabled() )
-				unlit = lighting.Fog( unlit );
+				unlit = lighting.VolumetricFog( lighting.Fog( unlit ) );
 			if ( Translucent )
 				return float4( unlit * opacity + emissive * emissiveAlpha, opacity );
 			return float4( unlit + emissive, 1.0 );
@@ -345,6 +355,7 @@ public struct R2Model : ISurface
 		o.Emission = emissive;
 
 		float3 indirect = 0;
+		float3 realTimeDiffuse = 0;
 		if ( Lightmap )
 		{
 			float4 baked = i.Sample( LightmapColor, i.Uv2, LightmapSampler );
@@ -352,7 +363,7 @@ public struct R2Model : ISurface
 			indirect = ( baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( o.Normal, normalize( i.Normal ) ) )
 				+ SkyLightColor * SkyVisibility( o.Normal, direction ) ) * LightmapScale;
 			if ( R2HasRealTimeLights > 0.5 )
-				o.Emission += o.Albedo * RealTimeLights( i, o.Normal, i.Uv2 ) * LightmapScale;
+				realTimeDiffuse = RealTimeLights( i, o.Normal, i.Uv2 ) * LightmapScale;
 		}
 
 		if ( !AlphaTest )
@@ -363,7 +374,7 @@ public struct R2Model : ISurface
 		float3 indirectDiffuse = Lightmap ? indirect : light.IndirectDiffuse;
 		float3 directDiffuse = light.Diffuse * lerp( 1.0, light.DiffuseOcclusion, light.DirectDiffuseOcclusion );
 		// ISurface lighting applies the metalness energy split in DiffuseColor; multiplying by raw albedo over-brightens metals.
-		float3 diffuse = ( directDiffuse + indirectDiffuse * light.DiffuseOcclusion ) * light.DiffuseColor;
+		float3 diffuse = ( directDiffuse + indirectDiffuse * light.DiffuseOcclusion + realTimeDiffuse ) * light.DiffuseColor;
 		float3 spec = ( light.Specular * lerp( 1.0, light.SpecularOcclusion, light.DirectSpecularOcclusion )
 			+ light.IndirectSpecular * light.SpecularOcclusion ) * cavity;
 
@@ -380,10 +391,10 @@ public struct R2Model : ISurface
 			}
 			else if ( lighting.FogEnabled() )
 			{
-				float3 fogZero = lighting.Fog( 0 );
-				diffuse = lighting.Fog( diffuse ) * opacity;
-				emitted = lighting.Fog( emitted ) - fogZero;
-				spec = lighting.Fog( spec ) - fogZero;
+				float3 fogZero = lighting.VolumetricFog( lighting.Fog( 0 ) );
+				diffuse = lighting.VolumetricFog( lighting.Fog( diffuse ) ) * opacity;
+				emitted = lighting.VolumetricFog( lighting.Fog( emitted ) ) - fogZero;
+				spec = lighting.VolumetricFog( lighting.Fog( spec ) ) - fogZero;
 			}
 			else
 			{
@@ -396,7 +407,7 @@ public struct R2Model : ISurface
 		if ( g_vR2FogDensity.w > 0.0 )
 			finalColor = R2ApplyHeightFog( finalColor, i.Position, i.Camera, false );
 		else if ( lighting.FogEnabled() )
-			finalColor = lighting.Fog( finalColor );
+			finalColor = lighting.VolumetricFog( lighting.Fog( finalColor ) );
 		return float4( finalColor, opacity );
 	}
 }

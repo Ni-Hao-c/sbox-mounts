@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Source1.R2;
@@ -209,16 +210,16 @@ internal static class MilesPlayer
 			get
 			{
 				if ( Stopped ) return false;
-				if ( _pending > 0 ) return true;
+				if ( Interlocked.CompareExchange( ref _pending, 0, 0 ) > 0 ) return true;
 				foreach ( var voice in this )
 					if ( voice.Handle.IsValid() && !voice.Handle.Finished ) return true;
 				return false;
 			}
 		}
 
-		internal void AddPending() => _pending++;
+		internal void AddPending() => Interlocked.Increment( ref _pending );
 
-		internal void CompletePending() => _pending--;
+		internal void CompletePending() => Interlocked.Decrement( ref _pending );
 
 		public void Stop( float fade = 0.05f )
 		{
@@ -469,15 +470,18 @@ internal static class MilesPlayer
 				continue;
 			}
 			var decoding = Decode( bank, source );
-			if ( decoding is { IsCompletedSuccessfully: true, Result: { Frames: > 0 } pcm } )
+			if ( decoding.IsCompleted )
 			{
-				RemoveStagedPcm( source );
-				var (file, duration) = CreateAndCacheFile( key, pcm );
-				Start( layer, source, file, duration );
+				if ( decoding is { IsCompletedSuccessfully: true, Result: { Frames: > 0 } pcm } )
+				{
+					RemoveStagedPcm( source );
+					var (file, duration) = CreateAndCacheFile( key, pcm );
+					Start( layer, source, file, duration );
+				}
 			}
 			// Its audio still decoding on the worker, as for an event's first play, it starts once that's in if it's soon: a line said
 			// once in a while (a titan's embark) would otherwise never be heard the first time.
-			else if ( !decoding.IsCompleted )
+			else
 			{
 				voices.AddPending();
 				Late( decoding, layer, source, key );
@@ -499,6 +503,10 @@ internal static class MilesPlayer
 						(file, duration) = CreateAndCacheFile( key, pcm );
 					Start( layer, source, file, duration );
 				}
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"MilesSound: late play failed for '{source}': {e.Message}" );
 			}
 			finally
 			{

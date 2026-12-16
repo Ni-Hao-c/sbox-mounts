@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using Sandbox.Rendering;
 using Sandbox.Volumes;
 
@@ -231,6 +232,8 @@ partial class RespawnMapLoader
 		sky.Enabled = true;
 	}
 
+	private static readonly ConcurrentDictionary<string, Texture> FallbackSkyTextures = new();
+
 	private Material LoadSkyMaterial()
 	{
 		const string SkyTexturePath = "materials/skies/skycube.vtf";
@@ -249,13 +252,21 @@ partial class RespawnMapLoader
 			}
 		}
 
-		if ( texture is null && Host.TryOpenContentFile( SkyTexturePath, out var stream ) )
+		if ( texture is null )
 		{
-			using ( stream )
+			if ( !FallbackSkyTextures.TryGetValue( Host.Ident, out texture ) || texture is not { IsValid: true, IsError: false } )
 			{
-				var bytes = new byte[stream.Length];
-				stream.ReadExactly( bytes );
-				texture = TrackTexture( ReadFirstCubemapVtf( bytes, $"source1/{Host.Ident}/skies/skycube.vtex" ) );
+				if ( Host.TryOpenContentFile( SkyTexturePath, out var stream ) )
+				{
+					using ( stream )
+					{
+						var bytes = new byte[stream.Length];
+						stream.ReadExactly( bytes );
+						texture = ReadFirstCubemapVtf( bytes, $"source1/{Host.Ident}/skies/skycube.vtex" );
+					}
+					if ( texture is { IsValid: true, IsError: false } )
+						FallbackSkyTextures[Host.Ident] = texture;
+				}
 			}
 		}
 

@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Source1;
 
@@ -23,6 +24,18 @@ partial class RespawnMapLoader
 	private static bool HasActiveCollisionGroup( uint contents ) =>
 		MapClipRules.Classify( contents ) != MapClipRules.Channels.None
 		|| (contents & (BspContents.TitanClip | BspContents.FluidMask)) != 0;
+
+	private static bool HasUsableInlineCollision( IReadOnlyDictionary<int, IReadOnlyDictionary<uint, RespawnWorldCollision.Group>> inlineCollision, int modelIndex )
+	{
+		if ( inlineCollision is null || !inlineCollision.TryGetValue( modelIndex, out var groups ) )
+			return false;
+		foreach ( var (contents, group) in groups )
+		{
+			if ( contents != 0 && HasActiveCollisionGroup( contents ) && (group.BrushHulls.Count > 0 || group.TricollTriangles.Count > 0) )
+				return true;
+		}
+		return false;
+	}
 
 	private void BuildWorldCollision( RespawnBsp bsp, GameObject world, RespawnWorldCollision.Map collision )
 	{
@@ -49,7 +62,8 @@ partial class RespawnMapLoader
 			var entries = new List<InlineCollision>();
 			foreach ( var (contents, group) in groups )
 			{
-				if ( contents == 0 || group.BrushHulls.Count == 0 && group.TricollTriangles.Count == 0 ) continue;
+				if ( contents == 0 || !HasActiveCollisionGroup( contents ) ) continue;
+				if ( group.BrushHulls.Count == 0 && group.TricollTriangles.Count == 0 ) continue;
 				var resourceName = $"source1/{Host.Ident}/{path}/brush_{modelIndex}_cm_{contents:x8}.vphys";
 				var built = CreateCollisionPhysics( resourceName, contents, group, ResolveTexDataSurface );
 				_worldPhysics.Add( built.Physics );
@@ -80,7 +94,7 @@ partial class RespawnMapLoader
 			var collider = child.AddComponent<PhysicsCollider>();
 			collider.Static = isStatic;
 			collider.Physics = entry.Physics;
-			ClassifyCollision( child, collider, entry.Contents, MapClipRules.Classify( entry.Contents ), entry.FluidSurface, entry.IsSlime );
+			ClassifyCollision( child, collider, entry.Contents, MapClipRules.Classify( entry.Contents ), entry.FluidSurface, entry.IsSlime, isWorld: false );
 			child.Enabled = true;
 		}
 	}
@@ -229,14 +243,15 @@ partial class RespawnMapLoader
 	}
 
 	private void ClassifyCollision( GameObject child, PhysicsCollider collider, uint contents,
-		MapClipRules.Channels channels, Surface fluidSurface, bool isSlime )
+		MapClipRules.Channels channels, Surface fluidSurface, bool isSlime, bool isWorld = true )
 	{
 		AddRespawnTags( child, contents );
 		var isTitanClip = (contents & BspContents.TitanClip) != 0;
 
 		if ( channels == MapClipRules.AllChannels )
 		{
-			child.Tags.Add( "world" );
+			if ( isWorld )
+				child.Tags.Add( "world" );
 			if ( BspFile.IsWindowOnly( (int)contents ) ) child.Tags.Add( "source1_window" );
 			return;
 		}
@@ -323,8 +338,11 @@ partial class RespawnMapLoader
 			}
 		}
 
+		private static int _collisionGeneration;
 		private readonly Dictionary<PropCollisionChunkKey, Chunk> _chunks = [];
 		private readonly Dictionary<string, Surface> _surfaces = new( StringComparer.OrdinalIgnoreCase );
+
+		private static bool IsFinite( Vector3 v ) => float.IsFinite( v.x ) && float.IsFinite( v.y ) && float.IsFinite( v.z );
 
 		private Surface ResolveSurface( string surfaceProp )
 		{
@@ -334,38 +352,57 @@ partial class RespawnMapLoader
 			return surface;
 		}
 
-		public void Add( PhyFile.Solid solid, Transform transform, uint contents )
+		public bool Add( PhyFile.Solid solid, Transform transform, uint contents )
 		{
-			if ( solid.Convexes.Count == 0 )
-				return;
-			var key = new PropCollisionChunkKey(
-				(int)MathF.Floor( transform.Position.x / StaticPropCollisionChunkSize ),
-				(int)MathF.Floor( transform.Position.y / StaticPropCollisionChunkSize ),
-				contents );
-			if ( !_chunks.TryGetValue( key, out var chunk ) )
-				_chunks[key] = chunk = new Chunk();
+			if ( solid.Convexes.Count == 0 || !IsFinite( transform.Position )
+				|| !float.IsFinite( transform.Scale.x ) || transform.Scale.x <= 0f )
+				return false;
 
-			var body = chunk.GetBody( ResolveSurface( solid.SurfaceProperty ) );
+			Chunk chunk = null;
+			PhysicsBodyBuilder body = null;
 			foreach ( var convex in solid.Convexes )
 			{
 				if ( convex.Length < 4 )
 					continue;
 				var worldVertices = new Vector3[convex.Length];
+				var finite = true;
 				for ( var v = 0; v < convex.Length; v++ )
-					worldVertices[v] = transform.PointToWorld( convex[v] );
+				{
+					var world = transform.PointToWorld( convex[v] );
+					if ( !IsFinite( world ) )
+					{
+						finite = false;
+						break;
+					}
+					worldVertices[v] = world;
+				}
+				if ( !finite )
+					continue;
+				if ( chunk is null )
+				{
+					var key = new PropCollisionChunkKey(
+						(int)MathF.Floor( transform.Position.x / StaticPropCollisionChunkSize ),
+						(int)MathF.Floor( transform.Position.y / StaticPropCollisionChunkSize ),
+						contents );
+					if ( !_chunks.TryGetValue( key, out chunk ) )
+						_chunks[key] = chunk = new Chunk();
+					body = chunk.GetBody( ResolveSurface( solid.SurfaceProperty ) );
+				}
 				AddBrushHull( body, worldVertices );
 				chunk.HullCount++;
 			}
+			return chunk is not null;
 		}
 
 		public void Build( GameObject world, GameObject parent )
 		{
+			var generation = Interlocked.Increment( ref _collisionGeneration );
 			var chunkIndex = 0;
 			foreach ( var (key, chunk) in _chunks )
 			{
 				if ( chunk.HullCount == 0 || chunk.Bodies.Count == 0 )
 					continue;
-				var resourceName = $"source1/{loader.Host.Ident}/{loader.MapPath}/static_prop_col_{chunkIndex++}_{key.Contents:x8}.vphys";
+				var resourceName = $"source1/{loader.Host.Ident}/{loader.MapPath}/static_prop_col_{generation}_{chunkIndex++}_{key.Contents:x8}.vphys";
 				var physics = PhysicsGroupDescription.Create( resourceName, [.. chunk.Bodies.Values], chunk.Surfaces );
 				loader._worldPhysics.Add( physics );
 

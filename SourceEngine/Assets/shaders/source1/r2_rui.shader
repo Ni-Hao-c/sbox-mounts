@@ -1,7 +1,9 @@
 // Titanfall 2 diegetic weapon RUI screen overlay (AmmoCounter): premultiplied unlit, no depth test.
 import sbox.surface.v1;
 
-[NoDepthTest, NoDepthWrite, TwoSided, Blend( BlendMode.Premultiplied ), VertexLayout( VertexLayout.Standard )]
+[Translucent, NoDepthTest, NoDepthWrite, TwoSided, Blend( BlendMode.Premultiplied ),
+	ShaderFlag( "translucent" ), ShaderFlag( "DoNotCastShadows" ),
+	VertexLayout( VertexLayout.Standard )]
 public struct R2Rui : ISurface
 {
 	[Srgb] Texture2D Color;
@@ -18,8 +20,7 @@ public struct R2Rui : ISurface
 
 	public float4 Shade<L : ISurfaceLighting>( SurfaceInput i, L lighting, inout SurfaceOutput o )
 	{
-		float4 sampled = i.Sample( Color, i.Uv );
-		o.Opacity = sampled.a;
-		return sampled;
+		Evaluate( i, o );
+		return float4( o.Emission, o.Opacity );
 	}
 }

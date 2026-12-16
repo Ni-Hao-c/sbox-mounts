@@ -145,7 +145,7 @@ public struct R2Water : ISurface
 			if ( useR2Fog )
 				litWaterColor = lerp( litWaterColor, r2Fog.rgb, r2Fog.a );
 			else if ( lighting.FogEnabled() )
-				litWaterColor = lighting.Fog( litWaterColor );
+				litWaterColor = lighting.VolumetricFog( lighting.Fog( litWaterColor ) );
 
 			color = lerp( scene * shallowTint, litWaterColor, saturate( 0.18 + 0.77 * absorption ) );
 			waterSpecular = waterLighting.Specular;
@@ -159,7 +159,7 @@ public struct R2Water : ISurface
 		}
 		else if ( lighting.FogEnabled() )
 		{
-			color += lighting.Fog( 0.0 ) * ( 1.0 - tint );
+			color += lighting.VolumetricFog( lighting.Fog( 0.0 ) ) * ( 1.0 - tint );
 		}
 
 		float3 view = normalize( i.Camera - i.Position );
@@ -179,8 +179,8 @@ public struct R2Water : ISurface
 		}
 		else if ( lighting.FogEnabled() )
 		{
-			reflection = lighting.Fog( reflection );
-			waterSpecular = lighting.Fog( waterSpecular ) - lighting.Fog( 0.0 );
+			reflection = lighting.VolumetricFog( lighting.Fog( reflection ) );
+			waterSpecular = lighting.VolumetricFog( lighting.Fog( waterSpecular ) ) - lighting.VolumetricFog( lighting.Fog( 0.0 ) );
 		}
 
 		color = lerp( color, reflection, saturate( fresnel * R2ReflectAmount ) ) + waterSpecular;

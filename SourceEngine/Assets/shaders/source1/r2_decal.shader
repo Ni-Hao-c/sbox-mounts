@@ -73,13 +73,18 @@ RenderState( DepthBias, 250 );
 RenderState( SlopeScaleDepthBias, 0.5 );
 RenderState( DepthBiasClamp, 0.0005 );
 
+#if S_ALPHA_TEST
+	RenderState( AlphaToCoverageEnable, true );
+#endif
+
 #if S_ADDITIVE
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, ONE );
 #elif S_ALPHA_BLEND
+	// Premultiplied colour: diffuse and specular scale by opacity in the shader, emissive is not masked by it.
 	RenderState( BlendEnable, true );
-	RenderState( SrcBlend, SRC_ALPHA );
+	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, INV_SRC_ALPHA );
 	RenderState( SrcBlendAlpha, ONE );
 	RenderState( DstBlendAlpha, INV_SRC_ALPHA );
@@ -206,7 +211,7 @@ float3 RealTimeLights( float3 positionWs, float3 normal, float2 lightmapUv )
 	return total;
 }
 
-float4 ShadeR2Decal( PixelInput i, Material m, float3 specular, float cavity, float3 indirect, float emissiveAlpha )
+float4 ShadeR2Decal( PixelInput i, Material m, float3 specular, float cavity, float3 indirect, float3 realTimeDiffuse, float emissiveAlpha )
 {
 	m.WorldPositionWithOffset = i.vPositionWithOffsetWs;
 	m.WorldPosition = i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz;
@@ -223,13 +228,14 @@ float4 ShadeR2Decal( PixelInput i, Material m, float3 specular, float cavity, fl
 		}
 	#endif
 
+	AdjustAlphaToCoverage( m );
+
 	#ifdef FORWARD_NORMALS_KEEP
 		ForwardNormalsKeep( m.Normal, m.Roughness );
 	#endif
 
 	LightingTerms_t lighting = InitLightingTerms();
 	CombinerInput f = ShadingModelStandard::MaterialToCombinerInput( m );
-	f.vDiffuseColor = m.Albedo;
 	f.vSpecularColor = saturate( specular );
 	ComputeDirectLighting( lighting, f );
 	CalculateIndirectLighting( lighting, f );
@@ -243,7 +249,7 @@ float4 ShadeR2Decal( PixelInput i, Material m, float3 specular, float cavity, fl
 	float3 specularAO = CalculateSpecularAmbientOcclusion( f, lighting );
 	lighting.vIndirectSpecular *= specularAO * cavity;
 	lighting.vSpecular *= lerp( 1.0, specularAO, f.flAmbientOcclusionDirectSpecular ) * cavity;
-	float3 diffuse = ( lighting.vDiffuse + lighting.vIndirectDiffuse ) * f.vDiffuseColor;
+	float3 diffuse = ( lighting.vDiffuse + lighting.vIndirectDiffuse + realTimeDiffuse ) * f.vDiffuseColor;
 	float3 spec = lighting.vSpecular + lighting.vIndirectSpecular;
 
 	#if S_TRANSLUCENT
@@ -276,18 +282,39 @@ float4 ShadeR2Decal( PixelInput i, Material m, float3 specular, float cavity, fl
 		}
 		return float4( diffuse + emitted + spec, m.Opacity );
 	#elif S_ALPHA_BLEND
-		float4 color = float4( diffuse + f.vEmissive * emissiveAlpha + spec, m.Opacity );
+		// Premultiplied blend: diffuse and specular scale with opacity, emissive only loses the fog's transmittance.
+		float3 surfaceColor = diffuse + spec;
+		float3 emitted = f.vEmissive * emissiveAlpha;
 		if ( g_bWireframeMode )
 			return g_vWireframeColor;
 		if ( ToolsVis::WantsToolsVis() )
-			return ShadingModelStandard::DoToolsVis( color, m, lighting );
+		{
+			float4 visColor = float4( surfaceColor * m.Opacity + emitted, m.Opacity );
+			return ShadingModelStandard::DoToolsVis( visColor, m, lighting );
+		}
 		if ( g_vR2FogDensity.w > 0.0 )
-			color.rgb = R2ApplyHeightFog( color.rgb, m.WorldPosition, false );
+		{
+			float4 fog = R2ComputeHeightFog( m.WorldPosition, g_vCameraPositionWs );
+			surfaceColor = lerp( surfaceColor, fog.rgb, fog.a ) * m.Opacity;
+			emitted *= 1.0 - fog.a;
+		}
 		else if ( g_bFogEnabled )
-			color.rgb = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, color.rgb );
-		return color;
+		{
+			surfaceColor = Fog::Apply( m.WorldPosition, m.ScreenPosition.xy, surfaceColor ) * m.Opacity;
+			emitted *= Fog::Transmittance( m.WorldPosition, m.ScreenPosition.xy );
+		}
+		else
+		{
+			surfaceColor *= m.Opacity;
+		}
+		return float4( surfaceColor + emitted, m.Opacity );
 	#else
-		float4 color = float4( diffuse + f.vEmissive + spec, 1.0 );
+		// Alpha to coverage reads the adjusted opacity from the output alpha.
+		#if S_ALPHA_TEST
+			float4 color = float4( diffuse + f.vEmissive + spec, m.Opacity );
+		#else
+			float4 color = float4( diffuse + f.vEmissive + spec, 1.0 );
+		#endif
 		if ( g_bWireframeMode )
 			return g_vWireframeColor;
 		if ( ToolsVis::WantsToolsVis() )
@@ -402,7 +429,11 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	}
 
 	#if S_ALPHA_TEST
-		clip( opacity - g_flR2AlphaReference );
+		// Single-sample and unlit passes clip here; lit MSAA passes clip below 1/255 and leave edges to AdjustAlphaToCoverage.
+		if ( g_nMSAASampleCount <= 1 || g_flR2Unlit > 0.5 )
+			clip( opacity - g_flR2AlphaReference );
+		else
+			clip( opacity - 1.0 / 255.0 );
 	#elif S_TRANSLUCENT || S_ALPHA_BLEND || S_ADDITIVE
 		// Skip shading on transparent decal border texels unless unmasked emissive is active.
 		if ( g_flR2HasEmissive < 0.5 || g_vR2EmissiveTint.w > 0.5 )
@@ -430,7 +461,7 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		if ( g_vR2FogDensity.w > 0.0 )
 			addColor = R2ApplyHeightFog( addColor, worldPosition, true );
 		else if ( g_bFogEnabled )
-			addColor *= Fog::Transmittance( positionWs, i.vPositionSs.xy );
+			addColor *= Fog::Transmittance( worldPosition, i.vPositionSs.xy );
 		return float4( addColor, 1.0 );
 	#endif
 
@@ -440,14 +471,22 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 		if ( g_flR2VertexTint > 0.5 )
 			color.rgb *= SrgbGammaToLinear( vertexColor.rgb );
 		float3 unlit = color.rgb;
+		float transmittance = 1.0;
 		if ( g_vR2FogDensity.w > 0.0 )
-			unlit = R2ApplyHeightFog( unlit, worldPosition, false );
+		{
+			float4 fog = R2ComputeHeightFog( worldPosition, g_vCameraPositionWs );
+			unlit = lerp( unlit, fog.rgb, fog.a );
+			transmittance = 1.0 - fog.a;
+		}
 		else if ( g_bFogEnabled )
-			unlit = Fog::Apply( positionWs, i.vPositionSs.xy, unlit );
+		{
+			unlit = Fog::Apply( worldPosition, i.vPositionSs.xy, unlit );
+			transmittance = Fog::Transmittance( worldPosition, i.vPositionSs.xy );
+		}
 		#if S_TRANSLUCENT
-			return float4( unlit * opacity + emissive * emissiveAlpha, opacity );
+			return float4( unlit * opacity + emissive * emissiveAlpha * transmittance, opacity );
 		#elif S_ALPHA_BLEND
-			return float4( unlit + emissive * emissiveAlpha, opacity );
+			return float4( unlit * opacity + emissive * emissiveAlpha * transmittance, opacity );
 		#else
 			return float4( unlit + emissive, 1.0 );
 		#endif
@@ -477,18 +516,19 @@ float2 R2SampleUv( float2 meshUv, float2 fallbackUv, float channel )
 	m.Emission = emissive;
 
 	float3 indirect = 0.0;
+	float3 realTimeDiffuse = 0.0;
 	#if S_LIGHTMAP
 		float4 baked = Tex2DS( g_tLightmapColor, g_sLightmapSampler, i.vR2LightmapUv );
 		float3 direction = Tex2DS( g_tLightmapDirection, g_sLightmapSampler, i.vR2LightmapUv ).rgb * 2.007874 - 1.0;
 		indirect = ( baked.rgb * ( baked.a * 3.984375 + 0.015625 ) * saturate( dot( m.Normal, normalize( i.vNormalWs ) ) )
 			+ g_vSkyLightColor * SkyVisibility( m.Normal, direction ) ) * g_flLightmapScale;
 		if ( g_flR2HasRealTimeLights > 0.5 )
-			m.Emission += m.Albedo * RealTimeLights( worldPosition, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
+			realTimeDiffuse = RealTimeLights( worldPosition, m.Normal, i.vR2LightmapUv ) * g_flLightmapScale;
 	#endif
 	m.Opacity = opacity;
 	m.Transmission = 0;
 	m.TextureCoords = colorUv;
 
-	return ShadeR2Decal( i, m, specular, cavity, indirect, emissiveAlpha );
+	return ShadeR2Decal( i, m, specular, cavity, indirect, realTimeDiffuse, emissiveAlpha );
 }
 #endif

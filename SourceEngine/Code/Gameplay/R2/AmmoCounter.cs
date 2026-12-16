@@ -64,6 +64,9 @@ public sealed class AmmoCounter : Component
 		_target = Texture.CreateRenderTarget().WithSize( (int)(size.x * Supersample), (int)(size.y * Supersample) )
 			.WithFormat( ImageFormat.RGBA16161616F ).Create( $"rui/{_state.Asset.Name}" );
 		var material = Material.Create( $"rui_{_state.Asset.Name}_{Id}", "shaders/source1/r2_rui.shader" );
+		// Set before Model.Builder bakes the mesh's SceneObject flags; standalone shader attributes do not populate them.
+		material.Attributes.Set( "translucent", 1 );
+		material.Attributes.Set( "DoNotCastShadows", 1 );
 		material.Set( "g_tColor", _target );
 
 		var vertices = new List<SourceModelBuilder.SkinnedVertex>();

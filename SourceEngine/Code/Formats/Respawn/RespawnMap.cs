@@ -347,7 +347,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	private readonly List<Material> _mapMaterials = [];
 	private readonly List<Texture> _mapTextures = [];
 	private BspProbeTextures _probeTextures;
-	private readonly List<RetainedMapResources> _retainedResources = [];
+	private static readonly List<RetainedMapResources> _retainedResources = [];
+	private static readonly object _retainedLock = new();
 
 	private sealed class RetainedMapResources( IEnumerable<Model> models, IEnumerable<Material> materials, IEnumerable<Texture> textures,
 		Texture grading, BspProbeTextures probes )
@@ -748,7 +749,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		// AggregateRenderer or SceneModelInstances after the next map has started loading.
 		var current = new RetainedMapResources( _models, _mapMaterials, _mapTextures, _gradingTexture, _probeTextures );
 		if ( ResourcesInUse( current ) )
-			_retainedResources.Add( current );
+		{
+			lock ( _retainedLock )
+				_retainedResources.Add( current );
+		}
 		else
 			Release( current );
 
@@ -768,13 +772,16 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 	}
 
-	private void ReleaseRetiredResources()
+	private static void ReleaseRetiredResources()
 	{
-		for ( var i = _retainedResources.Count - 1; i >= 0; i-- )
+		lock ( _retainedLock )
 		{
-			if ( ResourcesInUse( _retainedResources[i] ) ) continue;
-			Release( _retainedResources[i] );
-			_retainedResources.RemoveAt( i );
+			for ( var i = _retainedResources.Count - 1; i >= 0; i-- )
+			{
+				if ( ResourcesInUse( _retainedResources[i] ) ) continue;
+				Release( _retainedResources[i] );
+				_retainedResources.RemoveAt( i );
+			}
 		}
 	}
 
@@ -788,7 +795,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		resources.Probes?.Dispose();
 	}
 
-	private bool ResourcesInUse( RetainedMapResources resources )
+	private static bool ResourcesInUse( RetainedMapResources resources )
 	{
 		if ( resources.Models.Length > 0 )
 		{
@@ -796,6 +803,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			if ( LiveScenes.Any( scene => SceneUsesModels( scene, owned ) ) )
 				return true;
 		}
+		if ( resources.Grading is not null && LiveScenes.Any( scene => scene.GetComponentsInChildren<ColorGrading>( true ).Any( grading => grading.LookupTexture == resources.Grading ) ) )
+			return true;
 		return resources.Probes is not null && LiveScenes.Any( scene => scene.GetComponentsInChildren<LightProbeVolume>( true ).Any( volume => UsesProbeTextures( resources.Probes, volume ) ) );
 	}
 
@@ -805,6 +814,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			if ( renderer.Model is { } model && owned.Contains( model ) ) return true;
 		foreach ( var renderer in scene.GetComponentsInChildren<AggregateRenderer>( true ) )
 			if ( renderer.Model is { } model && owned.Contains( model ) ) return true;
+		foreach ( var collider in scene.GetComponentsInChildren<ModelCollider>( true ) )
+			if ( collider.Model is { } model && owned.Contains( model ) ) return true;
 		foreach ( var instancer in scene.GetComponentsInChildren<R2.RespawnPropInstancer>( true ) )
 			foreach ( var batch in instancer.Batches )
 				if ( batch.Model is { } model && owned.Contains( model ) ) return true;
@@ -887,7 +898,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var useAggregates = !skybox && modelIndex == 0;
 			var groups = new Dictionary<(string Name, int Lightmap), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>();
 			// Inline models with native CM never derive physics from render meshes; the latter lose tools clips and include water.
-			var buildCollision = modelIndex == 0 ? worldRenderMeshCollision : !skybox && !(inlineCollision?.ContainsKey( modelIndex ) ?? false);
+			var buildCollision = modelIndex == 0 ? worldRenderMeshCollision : !skybox && !HasUsableInlineCollision( inlineCollision, modelIndex );
 			var aggregateGroups = new Dictionary<(string Name, int Lightmap), Dictionary<(int X, int Y), (List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map)>>();
 			var collision = (Positions: new List<Vector3>(), Indices: new List<int>());
 			for ( var m = model.FirstMesh; m < model.FirstMesh + model.MeshCount && m < meshes.Length; m++ )
@@ -1398,17 +1409,14 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			if ( asset is null )
 				continue;
 
-			var scale = prop.Scale > 0 ? prop.Scale : 1f;
+			var scale = float.IsFinite( prop.Scale ) && prop.Scale > 0f ? prop.Scale : 1f;
 			var rotation = prop.Angles.ToRotation();
 			var castShadows = (prop.Flags & StaticPropNoShadow) == 0 && !IsGroundFoliageModel( modelPath ) && ShouldPropCastShadows( asset.Model, scale );
 			var collisionContents = StaticPropContents( asset.ModelContents, prop.CollisionFlagsRemove );
 			var wantsCollision = !skybox && prop.SolidType != SolidNone && collisionContents != 0;
 			var mergedCollision = false;
 			if ( wantsCollision && asset.MergeableSolid is not null )
-			{
-				collisionMerger.Add( asset.MergeableSolid, new Transform( prop.Origin, rotation, scale ), collisionContents );
-				mergedCollision = true;
-			}
+				mergedCollision = collisionMerger.Add( asset.MergeableSolid, new Transform( prop.Origin, rotation, scale ), collisionContents );
 
 			if ( !skybox && asset.CanInstance && IsInstanceEligible( prop, names.Length ) && eligibleCounts[prop.Model] >= MinInstancedPropsPerModel )
 			{
@@ -1509,7 +1517,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					: IsGroundFoliageModel( modelPath ) ? DefaultGroundFoliageMaxDrawDistance : 0f;
 		if ( distance <= 0f || distance >= MaxCullableDrawDistance )
 			return 0;
-		return (int)(MathF.Ceiling( distance / DrawDistanceBucketStep ) * DrawDistanceBucketStep);
+		var bucket = (int)(MathF.Ceiling( distance / DrawDistanceBucketStep ) * DrawDistanceBucketStep);
+		return bucket >= MaxCullableDrawDistance ? 0 : bucket;
 	}
 
 	private static void AddInstancedProp(
@@ -1552,16 +1561,28 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	{
 		if ( Host.GetContentPath( name ) is null )
 			return null;
-		var source = Host.ReadSourceModel( name, animated: false );
-		var modelContents = source.Source.Mdl.Contents;
-		_modelContents[name] = modelContents;
-		var model = source.BuildRigid( $"source1/{Host.Ident}/{path}/staticprop/{name}.vmdl", includePhysics: false );
+		SourceModel source = null;
+		Model model = null;
+		try
+		{
+			source = Host.ReadSourceModel( name, animated: false );
+			model = source.BuildRigid( $"source1/{Host.Ident}/{path}/staticprop/{name}.vmdl", includePhysics: false );
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException or ArgumentOutOfRangeException )
+		{
+			Log.Warning( $"{path}: static prop model '{name}' could not be read; falling back to Model.Load: {e.Message}" );
+		}
+
+		var modelContents = source?.Source.Mdl.Contents ?? 0;
+		if ( source is not null )
+			_modelContents[name] = modelContents;
 		if ( model is not { IsValid: true, IsError: false, MeshCount: > 0 } )
 		{
 			model = LoadModel( name );
 			if ( model is null )
 				return null;
-			return new StaticPropAsset( model, canInstance: false, source.Source.Mdl.DefaultFadeDistance, modelContents, mergeableSolid: null, hasUnmergedPhysics: model.Physics is { Parts.Count: > 0 } );
+			_models.Add( model );
+			return new StaticPropAsset( model, canInstance: false, source?.Source.Mdl.DefaultFadeDistance ?? 0f, modelContents, mergeableSolid: null, hasUnmergedPhysics: model.Physics is { Parts.Count: > 0 } );
 		}
 		if ( Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) )
 			return null;
@@ -1579,7 +1600,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		if ( !asset.FallbackColliderLoaded )
 		{
 			asset.FallbackColliderLoaded = true;
-			asset.FallbackColliderModel = LoadModel( modelPath );
+			asset.FallbackColliderModel = asset.Model.Physics is { Parts.Count: > 0 } ? asset.Model : LoadModel( modelPath );
 		}
 		return asset.FallbackColliderModel;
 	}
@@ -1600,7 +1621,17 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	{
 		if ( _modelContents.TryGetValue( name, out var contents ) )
 			return contents;
-		contents = Host.ReadSourceModel( name, animated: false ).Source.Mdl.Contents;
+		if ( Host.GetContentPath( name ) is null )
+			return 0;
+		try
+		{
+			contents = Host.ReadSourceModel( name, animated: false ).Source.Mdl.Contents;
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException or ArgumentOutOfRangeException )
+		{
+			Log.Warning( $"{path}: model contents could not be read from '{name}': {e.Message}" );
+			return 0;
+		}
 		_modelContents[name] = contents;
 		return contents;
 	}
@@ -1809,6 +1840,8 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					ClassifyPropCollision( world, go, collider, contents );
 				}
 			}
+			if ( entity.TryGetValue( "link_guid", out var guid ) && !string.IsNullOrWhiteSpace( guid ) )
+				propsByGuid[guid.Trim()] = go;
 		}
 
 		BuildRotators( entities, propsByGuid, keep );
