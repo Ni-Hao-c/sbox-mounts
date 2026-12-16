@@ -58,6 +58,8 @@ internal sealed partial class SourceModelBuilder
 					var mesh = mdl.GetMesh( bodyPartIndex, modelIndex, meshIndex );
 					if ( mesh.NumVertices == 0 )
 						continue;
+					if ( materials.IsHidden( mesh.Material, lod ) )
+						continue;
 					var indexCount = vtx.GetIndexCount( bodyPartIndex, modelIndex, lod, meshIndex );
 
 					if ( indexCount < 3 )

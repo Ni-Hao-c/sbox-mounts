@@ -12,6 +12,7 @@ partial class RespawnAssets
 	private readonly List<string> _modPaks = [];
 	private volatile int[] _modUiPaks = [];
 	private readonly ConcurrentDictionary<string, ulong> _modLoadscreenTextures = new( StringComparer.OrdinalIgnoreCase );
+	private string[] _modRoots = [];
 	private ModPakRule[] _modRules = [];
 	private (string Alias, string Target)[] _modAliases = [];
 	private readonly HashSet<string> _globalModRules = new( StringComparer.OrdinalIgnoreCase );
@@ -40,9 +41,25 @@ partial class RespawnAssets
 		return path[..(path.LastIndexOf( '/' ) + 1)] + name;
 	}
 
+	private int FindPreferredMapPakIndex( string mapName )
+	{
+		var pak = FindPakIndex( mapName );
+		if ( pak >= 0 || _modAliases.Length == 0 ) return pak;
+		var requested = mapName + ".rpak";
+		foreach ( var (alias, target) in _modAliases )
+		{
+			if ( !alias.Equals( requested, StringComparison.OrdinalIgnoreCase ) ) continue;
+			if ( !target.EndsWith( ".rpak", StringComparison.OrdinalIgnoreCase ) ) continue;
+			pak = FindPakIndex( target[..^".rpak".Length] );
+			if ( pak >= 0 ) return pak;
+		}
+		return -1;
+	}
+
 	private void IndexModPaks( IReadOnlyList<string> modRoots )
 	{
 		if ( modRoots.Count == 0 ) return;
+		_modRoots = [.. modRoots];
 
 		var rules = new List<ModPakRule>();
 		var aliases = new List<(string Alias, string Target)>();
@@ -71,7 +88,7 @@ partial class RespawnAssets
 		var globalActive = ResolveGlobalModPaks( loaded );
 		_globalModRules.UnionWith( globalActive );
 		foreach ( var rule in _modRules.Where( r => globalActive.Contains( r.Path ) ) )
-			IndexModPak( rule, mapScoped: false );
+			IndexModPak( rule.Path, mapScoped: false );
 		_globalModPakCount = _modPaks.Count;
 	}
 
@@ -123,12 +140,16 @@ partial class RespawnAssets
 			}
 			foreach ( var path in _globalModRules )
 				loaded.Add( Path.GetFileName( path ) );
+			// Northstar requests <map>.rpak, <map>_patch.rpak, and <map>_loadscreen.rpak for the active map.
+			loaded.Add( mapName + ".rpak" );
+			loaded.Add( mapName + "_patch.rpak" );
+			loaded.Add( mapName + "_loadscreen.rpak" );
 
 			var mapActive = ResolveMapModPaks( mapName, loaded );
 			var indexedAny = false;
-			foreach ( var rule in _modRules.Where( r => mapActive.Contains( r.Path ) ) )
+			foreach ( var pakPath in mapActive )
 			{
-				if ( IndexModPak( rule, mapScoped: true ) )
+				if ( IndexModPak( pakPath, mapScoped: true ) )
 					indexedAny = true;
 			}
 			if ( indexedAny )
@@ -149,14 +170,33 @@ partial class RespawnAssets
 		}
 	}
 
-	private HashSet<string> ResolveMapModPaks( string mapName, HashSet<string> loaded )
+	private List<string> ResolveMapModPaks( string mapName, HashSet<string> loaded )
 	{
-		var active = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		var active = new List<string>();
 		var evaluated = new HashSet<string>( _globalModRules, StringComparer.OrdinalIgnoreCase );
+		var rulePaths = _modRules.Select( r => r.Path ).ToHashSet( StringComparer.OrdinalIgnoreCase );
+		// Implicit Northstar map paks (<map>_patch.rpak, <map>.rpak, and mod-local alias targets) may omit rpak.json entries.
+		var implicitCandidates = new HashSet<string>( StringComparer.OrdinalIgnoreCase )
+		{
+			mapName + "_patch.rpak",
+			mapName + ".rpak",
+		};
 		bool changed;
 		do
 		{
-			changed = ApplyModPakAliases( loaded );
+			changed = ApplyModPakAliases( loaded, implicitCandidates );
+			foreach ( var root in _modRoots )
+			{
+				foreach ( var fileName in implicitCandidates )
+				{
+					var candidatePath = $"{root}/paks/{fileName}";
+					if ( rulePaths.Contains( candidatePath ) || !evaluated.Add( candidatePath ) ) continue;
+					if ( !_fileSystem.FileExists( candidatePath ) ) continue;
+					active.Add( candidatePath );
+					loaded.Add( fileName );
+					changed = true;
+				}
+			}
 			foreach ( var rule in _modRules )
 			{
 				// Northstar gives Postload priority over a map regex when a manifest declares both.
@@ -174,16 +214,22 @@ partial class RespawnAssets
 				changed = true;
 			}
 		} while ( changed );
-		return active;
+		// Index *_patch.rpak before base map paks and loadscreens last so earlier map-mod assets win GUID collisions.
+		return active
+			.OrderByDescending( p => p.EndsWith( "_patch.rpak", StringComparison.OrdinalIgnoreCase ) )
+			.ThenBy( p => p.EndsWith( "_loadscreen.rpak", StringComparison.OrdinalIgnoreCase ) )
+			.ThenBy( p => p, StringComparer.OrdinalIgnoreCase )
+			.ToList();
 	}
 
-	private bool ApplyModPakAliases( HashSet<string> loaded )
+	private bool ApplyModPakAliases( HashSet<string> loaded, HashSet<string> implicitTargets = null )
 	{
 		var changed = false;
 		foreach ( var (alias, target) in _modAliases )
 		{
-			if ( loaded.Contains( target ) && loaded.Add( alias ) )
-				changed = true;
+			if ( !loaded.Contains( alias ) ) continue;
+			if ( loaded.Add( target ) ) changed = true;
+			if ( implicitTargets is not null && implicitTargets.Add( target ) ) changed = true;
 		}
 		return changed;
 	}
@@ -203,7 +249,7 @@ partial class RespawnAssets
 		}
 	}
 
-	private bool IndexModPak( ModPakRule rule, bool mapScoped )
+	private bool IndexModPak( string pakPath, bool mapScoped )
 	{
 		// Read everything from the pak before committing, so a read error leaves the active map and assets untouched.
 		var indexedAssets = new List<RPakFile.Asset>();
@@ -211,7 +257,7 @@ partial class RespawnAssets
 		var hasUiImages = false;
 		try
 		{
-			var pak = new RPakFile( _fileSystem, rule.Path );
+			var pak = new RPakFile( _fileSystem, pakPath );
 			foreach ( var asset in pak.Assets )
 			{
 				if ( asset.Type == Uimg )
@@ -226,14 +272,14 @@ partial class RespawnAssets
 		}
 		catch ( Exception e ) when ( IsPakReadError( e ) )
 		{
-			Log.Warning( $"{rule.Path}: skipping unreadable Northstar RPak: {e.Message}" );
+			Log.Warning( $"{pakPath}: skipping unreadable Northstar RPak: {e.Message}" );
 			return false;
 		}
 
 		lock ( _loadLock )
 		{
 			var index = _paks.Count + _modPaks.Count;
-			_modPaks.Add( rule.Path );
+			_modPaks.Add( pakPath );
 			foreach ( var asset in indexedAssets )
 			{
 				if ( mapScoped )

@@ -170,6 +170,8 @@ public sealed class Mount : SourceGameMount
 			?? Assets?.LoadLayeredMaterial( name, path, file => TryOpenContentFile( file, out var stream ) ? stream : null );
 	}
 
+	internal override bool IsHiddenModelMaterial( Material material ) => Assets?.IsEffectCard( material ) == true;
+
 	/// <summary>A model's materials are built on the main thread: the paks they're in are decompressed while it's read instead.</summary>
 	internal override void PrepareMaterials( MdlFile mdl )
 	{

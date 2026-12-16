@@ -50,8 +50,8 @@ internal static class RespawnWorldCollision
 		var cells = Table( lump, Cells, CellSize );
 		var models = Table( lump, Models, ModelSize );
 		var sets = Table( lump, GeoSets, SetSize );
-		var worldSetCount = sets.Length / SetSize;
-		var end = WorldSetCount( grid, cells, models, worldSetCount );
+		var totalSetCount = sets.Length / SetSize;
+		var inlineSets = ValidateCells( grid, cells, models, totalSetCount );
 		var primitives = Table( lump, Primitives, 4 );
 		var contents = Table( lump, Contents, 4 );
 		var geometry = new Geometry( lump, I32( grid, 24 ) );
@@ -90,7 +90,9 @@ internal static class RespawnWorldCollision
 			}
 		}
 
-		AddSets( world, worldSeen, 0, end );
+		// Model 0 owns every geoset not claimed by an inline model cell, including patched world cells appended after inline sets.
+		for ( var i = 0; i < totalSetCount; i++ )
+			if ( !inlineSets[i] ) AddSets( world, worldSeen, i, 1 );
 
 		// Each inline model owns one cell after the world XY grid; its sets reference the same CM primitives.
 		var inline = new Dictionary<int, IReadOnlyDictionary<uint, Group>>();
@@ -102,7 +104,6 @@ internal static class RespawnWorldCollision
 			var firstSet = U16( cell, 0 );
 			var setCount = U16( cell, 2 );
 			if ( setCount == 0 ) continue;
-			Range( firstSet, setCount, worldSetCount, GeoSets );
 			var groups = new Dictionary<uint, Group>();
 			AddSets( groups, new HashSet<(Kind, int, uint)>(), firstSet, setCount );
 			if ( groups.Count > 0 ) inline.Add( modelIndex, groups );
@@ -110,8 +111,9 @@ internal static class RespawnWorldCollision
 		return new Map { World = world, Inline = inline };
 	}
 
-	// Model 0 owns the prefix before the first nonempty inline cell, including sets not referenced by the XY grid.
-	private static int WorldSetCount( byte[] grid, byte[] cells, byte[] models, int setCount )
+	// Validates all cell ranges and marks geosets owned by inline models so world cells (including sets
+	// appended after inline models in community-patched BSPs) never overlap inline model geosets.
+	private static bool[] ValidateCells( byte[] grid, byte[] cells, byte[] models, int setCount )
 	{
 		var width = I32( grid, 12 );
 		var height = I32( grid, 16 );
@@ -121,7 +123,7 @@ internal static class RespawnWorldCollision
 			throw new InvalidDataException( "CM cell count does not match grid and models." );
 		if ( setCount == 0 ) throw new InvalidDataException( "Missing CM geosets." );
 
-		var end = setCount;
+		var inlineSets = new bool[setCount];
 		var cellCount = cells.Length / CellSize;
 		for ( var i = (int)xy + 1; i < cellCount; i++ )
 		{
@@ -129,15 +131,18 @@ internal static class RespawnWorldCollision
 			var count = U16( cells, i * CellSize + 2 );
 			if ( count == 0 ) continue;
 			Range( start, count, setCount, GeoSets );
-			if ( end == setCount ) end = start;
-			if ( start < end ) throw new InvalidDataException( "Inline CM cell overlaps world geosets." );
+			Array.Fill( inlineSets, true, start, count );
 		}
 		for ( var i = 0; i <= xy; i++ )
 		{
+			var start = U16( cells, i * CellSize );
 			var count = U16( cells, i * CellSize + 2 );
-			if ( count != 0 ) Range( U16( cells, i * CellSize ), count, end, GeoSets );
+			if ( count == 0 ) continue;
+			Range( start, count, setCount, GeoSets );
+			for ( var s = start; s < start + count; s++ )
+				if ( inlineSets[s] ) throw new InvalidDataException( "World CM cell overlaps inline model geosets." );
 		}
-		return end;
+		return inlineSets;
 	}
 
 	private sealed class Geometry( Func<int, byte[]> lump, int firstBrushPlane )
@@ -250,8 +255,10 @@ internal static class RespawnWorldCollision
 		{
 			if ( sideProperties.Length == 0 || texDataCount == 0 || bestSide < 0 ) return -1;
 			var sideBase = (long)brushIndex * 6 + firstPlaneOffset;
-			Range( sideBase, sideCount, sideProperties.Length / 2, BrushSideProperties );
-			var raw = U16( sideProperties, (int)(sideBase + bestSide) * 2 );
+			var entryIndex = sideBase + bestSide;
+			// Community-patched BSPs can append brush plane offsets without extending optional CM_BRUSH_SIDE_PROPERTIES.
+			if ( sideBase < 0 || entryIndex < 0 || entryIndex >= sideProperties.Length / 2 ) return -1;
+			var raw = U16( sideProperties, (int)entryIndex * 2 );
 			if ( (raw & BrushSideAmbiguousMask) != 0 ) return -1;
 			var candidate = raw & BrushSideTexDataMask;
 			return candidate < texDataCount ? candidate : -1;

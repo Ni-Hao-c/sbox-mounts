@@ -23,6 +23,8 @@ internal sealed partial class SourceModelBuilder
 			return material;
 		}
 
+		public bool IsHidden( int slot, int lod ) => loader.Host.IsHiddenModelMaterial( Load( (slot, lod), 0 ) );
+
 		public bool UsesBumpMapping()
 		{
 			for ( var i = 0; i < source.MaterialCount; i++ )

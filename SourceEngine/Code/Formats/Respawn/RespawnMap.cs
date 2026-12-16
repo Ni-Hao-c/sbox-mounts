@@ -343,6 +343,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 {
 	private R2.Mount Mount => (R2.Mount)Host;
 	private readonly List<Model> _models = [];
+	private readonly Dictionary<string, Model> _entityModels = new( StringComparer.OrdinalIgnoreCase );
 	private readonly Dictionary<string, uint> _modelContents = new( StringComparer.OrdinalIgnoreCase );
 	private readonly List<Material> _mapMaterials = [];
 	private readonly List<Texture> _mapTextures = [];
@@ -641,6 +642,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	protected override void BuildScene()
 	{
 		OnSceneUnloaded();
+		Host.SetActiveContentMap( MapName );
 		Mount.Assets?.SetPreferredMap( MapName );
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 		var (pakLoads, pakSeconds) = (RespawnAssets.PakLoads, RespawnAssets.PakSeconds);
@@ -737,6 +739,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		}
 		finally
 		{
+			ClearPendingInlineCollision();
 			if ( !skybox )
 				Mount.Assets?.ReleaseMapCache();
 		}
@@ -759,14 +762,17 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		_mapMaterials.Clear();
 		_mapTextures.Clear();
 		_models.Clear();
+		_entityModels.Clear();
 		_modelContents.Clear();
 		_worldPhysics.Clear();
 		_inlineCollision.Clear();
+		ClearPendingInlineCollision();
 		_gradingTexture = null;
 		_probeTextures = null;
 
 		if ( !skybox )
 		{
+			Host.ClearActiveContentMap( MapName );
 			Mount.Assets?.ClearPreferredMap( MapName );
 			Mount.Assets?.ReleaseMapCache();
 		}
@@ -841,6 +847,11 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 	};
 
 	private const float WorldAggregateChunkSize = 2048f;
+
+	/// <summary>AggregateRenderer and SceneModelInstances require opaque depth-writing shaders; decals and water render on their own.</summary>
+	private static bool CanUseGpuDrivenBatch( Material material ) =>
+		!material.Flags.IsTranslucent
+		&& material.ShaderName is not ("shaders/source1/r2_decal.shader" or "shaders/source1/r2_water.shader" or "shaders/source1/water.shader" or "shaders/water.shader");
 	private readonly record struct WorldAggregate( Model Model, List<AggregateFragmentInfo> Fragments );
 
 	private static void BuildWorldAggregates( GameObject geometry, List<WorldAggregate> aggregates )
@@ -944,7 +955,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 						: CreateLightmappedMaterial( name, lightmap, lightmaps[lightmap].Value, skyLight )) ?? material;
 
 				(List<Vertex> Vertices, List<int> Indices, Dictionary<long, int> Map) group;
-				if ( useAggregates && !isWater && !variant.Flags.IsTranslucent && m < meshBoxes.Length )
+				if ( useAggregates && CanUseGpuDrivenBatch( variant ) && m < meshBoxes.Length )
 				{
 					var center = meshBoxes[m].Center;
 					var cell = ((int)MathF.Floor( center.x / WorldAggregateChunkSize ), (int)MathF.Floor( center.y / WorldAggregateChunkSize ));
@@ -1413,7 +1424,7 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var rotation = prop.Angles.ToRotation();
 			var castShadows = (prop.Flags & StaticPropNoShadow) == 0 && !IsGroundFoliageModel( modelPath ) && ShouldPropCastShadows( asset.Model, scale );
 			var collisionContents = StaticPropContents( asset.ModelContents, prop.CollisionFlagsRemove );
-			var wantsCollision = !skybox && prop.SolidType != SolidNone && collisionContents != 0;
+			var wantsCollision = !skybox && prop.SolidType != SolidNone && collisionContents != 0 && HasActiveCollisionGroup( collisionContents );
 			var mergedCollision = false;
 			if ( wantsCollision && asset.MergeableSolid is not null )
 				mergedCollision = collisionMerger.Add( asset.MergeableSolid, new Transform( prop.Origin, rotation, scale ), collisionContents );
@@ -1547,10 +1558,11 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 
 	private static void AttachStaticPropCollider( GameObject world, GameObject go, uint contents, Model model )
 	{
-		var collider = go.AddComponent<ModelCollider>();
+		var collider = go.AddComponent<ModelCollider>( false );
 		collider.Static = true;
 		collider.Model = model;
 		ClassifyPropCollision( world, go, collider, contents );
+		collider.Enabled = true;
 	}
 
 	/// <summary>
@@ -1578,17 +1590,19 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			_modelContents[name] = modelContents;
 		if ( model is not { IsValid: true, IsError: false, MeshCount: > 0 } )
 		{
+			// A valid model with no meshes left contained only hidden effect-card submeshes.
+			if ( source is not null && model is { IsValid: true, IsError: false } )
+				return null;
 			model = LoadModel( name );
 			if ( model is null )
 				return null;
-			_models.Add( model );
 			return new StaticPropAsset( model, canInstance: false, source?.Source.Mdl.DefaultFadeDistance ?? 0f, modelContents, mergeableSolid: null, hasUnmergedPhysics: model.Physics is { Parts.Count: > 0 } );
 		}
 		if ( Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) )
 			return null;
 		_models.Add( model );
-		// SceneModelInstances only renders opaque meshes; fall back to ModelRenderer for translucent or native-water props.
-		var canInstance = !model.Materials.Any( m => m.Flags.IsTranslucent || m.ShaderName == "shaders/source1/r2_water.shader" || m.ShaderName == "shaders/source1/water.shader" || m.ShaderName == "shaders/water.shader" );
+		// SceneModelInstances only renders opaque depth-writing meshes; decals, translucent and water props use ModelRenderer.
+		var canInstance = model.Materials.All( CanUseGpuDrivenBatch );
 		var physics = source.Source.Physics;
 		var mergeableSolid = physics is { Solids.Count: 1, Constraints.Count: 0 } ? physics.Solids[0] : null;
 		var hasUnmergedPhysics = physics is { Solids.Count: > 0 } && mergeableSolid is null;
@@ -1605,16 +1619,36 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		return asset.FallbackColliderModel;
 	}
 
-	/// <summary>A model, or null when it's missing or is only atmosphere effect cards (see RespawnAssets.IsEffectCard).</summary>
+	/// <summary>
+	/// A map-scoped model, or null when it's missing or only atmosphere effect cards (see RespawnAssets.IsEffectCard).
+	/// Building it here rather than Model.Load keeps retail and map-mod versions of the same path apart in the native resource cache.
+	/// </summary>
 	private Model LoadModel( string name )
 	{
+		if ( _entityModels.TryGetValue( name, out var cached ) )
+			return cached;
 		// Some entities name dev models the game doesn't ship (models/dev/mp_titan_spawn.mdl).
 		if ( Host.GetContentPath( name ) is null )
 			return null;
-		var model = Model.Load( $"mount://{Host.Ident}/{name}.vmdl" );
-		if ( model is not { IsValid: true, IsError: false } )
+		Model model;
+		try
+		{
+			var source = Host.ReadSourceModel( name, animated: true );
+			model = source.Build( $"source1/{Host.Ident}/{path}/entity/{name}.vmdl" );
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or NotSupportedException or ArgumentOutOfRangeException )
+		{
+			Log.Warning( $"{path}: model '{name}' could not be read: {e.Message}" );
+			_entityModels[name] = null;
 			return null;
-		return Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard ) ? null : model;
+		}
+		if ( model is not { IsValid: true, IsError: false, MeshCount: > 0 }
+			|| (Mount.Assets is { } assets && model.Materials.Any() && model.Materials.All( assets.IsEffectCard )) )
+			model = null;
+		else
+			_models.Add( model );
+		_entityModels[name] = model;
+		return model;
 	}
 
 	private uint LoadModelContents( string name )
@@ -1758,7 +1792,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			var isIgnoredEntity = classname.StartsWith( "trigger_", StringComparison.OrdinalIgnoreCase )
 				|| classname.StartsWith( "func_window_hint", StringComparison.OrdinalIgnoreCase )
 				|| classname.StartsWith( "info_", StringComparison.OrdinalIgnoreCase )
-				|| classname.Equals( "script_ref", StringComparison.OrdinalIgnoreCase );
+				|| classname.Equals( "script_ref", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "fog_volume", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "color_correction_volume", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "light_environment_volume", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "envmap_volume", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "sky_camera", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "script_marvin_job", StringComparison.OrdinalIgnoreCase );
 			if ( string.IsNullOrEmpty( model ) || isIgnoredEntity
 				|| !keep( ParseVector( entity.GetValueOrDefault( "origin" ) ) ) )
 				continue;
@@ -1772,9 +1812,12 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 			}
 
 			var isDynamicProp = IsDynamicPropClass( classname );
-			var isFuncBrush = classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase );
+			var isFuncBrush = classname.Equals( "func_brush", StringComparison.OrdinalIgnoreCase )
+				|| classname.Equals( "func_brush_lightweight", StringComparison.OrdinalIgnoreCase );
 			if ( (isDynamicProp || isFuncBrush) && IsHiddenEntity( entity ) )
 				continue;
+			var isNavmeshSeparator = isFuncBrush && string.Equals( entity.GetValueOrDefault( "editorclass" ), "func_brush_navmesh_separator", StringComparison.OrdinalIgnoreCase );
+			var wantsCollider = !skybox && ShouldAddCollider( entity, isFuncBrush, isNavmeshSeparator );
 
 			var normalizedModel = model.Replace( '\\', '/' );
 			var inlineIndex = 0;
@@ -1785,7 +1828,10 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 				if ( !int.TryParse( model.AsSpan( 1 ), out inlineIndex ) || inlineIndex <= 0 || inlineIndex >= models.Length )
 					continue;
 				resource = models[inlineIndex];
-				if ( resource is null && !HasInlineCollision( inlineIndex ) )
+				// Invisible AI navmesh separators are toggled by campaign VScript (NavmeshSeparatorThink) and would permanently block doorways.
+				if ( isNavmeshSeparator && resource is null )
+					continue;
+				if ( resource is null && (!wantsCollider || !HasInlineCollision( inlineIndex )) )
 					continue;
 			}
 			else if ( model.EndsWith( ".mdl", StringComparison.OrdinalIgnoreCase ) )
@@ -1823,21 +1869,25 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 					go.AddComponent<PropAnimation>().Sequence = sequence;
 			}
 
-			if ( !skybox && ShouldAddCollider( entity, isDynamicProp, isFuncBrush ) )
+			if ( wantsCollider )
 			{
 				var isStaticCollider = sequence is null;
 				if ( isInlineModel && HasInlineCollision( inlineIndex ) )
 				{
-					AttachInlineCollision( go, inlineIndex, isStaticCollider );
+					AttachInlineCollision( world, go, inlineIndex, isStaticCollider );
 				}
 				else if ( resource?.Physics is { Parts.Count: > 0 } )
 				{
-					var collider = go.AddComponent<ModelCollider>();
-					collider.Static = isStaticCollider;
-					collider.Model = resource;
 					var contents = isInlineModel ? (uint)BspContents.Solid : LoadModelContents( normalizedModel );
 					if ( contents == 0 ) contents = (uint)BspContents.Solid;
-					ClassifyPropCollision( world, go, collider, contents );
+					if ( HasActiveCollisionGroup( contents ) )
+					{
+						var collider = go.AddComponent<ModelCollider>( false );
+						collider.Static = isStaticCollider;
+						collider.Model = resource;
+						ClassifyPropCollision( world, go, collider, contents );
+						collider.Enabled = true;
+					}
 				}
 			}
 			if ( entity.TryGetValue( "link_guid", out var guid ) && !string.IsNullOrWhiteSpace( guid ) )
@@ -1862,11 +1912,13 @@ internal sealed partial class RespawnMapLoader( string path, bool skybox = false
 		IsEntityTrue( entity.GetValueOrDefault( "StartDisabled" ) )
 		|| (TryParseInt( entity, "rendermode", out var renderMode ) && renderMode == 10);
 
-	private static bool ShouldAddCollider( Dictionary<string, string> entity, bool isDynamicProp, bool isFuncBrush )
+	private static bool ShouldAddCollider( Dictionary<string, string> entity, bool isFuncBrush, bool isNavmeshSeparator )
 	{
 		if ( isFuncBrush && TryParseInt( entity, "Solidity", out var solidity ) && solidity == 1 )
 			return false;
-		if ( isDynamicProp && TryParseInt( entity, "solid", out var solid ) && solid == 0
+		if ( isNavmeshSeparator && !IsEntityTrue( entity.GetValueOrDefault( "startDisconnected" ) ) )
+			return false;
+		if ( !isFuncBrush && TryParseInt( entity, "solid", out var solid ) && solid == 0
 			&& !IsEntityTrue( entity.GetValueOrDefault( "collide_human" ) )
 			&& !IsEntityTrue( entity.GetValueOrDefault( "collide_titan" ) ) )
 			return false;

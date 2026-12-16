@@ -10,6 +10,8 @@ partial class RespawnMapLoader
 
 	private readonly List<PhysicsGroupDescription> _worldPhysics = [];
 	private readonly Dictionary<int, List<InlineCollision>> _inlineCollision = [];
+	private IReadOnlyDictionary<int, IReadOnlyDictionary<uint, RespawnWorldCollision.Group>> _pendingInlineCollision;
+	private Func<int, Surface> _inlineSurfaceResolver;
 
 	private sealed record InlineCollision( uint Contents, PhysicsGroupDescription Physics, Surface FluidSurface, bool IsSlime );
 
@@ -57,35 +59,53 @@ partial class RespawnMapLoader
 			_worldPhysics.Add( AddWorldCollisionGroup( world, resourceName, contents, group, ResolveTexDataSurface ) );
 		}
 
-		foreach ( var (modelIndex, groups) in collision.Inline )
-		{
-			var entries = new List<InlineCollision>();
-			foreach ( var (contents, group) in groups )
-			{
-				if ( contents == 0 || !HasActiveCollisionGroup( contents ) ) continue;
-				if ( group.BrushHulls.Count == 0 && group.TricollTriangles.Count == 0 ) continue;
-				var resourceName = $"source1/{Host.Ident}/{path}/brush_{modelIndex}_cm_{contents:x8}.vphys";
-				var built = CreateCollisionPhysics( resourceName, contents, group, ResolveTexDataSurface );
-				_worldPhysics.Add( built.Physics );
-				entries.Add( new InlineCollision( contents, built.Physics, built.FluidSurface, built.IsSlime ) );
-			}
-			if ( entries.Count > 0 ) _inlineCollision[modelIndex] = entries;
-		}
+		// Cook inline CM lazily when BuildEntities attaches a real solid brush, skipping fog_volume/trigger/disabled brushes.
+		_pendingInlineCollision = collision.Inline;
+		_inlineSurfaceResolver = ResolveTexDataSurface;
 
-		var usesClipRules = collision.World.Keys.Any( NeedsClipRules )
-			|| _inlineCollision.Values.SelectMany( entries => entries ).Any( entry => NeedsClipRules( entry.Contents ) );
-		if ( usesClipRules )
+		if ( collision.World.Keys.Any( NeedsClipRules ) )
 			world.GetOrAddComponent<MapClipRules>();
 	}
 
-	private bool HasInlineCollision( int modelIndex ) => _inlineCollision.ContainsKey( modelIndex );
+	private void ClearPendingInlineCollision()
+	{
+		_pendingInlineCollision = null;
+		_inlineSurfaceResolver = null;
+	}
+
+	private bool HasInlineCollision( int modelIndex ) =>
+		_inlineCollision.ContainsKey( modelIndex ) || HasUsableInlineCollision( _pendingInlineCollision, modelIndex );
+
+	private List<InlineCollision> GetOrBuildInlineCollision( int modelIndex )
+	{
+		if ( _inlineCollision.TryGetValue( modelIndex, out var cached ) ) return cached;
+		if ( _pendingInlineCollision is null || _inlineSurfaceResolver is null
+			|| !_pendingInlineCollision.TryGetValue( modelIndex, out var groups ) )
+			return null;
+
+		var entries = new List<InlineCollision>();
+		foreach ( var (contents, group) in groups )
+		{
+			if ( contents == 0 || !HasActiveCollisionGroup( contents ) ) continue;
+			if ( group.BrushHulls.Count == 0 && group.TricollTriangles.Count == 0 ) continue;
+			var resourceName = $"source1/{Host.Ident}/{path}/brush_{modelIndex}_cm_{contents:x8}.vphys";
+			var built = CreateCollisionPhysics( resourceName, contents, group, _inlineSurfaceResolver );
+			_worldPhysics.Add( built.Physics );
+			entries.Add( new InlineCollision( contents, built.Physics, built.FluidSurface, built.IsSlime ) );
+		}
+		if ( entries.Count == 0 ) return null;
+		_inlineCollision[modelIndex] = entries;
+		return entries;
+	}
 
 	/// <summary>Native CM for an inline model, one transformed child collider per original contents value.</summary>
-	private void AttachInlineCollision( GameObject owner, int modelIndex, bool isStatic )
+	private void AttachInlineCollision( GameObject world, GameObject owner, int modelIndex, bool isStatic )
 	{
-		if ( !_inlineCollision.TryGetValue( modelIndex, out var entries ) ) return;
+		if ( GetOrBuildInlineCollision( modelIndex ) is not { } entries ) return;
 		foreach ( var entry in entries )
 		{
+			if ( NeedsClipRules( entry.Contents ) )
+				world.GetOrAddComponent<MapClipRules>();
 			var child = new GameObject( false, $"r2_inline_contents_{entry.Contents:x8}" )
 			{
 				Parent = owner,

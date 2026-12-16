@@ -41,7 +41,14 @@ internal sealed partial class RespawnAssets
 	/// Whether a material is an atmosphere effect card: the unlit, distance-faded godrays, dust and haze sheets
 	/// (shader sets "uberUnlit...Adf..."). They're left out of maps; they don't hold up outside the game's renderer.
 	/// </summary>
-	public bool IsEffectCard( Material material ) => material?.Name is { } name && _effectCards.ContainsKey( name );
+	public bool IsEffectCard( Material material )
+	{
+		if ( material?.Name is not { } name ) return false;
+		if ( _effectCards.ContainsKey( name ) ) return true;
+		// Variants and copies keep the shader feature but have their own resource name.
+		return string.Equals( material.ShaderName, "shaders/source1/r2_model.shader", StringComparison.OrdinalIgnoreCase )
+			&& material.GetFeature( "F_R2_HIDDEN" ) != 0;
+	}
 
 	/// <summary>Whether a material was routed to the R2 water shader.</summary>
 	public bool IsWaterMaterial( Material material ) => material?.Name is { } name && _waterMaterials.ContainsKey( name );
@@ -264,7 +271,7 @@ internal sealed partial class RespawnAssets
 			RefreshModPaksForMap( null );
 			return;
 		}
-		_preferredPak = FindPakIndex( mapName );
+		_preferredPak = FindPreferredMapPakIndex( mapName );
 		_preferredCommonPak = mapName.StartsWith( "sp_", StringComparison.OrdinalIgnoreCase ) ? FindPakIndex( "common_sp" )
 			: mapName.StartsWith( "mp_", StringComparison.OrdinalIgnoreCase ) ? FindPakIndex( "common_mp" )
 			: -1;
@@ -275,7 +282,7 @@ internal sealed partial class RespawnAssets
 	{
 		if ( string.IsNullOrEmpty( mapName ) )
 			return;
-		var pak = FindPakIndex( mapName );
+		var pak = FindPreferredMapPakIndex( mapName );
 		if ( pak >= 0 && _preferredPak == pak )
 		{
 			_preferredPak = -1;
