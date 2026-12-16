@@ -36,11 +36,11 @@ struct PixelInput
 // Declare translucent/additive combos before pixel.slangh so its pass metadata sees them.
 StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
 StaticCombo( S_ADDITIVE, F_ADDITIVE, Sys( ALL ) );
+DynamicComboRule( Requires1( S_ADDITIVE, S_TRANSLUCENT ) );
 #define DEPTH_STATE_ALREADY_SET
 #define BLEND_MODE_ALREADY_SET
 #include "sbox/pixel.slangh"
 
-StaticCombo( S_DOUBLE_SIDED, F_DOUBLE_SIDED, Sys( ALL ) );
 StaticCombo( S_TEXTURE2_CUBE, F_TEXTURE2_CUBE, Sys( ALL ) );
 
 #if S_TRANSLUCENT || S_ADDITIVE
@@ -66,9 +66,7 @@ RenderState( DepthFunc, GREATER_EQUAL );
 	RenderState( DepthWriteEnable, true );
 #endif
 
-#if S_DOUBLE_SIDED
-	RenderState( CullMode, NONE );
-#endif
+RenderState( CullMode, F_DOUBLE_SIDED ? NONE : BACK );
 
 SamplerState g_sTexture < Filter( Anisotropic ); AddressU( WRAP ); AddressV( WRAP ); >;
 CreateInputTexture2D( Color, Srgb, 8, "None", "_color", "Layers", Default4( 1, 1, 1, 1 ) );
