@@ -255,14 +255,13 @@ partial class RespawnMapLoader
 			{
 				var bytes = new byte[stream.Length];
 				stream.ReadExactly( bytes );
-				texture = ReadFirstCubemapVtf( bytes, $"source1/{Host.Ident}/skies/skycube.vtex" );
+				texture = TrackTexture( ReadFirstCubemapVtf( bytes, $"source1/{Host.Ident}/skies/skycube.vtex" ) );
 			}
 		}
 
 		if ( texture is not { IsValid: true, IsError: false } )
 			return null;
 
-		_skyTexture = texture;
 		var material = Material.Create( $"source1/{Host.Ident}/skies/skycube.vmat", "shaders/sky.shader", false );
 		if ( material is not { IsValid: true } )
 			return null;

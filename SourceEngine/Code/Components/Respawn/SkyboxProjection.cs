@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace Source1;
 
 /// <summary>
@@ -8,13 +10,27 @@ namespace Source1;
 public sealed class RespawnSkyboxProjection : Component, Component.ExecuteInEditor, Component.DontExecuteOnServer
 {
 	private const float SkyProjectionNear = 0.001f;
+	private IReadOnlyCollection<SceneObject> _stampedObjects;
 
-	protected override void OnEnabled() => Apply();
+	private bool CanApply => !Application.IsHeadless && !Application.IsDedicatedServer && Scene.IsValid();
 
-	protected override void OnPreRender() => Apply();
+	protected override void OnEnabled()
+	{
+		_stampedObjects = null;
+		Apply();
+	}
+
+	protected override void OnPreRender()
+	{
+		// SceneWorld caches this collection until a SceneObject is added or removed, so a new one means renderers may have appeared.
+		if ( !CanApply || ReferenceEquals( _stampedObjects, Scene.SceneWorld.SceneObjects ) )
+			return;
+		Apply();
+	}
 
 	protected override void OnDisabled()
 	{
+		_stampedObjects = null;
 		if ( !Scene.IsValid() )
 			return;
 		ApplyToScene( 0f );
@@ -22,21 +38,31 @@ public sealed class RespawnSkyboxProjection : Component, Component.ExecuteInEdit
 
 	private void Apply()
 	{
-		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() )
+		if ( !CanApply )
 			return;
-		ApplyToScene( SkyProjectionNear );
+		var sceneObjects = Scene.SceneWorld.SceneObjects;
+		_stampedObjects = ApplyToScene( SkyProjectionNear ) ? sceneObjects : null;
 	}
 
-	private void ApplyToScene( float projectionNear )
+	private bool ApplyToScene( float projectionNear )
 	{
 		// SceneSkybox3D renders this SceneWorld from the main camera without binding this Scene's RenderAttributes,
-		// so push skybox projection onto every skybox ModelRenderer's SceneObject attributes directly.
+		// so push skybox projection onto every skybox ModelRenderer's SceneObject attributes once they exist.
 		Scene.RenderAttributes.Set( "R2SkyProjectionNear", projectionNear );
+		var anyRenderer = false;
+		var allReady = true;
 		foreach ( var renderer in Scene.GetAllComponents<ModelRenderer>() )
 		{
-			if ( !renderer.IsValid() || !renderer.SceneObject.IsValid() )
+			if ( !renderer.IsValid() )
 				continue;
+			anyRenderer = true;
+			if ( !renderer.SceneObject.IsValid() )
+			{
+				allReady = false;
+				continue;
+			}
 			renderer.SceneObject.Attributes.Set( "R2SkyProjectionNear", projectionNear );
 		}
+		return anyRenderer && allReady;
 	}
 }

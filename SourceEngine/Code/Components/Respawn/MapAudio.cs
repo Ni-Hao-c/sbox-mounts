@@ -34,7 +34,7 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		public GameObject Anchor;
 		public R2.MilesPlayer.Voices Voices;
 		public bool Keep;
-		public bool IsPlaying => Anchor.IsValid() && Voices is { Stopped: false };
+		public bool IsPlaying => Anchor.IsValid() && Voices is { IsActive: true };
 	}
 
 	private sealed class ZoneState
@@ -49,6 +49,7 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 	private readonly List<EmitterState> _emitters = [];
 	private readonly List<ZoneState> _zones = [];
 	private readonly List<(EmitterState State, float DistanceSquared)> _candidates = [];
+	private int _nextStartEmitter;
 
 	private RealTimeSince _sinceRefresh;
 	private string _activeSoundscape;
@@ -60,6 +61,7 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		StopAll();
 		_emitters.Clear();
 		_zones.Clear();
+		_nextStartEmitter = 0;
 		_restored = false;
 
 		var serializedEmitters = new SerializedEmitter[emitters?.Count ?? 0];
@@ -178,21 +180,25 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		for ( var i = 0; i < keepCount; i++ )
 			_candidates[i].State.Keep = true;
 
-		var startsRemaining = MaxStartsPerRefresh;
 		for ( var i = 0; i < _emitters.Count; i++ )
 		{
 			var state = _emitters[i];
-			if ( !state.Keep )
-			{
-				if ( state.IsPlaying || state.Anchor.IsValid() || state.Voices is not null )
-					StopEmitter( state );
-				continue;
-			}
+			if ( !state.Keep && (state.IsPlaying || state.Anchor.IsValid() || state.Voices is not null) )
+				StopEmitter( state );
+		}
 
-			if ( state.IsPlaying || startsRemaining <= 0 )
+		// Retries and replays share the start budget, so rotate through emitters instead of letting the first ones spend it every refresh.
+		var startCursor = _nextStartEmitter;
+		var startsRemaining = MaxStartsPerRefresh;
+		for ( var offset = 0; offset < _emitters.Count && startsRemaining > 0; offset++ )
+		{
+			var i = (startCursor + offset) % _emitters.Count;
+			var state = _emitters[i];
+			if ( !state.Keep || state.IsPlaying )
 				continue;
 
 			startsRemaining--;
+			_nextStartEmitter = (i + 1) % _emitters.Count;
 			StartEmitter( state, i );
 		}
 	}
@@ -246,7 +252,9 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		}
 
 		var nextSound = bestZone?.Definition.SoundName;
-		if ( string.Equals( nextSound, _activeSoundscape, StringComparison.OrdinalIgnoreCase ) )
+		var playing = _soundscapeVoices is { IsActive: true };
+		var unchanged = string.Equals( nextSound, _activeSoundscape, StringComparison.OrdinalIgnoreCase );
+		if ( unchanged && (nextSound is null || playing) )
 			return;
 
 		_soundscapeVoices?.Stop( SoundscapeStopFade );

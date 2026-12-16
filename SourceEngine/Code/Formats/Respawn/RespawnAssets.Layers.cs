@@ -19,30 +19,41 @@ internal sealed partial class RespawnAssets
 		if ( VmtFile.NormalizeShaderName( vmt.ShaderName ) != "unlittwotexture" )
 			return null;
 		var p = new VmtParameters( vmt.Root.Values, name );
-		if ( !p.Boolean( "$addlayers" ) )
-			return null;
+		var addLayers = p.Boolean( "$addlayers" );
 		if ( TryGetCachedMaterial( resourceName, out var cached ) )
 			return cached;
 		var material = Material.Create( resourceName, "shaders/source1/r2_layers.shader", anonymous: false );
 		var additive = p.Boolean( "$additive" );
-		material.SetFeature( "F_TRANSLUCENT", additive || p.Boolean( "$translucent" ) ? 1 : 0 );
+		var alpha = p.Boolean( "$noalphamod" ) ? 1f : Math.Clamp( p.Float( "$alpha", 1f ), 0f, 1f );
+		var translucent = additive || p.Boolean( "$translucent" ) || (!addLayers && alpha < 1f);
+		material.SetFeature( "F_TRANSLUCENT", translucent ? 1 : 0 );
 		material.SetFeature( "F_ADDITIVE", additive ? 1 : 0 );
 		material.SetFeature( "F_DOUBLE_SIDED", p.Boolean( "$nocull" ) ? 1 : 0 );
 		var colorTexture = LoadVpkTexture( p.String( "$basetexture" ), open, out _ );
 		material.Set( "g_tColor", colorTexture ?? Texture.White );
 		var secondTexture = LoadVpkTexture( p.String( "$texture2" ), open, out var cube );
 		material.SetFeature( "F_TEXTURE2_CUBE", cube ? 1 : 0 );
-		material.Set( cube ? "g_tTexture2Cube" : "g_tTexture2", secondTexture ?? Texture.Black );
+		material.Set( cube ? "g_tTexture2Cube" : "g_tTexture2", secondTexture ?? (addLayers ? Texture.Black : Texture.White) );
 		TrackMaterialTextures( material, new[] { colorTexture, secondTexture }.Where( t => t is not null ).ToArray() );
-		for ( var layer = 1; layer <= 2; layer++ )
+		material.Set( "g_flMultiplyLayers", addLayers ? 0f : 1f );
+		material.Set( "g_flAlpha", alpha );
+		if ( addLayers )
 		{
-			// VMT colours are gamma space; layer colours can be over 1 (the dome's sky is 2.2), so only the shape is converted.
-			var color = p.Vector( $"$layercolor{layer}", Vector3.One );
-			material.Set( $"g_vLayer{layer}Color", new Vector3( Linear( color.x ), Linear( color.y ), Linear( color.z ) ) * p.Float( $"$layeralpha{layer}", 1 ) );
-			var fresnel = p.Boolean( layer == 1 ? "$fresnel" : "$fresnel2" );
-			material.Set( $"g_vLayer{layer}Fresnel", fresnel
-				? new Vector3( p.Float( $"$fresnelsharpness{layer}", 1 ), p.Float( $"$fresnelinnerstrength{layer}", 1 ), p.Float( $"$fresnelouterstrength{layer}", 1 ) )
-				: new Vector3( 1, 1, 1 ) );
+			for ( var layer = 1; layer <= 2; layer++ )
+			{
+				// VMT colours are gamma space; layer colours can be over 1 (the dome's sky is 2.2), so only the shape is converted.
+				var color = p.Vector( $"$layercolor{layer}", Vector3.One );
+				material.Set( $"g_vLayer{layer}Color", new Vector3( Linear( color.x ), Linear( color.y ), Linear( color.z ) ) * p.Float( $"$layeralpha{layer}", 1 ) );
+				var fresnel = p.Boolean( layer == 1 ? "$fresnel" : "$fresnel2" );
+				material.Set( $"g_vLayer{layer}Fresnel", fresnel
+					? new Vector3( p.Float( $"$fresnelsharpness{layer}", 1 ), p.Float( $"$fresnelinnerstrength{layer}", 1 ), p.Float( $"$fresnelouterstrength{layer}", 1 ) )
+					: new Vector3( 1, 1, 1 ) );
+			}
+		}
+		else
+		{
+			var tint = p.Vector( "$color", Vector3.One ) * p.Vector( "$color2", Vector3.One );
+			material.Set( "g_vLayer1Color", new Vector3( Linear( tint.x ), Linear( tint.y ), Linear( tint.z ) ) );
 		}
 		_weakMaterials[resourceName] = new WeakReference<Material>( material );
 		return material;

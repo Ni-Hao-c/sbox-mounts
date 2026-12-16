@@ -26,7 +26,14 @@ internal static class RespawnWorldCollision
 		internal List<int> TricollTexData { get; } = [];
 	}
 
-	internal static IReadOnlyDictionary<uint, Group> Read( Func<int, byte[]> lump )
+	/// <summary>All collision-bearing models in an rBSP: model 0 is the world, the rest are inline brush models.</summary>
+	internal sealed class Map
+	{
+		internal required IReadOnlyDictionary<uint, Group> World { get; init; }
+		internal required IReadOnlyDictionary<int, IReadOnlyDictionary<uint, Group>> Inline { get; init; }
+	}
+
+	internal static Map Read( Func<int, byte[]> lump )
 	{
 		var grid = lump( Grid );
 		if ( grid.Length == 0 )
@@ -40,15 +47,18 @@ internal static class RespawnWorldCollision
 		}
 		if ( grid.Length != 28 ) throw new InvalidDataException( "Invalid CM grid size." );
 
+		var cells = Table( lump, Cells, CellSize );
+		var models = Table( lump, Models, ModelSize );
 		var sets = Table( lump, GeoSets, SetSize );
-		var end = WorldSetCount( grid, Table( lump, Cells, CellSize ), Table( lump, Models, ModelSize ), sets.Length / SetSize );
+		var worldSetCount = sets.Length / SetSize;
+		var end = WorldSetCount( grid, cells, models, worldSetCount );
 		var primitives = Table( lump, Primitives, 4 );
 		var contents = Table( lump, Contents, 4 );
 		var geometry = new Geometry( lump, I32( grid, 24 ) );
-		var groups = new Dictionary<uint, Group>();
-		var seen = new HashSet<(Kind, int, uint)>();
+		var world = new Dictionary<uint, Group>();
+		var worldSeen = new HashSet<(Kind, int, uint)>();
 
-		void Add( uint packed )
+		void Add( Dictionary<uint, Group> target, HashSet<(Kind, int, uint)> seen, uint packed )
 		{
 			var kind = (Kind)(packed >> 29);
 			if ( kind == Kind.StaticProp ) return;
@@ -56,7 +66,7 @@ internal static class RespawnWorldCollision
 			var index = Index( packed );
 			var mask = U32( Record( contents, packed & 0xff, 4, Contents ), 0 );
 			if ( !seen.Add( (kind, index, mask) ) ) return;
-			if ( !groups.TryGetValue( mask, out var output ) ) groups.Add( mask, output = new Group() );
+			if ( !target.TryGetValue( mask, out var output ) ) target.Add( mask, output = new Group() );
 			switch ( kind )
 			{
 				case Kind.Brush: output.BrushHulls.Add( geometry.ReadBrushHull( index ) ); break;
@@ -65,18 +75,39 @@ internal static class RespawnWorldCollision
 			}
 		}
 
-		for ( var i = 0; i < end; i++ )
+		void AddSets( Dictionary<uint, Group> target, HashSet<(Kind, int, uint)> seen, int firstSet, int setCount )
 		{
-			var count = U16( sets, i * SetSize + 2 );
-			if ( count == 0 ) continue;
-			var packed = U32( sets, i * SetSize + 4 );
-			if ( count == 1 ) { Add( packed ); continue; }
+			for ( var i = firstSet; i < firstSet + setCount; i++ )
+			{
+				var count = U16( sets, i * SetSize + 2 );
+				if ( count == 0 ) continue;
+				var packed = U32( sets, i * SetSize + 4 );
+				if ( count == 1 ) { Add( target, seen, packed ); continue; }
 
-			var first = Index( packed );
-			Range( first, count, primitives.Length / 4, Primitives );
-			for ( var p = first; p < first + count; p++ ) Add( U32( primitives, p * 4 ) );
+				var first = Index( packed );
+				Range( first, count, primitives.Length / 4, Primitives );
+				for ( var p = first; p < first + count; p++ ) Add( target, seen, U32( primitives, p * 4 ) );
+			}
 		}
-		return groups;
+
+		AddSets( world, worldSeen, 0, end );
+
+		// Each inline model owns one cell after the world XY grid; its sets reference the same CM primitives.
+		var inline = new Dictionary<int, IReadOnlyDictionary<uint, Group>>();
+		var modelCount = models.Length / ModelSize;
+		var xy = (int)((long)I32( grid, 12 ) * I32( grid, 16 ));
+		for ( var modelIndex = 1; modelIndex < modelCount; modelIndex++ )
+		{
+			var cell = cells.AsSpan( (xy + modelIndex) * CellSize );
+			var firstSet = U16( cell, 0 );
+			var setCount = U16( cell, 2 );
+			if ( setCount == 0 ) continue;
+			Range( firstSet, setCount, worldSetCount, GeoSets );
+			var groups = new Dictionary<uint, Group>();
+			AddSets( groups, new HashSet<(Kind, int, uint)>(), firstSet, setCount );
+			if ( groups.Count > 0 ) inline.Add( modelIndex, groups );
+		}
+		return new Map { World = world, Inline = inline };
 	}
 
 	// Model 0 owns the prefix before the first nonempty inline cell, including sets not referenced by the XY grid.
