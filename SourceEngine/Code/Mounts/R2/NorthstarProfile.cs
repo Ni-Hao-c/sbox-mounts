@@ -87,7 +87,7 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 		}
 
 		// Global mod VPKs first so per-map archives never shadow shared overrides, matching retail VPK ordering.
-		var mapScoped = new List<string>();
+		var mapScoped = new List<(string Archive, string Map)>();
 		foreach ( var root in ModRoots )
 		{
 			var (global, scoped) = ReadArchives( fs, $"{root}/vpk" );
@@ -95,14 +95,14 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 				yield return new( fs, archive, true, Include: IsAssetPath );
 			mapScoped.AddRange( scoped );
 		}
-		foreach ( var archive in mapScoped )
-			yield return new( fs, archive, true, Include: IsAssetPath );
+		foreach ( var (archive, map) in mapScoped )
+			yield return new( fs, archive, true, Include: IsAssetPath, Map: map );
 	}
 
-	private static (List<string> Global, List<string> MapScoped) ReadArchives( BaseFileSystem fs, string folder )
+	private static (List<string> Global, List<(string Archive, string Map)> MapScoped) ReadArchives( BaseFileSystem fs, string folder )
 	{
 		var global = new List<string>();
-		var mapScoped = new List<string>();
+		var mapScoped = new List<(string Archive, string Map)>();
 		try
 		{
 			using var config = ReadObject( fs, $"{folder}/vpk.json" );
@@ -112,9 +112,17 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 				var stem = file[VpkPrefix.Length..^VpkSuffix.Length];
 				var common = stem.Equals( "client_mp_common", StringComparison.OrdinalIgnoreCase ) || stem.Equals( "client_mp_northstar_common", StringComparison.OrdinalIgnoreCase );
 				var isPreload = config is not null && Declares( config, "Preload", file, stem );
-				var isMapOnly = config is not null && Declares( config, "MapOnly", file, stem );
+				string map = null;
+				var isMapOnly = config is not null && Declares( config, "MapOnly", file, stem, out map );
 				var isGlobal = config is null ? common : isPreload && !isMapOnly;
-				(isGlobal ? global : mapScoped).Add( $"{folder}/{file}" );
+				var archive = $"{folder}/{file}";
+				if ( isGlobal )
+				{
+					global.Add( archive );
+					continue;
+				}
+				if ( string.IsNullOrEmpty( map ) && isMapOnly ) map = InferMapName( stem );
+				mapScoped.Add( (archive, map) );
 			}
 		}
 		catch ( Exception e ) when ( e is IOException or InvalidDataException )
@@ -125,15 +133,31 @@ internal sealed class NorthstarProfile( IReadOnlyList<string> modRoots )
 		return (global, mapScoped);
 	}
 
-	private static bool Declares( JsonDocument config, string section, string file, string stem )
+	private static string InferMapName( string stem )
 	{
+		if ( stem.StartsWith( "client_", StringComparison.OrdinalIgnoreCase ) ) stem = stem["client_".Length..];
+		if ( stem.EndsWith( ".bsp", StringComparison.OrdinalIgnoreCase ) ) stem = stem[..^4];
+		return stem.Length > 0 ? stem : null;
+	}
+
+	private static bool Declares( JsonDocument config, string section, string file, string stem ) =>
+		Declares( config, section, file, stem, out _ );
+
+	private static bool Declares( JsonDocument config, string section, string file, string stem, out string map )
+	{
+		map = null;
 		if ( !config.RootElement.TryGetProperty( section, out var values ) ) return false;
 		if ( values.ValueKind != JsonValueKind.Object ) throw new InvalidDataException( $"vpk.json: expected an object for {section}." );
 		foreach ( var entry in values.EnumerateObject() )
 		{
 			if ( !entry.Name.Equals( file, StringComparison.OrdinalIgnoreCase ) && !entry.Name.Equals( stem, StringComparison.OrdinalIgnoreCase ) &&
 				!entry.Name.Equals( $"{stem}.bsp", StringComparison.OrdinalIgnoreCase ) ) continue;
-			return entry.Value.ValueKind == JsonValueKind.True || (section == "MapOnly" && entry.Value.ValueKind == JsonValueKind.String);
+			if ( entry.Value.ValueKind == JsonValueKind.String && section == "MapOnly" )
+			{
+				map = entry.Value.GetString();
+				return true;
+			}
+			return entry.Value.ValueKind == JsonValueKind.True;
 		}
 		return false;
 	}

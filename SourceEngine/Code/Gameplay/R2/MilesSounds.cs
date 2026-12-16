@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Source1.R2;
@@ -199,7 +200,26 @@ internal static class MilesPlayer
 	/// <summary>An event's started voices. Voices still decoding join it once they start, unless it's been stopped by then.</summary>
 	public sealed class Voices : List<Voice>
 	{
+		int _pending;
+
 		public bool Stopped { get; private set; }
+
+		/// <summary>Still playing, or waiting for a late voice to finish decoding. False once stopped, finished, or unable to start.</summary>
+		public bool IsActive
+		{
+			get
+			{
+				if ( Stopped ) return false;
+				if ( Interlocked.CompareExchange( ref _pending, 0, 0 ) > 0 ) return true;
+				foreach ( var voice in this )
+					if ( voice.Handle.IsValid() && !voice.Handle.Finished ) return true;
+				return false;
+			}
+		}
+
+		internal void AddPending() => Interlocked.Increment( ref _pending );
+
+		internal void CompletePending() => Interlocked.Decrement( ref _pending );
 
 		public void Stop( float fade = 0.05f )
 		{
@@ -450,30 +470,47 @@ internal static class MilesPlayer
 				continue;
 			}
 			var decoding = Decode( bank, source );
-			if ( decoding is { IsCompletedSuccessfully: true, Result: { Frames: > 0 } pcm } )
+			if ( decoding.IsCompleted )
 			{
-				RemoveStagedPcm( source );
-				var (file, duration) = CreateAndCacheFile( key, pcm );
-				Start( layer, source, file, duration );
+				if ( decoding is { IsCompletedSuccessfully: true, Result: { Frames: > 0 } pcm } )
+				{
+					RemoveStagedPcm( source );
+					var (file, duration) = CreateAndCacheFile( key, pcm );
+					Start( layer, source, file, duration );
+				}
 			}
 			// Its audio still decoding on the worker, as for an event's first play, it starts once that's in if it's soon: a line said
 			// once in a while (a titan's embark) would otherwise never be heard the first time.
-			else if ( !decoding.IsCompleted )
+			else
+			{
+				voices.AddPending();
 				Late( decoding, layer, source, key );
+			}
 		}
 		return voices;
 
 		async void Late( Task<BinkAudio.Pcm?> decoding, MilesBank.Layer layer, string source, FileKey key )
 		{
-			var until = RealTime.Now + LateWindow;
-			while ( !decoding.IsCompleted && RealTime.Now < until )
-				await GameTask.DelaySeconds( 0.02f );
-			if ( decoding is { IsCompletedSuccessfully: true, Result: { Frames: > 0 } pcm } && from.IsValid() && !voices.Stopped )
+			try
 			{
-				RemoveStagedPcm( source );
-				if ( !TryGetCachedFile( key, out var file, out var duration ) )
-					(file, duration) = CreateAndCacheFile( key, pcm );
-				Start( layer, source, file, duration );
+				var until = RealTime.Now + LateWindow;
+				while ( !voices.Stopped && !decoding.IsCompleted && RealTime.Now < until )
+					await GameTask.DelaySeconds( 0.02f );
+				if ( decoding is { IsCompletedSuccessfully: true, Result: { Frames: > 0 } pcm } && from.IsValid() && !voices.Stopped )
+				{
+					RemoveStagedPcm( source );
+					if ( !TryGetCachedFile( key, out var file, out var duration ) )
+						(file, duration) = CreateAndCacheFile( key, pcm );
+					Start( layer, source, file, duration );
+				}
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"MilesSound: late play failed for '{source}': {e.Message}" );
+			}
+			finally
+			{
+				voices.CompletePending();
 			}
 		}
 

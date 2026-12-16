@@ -12,6 +12,12 @@ namespace Source1;
 /// </summary>
 internal sealed partial class RespawnAssets
 {
+	private readonly record struct MaterialRenderState( bool IsDecal, bool Translucent, bool Additive, bool StraightAlpha, bool AlphaTest, bool DoubleSided );
+	private static readonly Lazy<Texture> flatNormal = new( () =>
+		Texture.Create( 1, 1 ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish() );
+	private static readonly ConcurrentDictionary<float, Texture> solids = new();
+	private static Texture FlatNormal => flatNormal.Value;
+
 	private static readonly uint Matl = RPakFile.FourCC( "matl" );
 	private static readonly uint Txtr = RPakFile.FourCC( "txtr" );
 	private static readonly uint Shds = RPakFile.FourCC( "shds" );
@@ -22,7 +28,7 @@ internal sealed partial class RespawnAssets
 	private readonly List<string> _paks = [];
 	private readonly string[] _pakFamilies = [];
 	private readonly bool[] _persistentPaks = [];
-	private readonly Dictionary<ulong, (int Pak, RPakFile.Asset Asset)> _assets = [];
+	private readonly ConcurrentDictionary<ulong, (int Pak, RPakFile.Asset Asset)> _assets = new();
 	// Common/UI assets stay strongly cached; map-specific materials and textures use weak references so switching maps frees VRAM.
 	private readonly ConcurrentDictionary<string, Material> _commonMaterials = new( StringComparer.OrdinalIgnoreCase );
 	private readonly ConcurrentDictionary<string, WeakReference<Material>> _weakMaterials = new( StringComparer.OrdinalIgnoreCase );
@@ -35,9 +41,16 @@ internal sealed partial class RespawnAssets
 	/// Whether a material is an atmosphere effect card: the unlit, distance-faded godrays, dust and haze sheets
 	/// (shader sets "uberUnlit...Adf..."). They're left out of maps; they don't hold up outside the game's renderer.
 	/// </summary>
-	public bool IsEffectCard( Material material ) => material?.Name is { } name && _effectCards.ContainsKey( name );
+	public bool IsEffectCard( Material material )
+	{
+		if ( material?.Name is not { } name ) return false;
+		if ( _effectCards.ContainsKey( name ) ) return true;
+		// Variants and copies keep the shader feature but have their own resource name.
+		return string.Equals( material.ShaderName, "shaders/source1/r2_model.shader", StringComparison.OrdinalIgnoreCase )
+			&& material.GetFeature( "F_R2_HIDDEN" ) != 0;
+	}
 
-	/// <summary>Whether a material was routed to the shared water/refract shader.</summary>
+	/// <summary>Whether a material was routed to the R2 water shader.</summary>
 	public bool IsWaterMaterial( Material material ) => material?.Name is { } name && _waterMaterials.ContainsKey( name );
 
 	public bool IsSlimeMaterial( string materialName ) =>
@@ -45,9 +58,12 @@ internal sealed partial class RespawnAssets
 	private const long MipCacheBudget = 256L * 1024 * 1024;
 	private const int HeadlessMaxTextureDimension = 1024;
 	private const int DefaultMaxTextureDimension = 2048;
-	private readonly ConcurrentDictionary<ulong, Texture> _commonTextures = new();
-	private readonly ConcurrentDictionary<ulong, WeakReference<Texture>> _weakTextures = new();
-	private readonly ConcurrentDictionary<ulong, byte> _missingTextures = new();
+	private readonly ConcurrentDictionary<ulong, ConcurrentDictionary<int, Texture>> _commonTextures = new();
+	private readonly ConcurrentDictionary<ulong, ConcurrentDictionary<int, WeakReference<Texture>>> _weakTextures = new();
+	private readonly ConcurrentDictionary<MissingTextureKey, byte> _missingTextures = new();
+	private readonly object _weakTextureCacheLock = new();
+
+	private readonly record struct MissingTextureKey( ulong Guid, int MaxDimension );
 	// Keeps textures bound to a Material (and copies made from it) alive as long as the Material is reachable.
 	private readonly ConditionalWeakTable<Material, Texture[]> _materialTextures = new();
 	private readonly ConcurrentDictionary<int, Lazy<PakData>> _extracted = new();
@@ -230,7 +246,9 @@ internal sealed partial class RespawnAssets
 		public long Bytes;
 	}
 
-	private bool IsPersistentPak( int index ) => (uint)index < _persistentPaks.Length && _persistentPaks[index];
+	private bool IsPersistentPak( int index ) =>
+		((uint)index < _persistentPaks.Length && _persistentPaks[index])
+		|| (index >= _paks.Count && index < _paks.Count + _globalModPakCount);
 
 	private int FindPakIndex( string family )
 	{
@@ -250,24 +268,27 @@ internal sealed partial class RespawnAssets
 		{
 			_preferredPak = -1;
 			_preferredCommonPak = -1;
+			RefreshModPaksForMap( null );
 			return;
 		}
-		_preferredPak = FindPakIndex( mapName );
+		_preferredPak = FindPreferredMapPakIndex( mapName );
 		_preferredCommonPak = mapName.StartsWith( "sp_", StringComparison.OrdinalIgnoreCase ) ? FindPakIndex( "common_sp" )
 			: mapName.StartsWith( "mp_", StringComparison.OrdinalIgnoreCase ) ? FindPakIndex( "common_mp" )
 			: -1;
+		RefreshModPaksForMap( mapName );
 	}
 
 	internal void ClearPreferredMap( string mapName )
 	{
 		if ( string.IsNullOrEmpty( mapName ) )
 			return;
-		var pak = FindPakIndex( mapName );
+		var pak = FindPreferredMapPakIndex( mapName );
 		if ( pak >= 0 && _preferredPak == pak )
 		{
 			_preferredPak = -1;
 			_preferredCommonPak = -1;
 		}
+		DeactivateModPaksForMap( mapName );
 	}
 
 	private bool TryResolveAsset( ulong guid, out int pakIndex, out RPakFile.Asset asset )
@@ -278,7 +299,7 @@ internal sealed partial class RespawnAssets
 			asset = default;
 			return false;
 		}
-		if ( IsPersistentPak( primary.Pak ) )
+		if ( IsPersistentPak( primary.Pak ) || primary.Pak >= _paks.Count )
 		{
 			pakIndex = primary.Pak;
 			asset = primary.Asset;
@@ -441,13 +462,25 @@ internal sealed partial class RespawnAssets
 
 	private void StoreMips( int index, PakMips pakMips )
 	{
-		_weakMips[index] = new WeakReference<PakMips>( pakMips );
 		lock ( _mipCacheLock )
 		{
-			if ( _strongMips.Remove( index, out var existing ) )
+			var existing = _strongMips.TryGetValue( index, out var entry )
+				? entry.Mips
+				: _weakMips.TryGetValue( index, out var weak ) && weak.TryGetTarget( out var weakMips ) ? weakMips : null;
+			if ( existing is not null && !ReferenceEquals( existing, pakMips ) )
 			{
-				_mipLru.Remove( existing.Node );
-				_strongMipBytes -= existing.Mips.Bytes;
+				foreach ( var (guid, bytes) in pakMips.ByGuid )
+				{
+					if ( existing.ByGuid.TryAdd( guid, bytes ) )
+						existing.Bytes += bytes.Length;
+				}
+				pakMips = existing;
+			}
+			_weakMips[index] = new WeakReference<PakMips>( pakMips );
+			if ( _strongMips.Remove( index, out var replaced ) )
+			{
+				_mipLru.Remove( replaced.Node );
+				_strongMipBytes -= replaced.Mips.Bytes;
 			}
 			if ( pakMips.Bytes <= 0 || pakMips.Bytes > MipCacheBudget )
 				return;
@@ -525,21 +558,18 @@ internal sealed partial class RespawnAssets
 
 	private void ReleaseTextureMip( int index, ulong guid )
 	{
-		PakMips pakMips = null;
 		lock ( _mipCacheLock )
 		{
+			PakMips pakMips = null;
 			if ( _strongMips.TryGetValue( index, out var entry ) )
 				pakMips = entry.Mips;
-		}
-		if ( pakMips is null && _weakMips.TryGetValue( index, out var weak ) )
-			weak.TryGetTarget( out pakMips );
-		if ( pakMips is null || !pakMips.ByGuid.TryRemove( guid, out var removed ) )
-			return;
+			if ( pakMips is null && _weakMips.TryGetValue( index, out var weak ) )
+				weak.TryGetTarget( out pakMips );
+			if ( pakMips is null || !pakMips.ByGuid.TryRemove( guid, out var removed ) )
+				return;
 
-		lock ( _mipCacheLock )
-		{
 			pakMips.Bytes -= removed.Length;
-			if ( _strongMips.TryGetValue( index, out var entry ) && ReferenceEquals( entry.Mips, pakMips ) )
+			if ( _strongMips.TryGetValue( index, out entry ) && ReferenceEquals( entry.Mips, pakMips ) )
 			{
 				_strongMipBytes -= removed.Length;
 				if ( pakMips.ByGuid.IsEmpty )
@@ -564,7 +594,7 @@ internal sealed partial class RespawnAssets
 
 	/// <summary>
 	/// Releases transient per-map caches: CPU mip cache, non-persistent (map) extracted RPak metadata, and dead weak entries.
-	/// Common and UI RPaks stay extracted across map switches.
+	/// Common, UI and global mod RPaks stay extracted across map switches.
 	/// </summary>
 	internal void ReleaseMapCache()
 	{
@@ -577,10 +607,18 @@ internal sealed partial class RespawnAssets
 				_weakMips.TryRemove( index, out _ );
 			}
 		}
-		foreach ( var (guid, weak) in _weakTextures )
+		lock ( _weakTextureCacheLock )
 		{
-			if ( !weak.TryGetTarget( out _ ) )
-				_weakTextures.TryRemove( new KeyValuePair<ulong, WeakReference<Texture>>( guid, weak ) );
+			foreach ( var (guid, weakByDimension) in _weakTextures )
+			{
+				foreach ( var (maxDimension, weak) in weakByDimension )
+				{
+					if ( !weak.TryGetTarget( out _ ) )
+						weakByDimension.TryRemove( new KeyValuePair<int, WeakReference<Texture>>( maxDimension, weak ) );
+				}
+				if ( weakByDimension.IsEmpty )
+					_weakTextures.TryRemove( new KeyValuePair<ulong, ConcurrentDictionary<int, WeakReference<Texture>>>( guid, weakByDimension ) );
+			}
 		}
 		foreach ( var (name, weak) in _weakMaterials )
 		{
@@ -659,17 +697,67 @@ internal sealed partial class RespawnAssets
 		return false;
 	}
 
-	private bool TryGetCachedTexture( ulong guid, out Texture texture )
+	private bool TryGetCachedTexture( ulong guid, int maxDimension, out Texture texture )
 	{
-		if ( _commonTextures.TryGetValue( guid, out texture ) && texture.IsValid )
+		var common = _commonTextures.GetValueOrDefault( guid );
+		var weakByDimension = _weakTextures.GetValueOrDefault( guid );
+		if ( common is not null && common.TryGetValue( maxDimension, out texture ) && texture.IsValid )
 			return true;
-		if ( _weakTextures.TryGetValue( guid, out var weak ) && weak.TryGetTarget( out texture ) && texture.IsValid )
-			return true;
+		if ( weakByDimension is not null )
+		{
+			lock ( _weakTextureCacheLock )
+			{
+				if ( weakByDimension.TryGetValue( maxDimension, out var exactWeak ) && exactWeak.TryGetTarget( out texture ) && texture.IsValid )
+					return true;
+			}
+		}
+		if ( common is not null )
+		{
+			foreach ( var (cap, candidate) in common )
+			{
+				if ( cap >= maxDimension && candidate.IsValid )
+				{
+					texture = candidate;
+					return true;
+				}
+			}
+		}
+		if ( weakByDimension is not null )
+		{
+			lock ( _weakTextureCacheLock )
+			{
+				foreach ( var (cap, weak) in weakByDimension )
+				{
+					if ( cap >= maxDimension && weak.TryGetTarget( out texture ) && texture.IsValid )
+						return true;
+				}
+			}
+		}
 		texture = null;
 		return false;
 	}
 
-	private bool HasCachedTexture( ulong guid ) => TryGetCachedTexture( guid, out _ );
+	// True only when the texture is cached at full resolution, so Load and GetTextureMips keep permanent mips otherwise.
+	private bool HasCachedTexture( ulong guid )
+	{
+		var fullCap = MaxTextureDimension();
+		if ( _commonTextures.TryGetValue( guid, out var common ) )
+		{
+			foreach ( var (cap, texture) in common )
+				if ( cap >= fullCap && texture.IsValid )
+					return true;
+		}
+		if ( _weakTextures.TryGetValue( guid, out var weakByDimension ) )
+		{
+			lock ( _weakTextureCacheLock )
+			{
+				foreach ( var (cap, weak) in weakByDimension )
+					if ( cap >= fullCap && weak.TryGetTarget( out var texture ) && texture.IsValid )
+						return true;
+			}
+		}
+		return false;
+	}
 
 	private void TrackMaterialTextures( Material material, Texture[] textures )
 	{
@@ -720,7 +808,10 @@ internal sealed partial class RespawnAssets
 			return null;
 		var copy = baseMaterial.CreateCopy( copyResourceName );
 		if ( baseMaterial.Flags.IsTranslucent )
+		{
 			copy.Attributes.Set( "translucent", 1 );
+			copy.Attributes.Set( "DoNotCastShadows", 1 );
+		}
 		if ( IsWaterMaterial( baseMaterial ) )
 			copy.Attributes.Set( "bWantsFBCopyTexture", 1 );
 		if ( _materialTextures.TryGetValue( baseMaterial, out var textures ) )
@@ -736,8 +827,9 @@ internal sealed partial class RespawnAssets
 			return null;
 		var isWater = IsWaterMaterial( baseMaterial );
 		var needsWaterAlpha = isWater && _vcolaWaterMaterials.ContainsKey( baseMaterial.Name );
-		var isR2Model = string.Equals( baseMaterial.ShaderName, "shaders/source1/r2_model.shader", StringComparison.OrdinalIgnoreCase );
-		if ( !needsWaterAlpha && !isR2Model )
+		var isR2Surface = string.Equals( baseMaterial.ShaderName, "shaders/source1/r2_model.shader", StringComparison.OrdinalIgnoreCase )
+			|| string.Equals( baseMaterial.ShaderName, "shaders/source1/r2_decal.shader", StringComparison.OrdinalIgnoreCase );
+		if ( !needsWaterAlpha && !isR2Surface )
 			return baseMaterial;
 		var vcolResourceName = $"source1/r2/materials/vcol/{NormalizeName( name )}.vmat";
 		if ( TryGetCachedMaterial( vcolResourceName, out var cached ) )
@@ -748,7 +840,7 @@ internal sealed partial class RespawnAssets
 		if ( isWater )
 		{
 			_waterMaterials[copy.Name] = true;
-			copy.SetFeature( "F_SOURCE_VERTEX_ALPHA", 1 );
+			copy.SetFeature( "F_R2_VERTEX_ALPHA", 1 );
 		}
 		else
 		{
@@ -830,7 +922,6 @@ internal sealed partial class RespawnAssets
 		? []
 		: Regex.Matches( shaderSetName.Split( '_' )[0], "[A-Z][a-z0-9]*" ).Select( m => m.Value ).ToHashSet();
 
-
 	private static bool IsLiquidWaterMaterial( string name, string surfaceProp, HashSet<string> features, bool additive, bool alphaTest, bool hasOpacity )
 	{
 		if ( surfaceProp is null || !(surfaceProp.Equals( "water", StringComparison.OrdinalIgnoreCase ) || surfaceProp.Equals( "slime", StringComparison.OrdinalIgnoreCase )) )
@@ -853,32 +944,27 @@ internal sealed partial class RespawnAssets
 		var shaderSetName = GetShaderSetName( guid );
 		var features = ParseShaderFeatures( shaderSetName );
 		var (rawHandles, textures) = GetMaterialTextureSlots( guid );
-		if ( TryResolveAsset( guid, out var headerPak, out _ )
-			&& Extract( headerPak ).MaterialHeaders.TryGetValue( guid, out var header ) )
+		var hasOpacityTexture = textures.Any( t => t.Name.EndsWith( "_opa", StringComparison.OrdinalIgnoreCase ) );
+		var hasRenderState = TryReadRenderState( guid, features, out var renderState );
+		if ( hasRenderState )
 		{
-			var state = header.AsSpan()[0x50..0x70];
-			var blend = BinaryPrimitives.ReadUInt32LittleEndian( state );
-			var rasterizer = BinaryPrimitives.ReadUInt16LittleEndian( state[0x16..] );
-			var hasOpacity = textures.Any( t => t.Name.EndsWith( "_opa", StringComparison.OrdinalIgnoreCase ) );
-			var translucent = (blend & 2) != 0;
-			const int BlendOne = 2;
-			var additive = translucent && ((blend >> 7) & 31) + 1 == BlendOne;
-			var alphaTest = hasOpacity || (BinaryPrimitives.ReadUInt32LittleEndian( header.AsSpan()[0xC0..] ) & 0x10) != 0;
-			var doubleSided = (rasterizer & 0b110) == 0b010;
-
 			var surfaceProp = GetSurfaceProp( guid );
 			if ( string.Equals( surfaceProp, "slime", StringComparison.OrdinalIgnoreCase ) )
 				_slimeMaterials[NormalizeName( name )] = true;
-			if ( IsLiquidWaterMaterial( name, surfaceProp, features, additive, alphaTest, hasOpacity ) )
-				return CreateWaterMaterial( guid, name, surfaceProp, resourceName, textures, features, translucent, doubleSided );
+			if ( !renderState.IsDecal && IsLiquidWaterMaterial( name, surfaceProp, features, renderState.Additive, renderState.AlphaTest, hasOpacityTexture ) )
+				return CreateWaterMaterial( guid, name, surfaceProp, resourceName, textures, features, renderState.Translucent, renderState.DoubleSided );
 		}
 
-		var material = Material.Create( resourceName, "shaders/source1/r2_model.shader", anonymous: false );
+		var isEffectCard = features.Contains( "Unlit" ) && features.Contains( "Adf" );
+		var isDecal = hasRenderState && renderState.IsDecal && !isEffectCard;
+		var shaderPath = isDecal ? "shaders/source1/r2_decal.shader" : "shaders/source1/r2_model.shader";
+		var material = Material.Create( resourceName, shaderPath, anonymous: false );
+
 		var boundSlots = new Dictionary<string, int>();
 		var boundTextures = new List<Texture>();
 		var hasEmul = features.Contains( "Emul" );
 		var hasEmit = features.Contains( "Emit" );
-		var isLayered = features.Contains( "Lyr" );
+		var isLayered = !isDecal && features.Contains( "Lyr" );
 		var isLayeredOpacity = features.Contains( "Lyrtrans" );
 		bool HasBaseSuffix( string suffix ) => textures.Any( t =>
 			t.HandleIndex <= OpacitySlot
@@ -916,34 +1002,43 @@ internal sealed partial class RespawnAssets
 				attribute = "g_tColor";
 			if ( attribute is null || boundSlots.ContainsKey( attribute ) )
 				continue;
-			if ( LoadTexture( texture ) is not { } loaded )
+			if ( LoadTexture( texture, MaxTextureDimensionForSlot( attribute ) ) is not { } loaded )
 				continue;
 			boundSlots.Add( attribute, handleIndex );
 			material.Set( attribute, loaded );
 			boundTextures.Add( loaded );
 		}
-		foreach ( var attribute in new[] { "g_tNormal", "g_tNormal2" } )
-			if ( !boundSlots.ContainsKey( attribute ) )
-				material.Set( attribute, FlatNormal );
-		foreach ( var (attribute, value) in new[] { ("g_tGloss", 0.3f), ("g_tGloss2", 0.3f), ("g_tSpecular", 0.04f), ("g_tSpecular2", 0.04f),
-			("g_tEmissive", 0f), ("g_tLayerBlend", 0f) } )
+		if ( !boundSlots.ContainsKey( "g_tNormal" ) )
+			material.Set( "g_tNormal", FlatNormal );
+		if ( !isDecal && !boundSlots.ContainsKey( "g_tNormal2" ) )
+			material.Set( "g_tNormal2", FlatNormal );
+		foreach ( var (attribute, value) in new[] { ("g_tGloss", 0.3f), ("g_tSpecular", 0.04f), ("g_tEmissive", 0f), ("g_tLayerBlend", 0f) } )
 			if ( !boundSlots.ContainsKey( attribute ) )
 				material.Set( attribute, value == 0 ? Texture.Black : SolidTexture( value ) );
-		foreach ( var attribute in new[] { "g_tColor", "g_tColor2", "g_tOcclusion", "g_tCavity", "g_tOpacity", "g_tEmissiveMultiply" } )
+		if ( !isDecal )
+		{
+			foreach ( var (attribute, value) in new[] { ("g_tGloss2", 0.3f), ("g_tSpecular2", 0.04f) } )
+				if ( !boundSlots.ContainsKey( attribute ) )
+					material.Set( attribute, SolidTexture( value ) );
+			if ( !boundSlots.ContainsKey( "g_tColor2" ) )
+				material.Set( "g_tColor2", Texture.White );
+		}
+		foreach ( var attribute in new[] { "g_tColor", "g_tOcclusion", "g_tCavity", "g_tOpacity", "g_tEmissiveMultiply" } )
 			if ( !boundSlots.ContainsKey( attribute ) )
 				material.Set( attribute, Texture.White );
 		if ( boundSlots.ContainsKey( "g_tEmissiveMultiply" ) )
 			material.Set( "g_flR2EmissiveMultiply", 1f );
+		var hasBoundOpacity = boundSlots.ContainsKey( "g_tOpacity" );
 		material.Set( "g_flR2HasNormal", boundSlots.ContainsKey( "g_tNormal" ) ? 1f : 0f );
 		material.Set( "g_flR2HasGloss", boundSlots.ContainsKey( "g_tGloss" ) ? 1f : 0f );
 		material.Set( "g_flR2HasSpecular", boundSlots.ContainsKey( "g_tSpecular" ) ? 1f : 0f );
-		material.Set( "g_flR2HasOpacity", boundSlots.ContainsKey( "g_tOpacity" ) ? 1f : 0f );
+		material.Set( "g_flR2HasOpacity", hasBoundOpacity ? 1f : 0f );
 		material.Set( "g_flR2HasEmissive", boundSlots.ContainsKey( "g_tEmissive" ) ? 1f : 0f );
 		material.Set( "g_flR2HasOcclusion", boundSlots.ContainsKey( "g_tOcclusion" ) ? 1f : 0f );
 		material.Set( "g_flR2HasCavity", boundSlots.ContainsKey( "g_tCavity" ) ? 1f : 0f );
 		material.Set( "g_flR2HasUvTransform", 0f );
 		TrackMaterialTextures( material, boundTextures.ToArray() );
-		ApplyRenderState( material, guid, boundSlots.ContainsKey( "g_tOpacity" ) );
+		ApplyRenderState( material, hasRenderState, renderState, hasBoundOpacity, isDecal );
 		ApplyShaderFeatures( material, guid, shaderSetName, features, rawHandles, boundSlots );
 		return material;
 	}
@@ -952,7 +1047,7 @@ internal sealed partial class RespawnAssets
 		IReadOnlyList<(int HandleIndex, ulong Guid, string Name)> textures, HashSet<string> features, bool translucent, bool doubleSided )
 	{
 		var normalized = NormalizeName( name );
-		var material = Material.Create( resourceName, "shaders/source1/water.shader", anonymous: false );
+		var material = Material.Create( resourceName, "shaders/source1/r2_water.shader", anonymous: false );
 		_waterMaterials[material.Name] = true;
 		if ( features.Contains( "Vcola" ) )
 			_vcolaWaterMaterials[material.Name] = true;
@@ -960,10 +1055,9 @@ internal sealed partial class RespawnAssets
 		// set them before Model.Builder bakes mesh/SceneObject render pass flags.
 		material.Attributes.Set( "translucent", 1 );
 		material.Attributes.Set( "bWantsFBCopyTexture", 1 );
-		material.SetFeature( "F_SOURCE_WATER", 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", doubleSided ? 1 : 0 );
-		// Base material defaults F_SOURCE_VERTEX_ALPHA=0; models with embedded VVC enable it on their vcol variant.
-		material.SetFeature( "F_SOURCE_VERTEX_ALPHA", 0 );
+		// Base material defaults F_R2_VERTEX_ALPHA=0; models with embedded VVC enable it on their vcol variant.
+		material.SetFeature( "F_R2_VERTEX_ALPHA", 0 );
 
 		Texture tintTexture = null;
 		Texture normal1 = null;
@@ -989,14 +1083,13 @@ internal sealed partial class RespawnAssets
 		if ( normal1 is not null )
 		{
 			material.Set( "g_tNormal2", normal2 ?? normal1 );
-			material.Set( "g_flSourceHasNormal2", 1f );
+			material.Set( "g_flR2HasNormal2", 1f );
 		}
-		material.Set( "g_flSourceNormalReconstructZ", 1f );
 
 		if ( tintTexture is not null )
 		{
-			material.Set( "g_tSourceTint", tintTexture );
-			material.Set( "g_flSourceHasTint", 1f );
+			material.Set( "g_tColor", tintTexture );
+			material.Set( "g_flR2HasColor", 1f );
 		}
 		var waterTextures = new List<Texture>( 3 );
 		if ( tintTexture is not null ) waterTextures.Add( tintTexture );
@@ -1029,8 +1122,8 @@ internal sealed partial class RespawnAssets
 				var ty = F( 12 );
 				if ( sx * sx + sy * sy > 1e-6f && tx * tx + ty * ty > 1e-6f )
 				{
-					material.Set( "g_vSourceNormalTransformU", new Vector3( sx, sy, 0 ) );
-					material.Set( "g_vSourceNormalTransformV", new Vector3( tx, ty, 0 ) );
+					material.Set( "g_vR2NormalTransformU", new Vector3( sx, sy, 0 ) );
+					material.Set( "g_vR2NormalTransformV", new Vector3( tx, ty, 0 ) );
 				}
 			}
 			if ( features.Any( f => f.StartsWith( "Uv1", StringComparison.Ordinal ) && f.Contains( 'a' ) ) )
@@ -1068,16 +1161,14 @@ internal sealed partial class RespawnAssets
 				? new Vector3( 0.025f, 0.055f, 0.045f )
 				: new Vector3( 0.025f, 0.068f, 0.075f );
 
-		material.Set( "g_vSourceNormalLayerScroll", new Vector4( scroll1.x, scroll1.y, scroll2.x, scroll2.y ) );
-		material.Set( "g_vSourceRefractTint", refractTint );
-		material.Set( "g_vSourceFogColor", waterColor );
-		material.Set( "g_flSourceWaterAbsorption", absorption );
-		material.Set( "g_flSourceAlpha", alpha );
-		material.Set( "g_flSourceRefractAmount", isFrozenOrCard ? 0.04f : 0.03f );
-		material.Set( "g_flSourceSceneReflection", 1f );
-		material.Set( "g_flSourceFresnel", 1f );
-		material.Set( "g_flSourceReflectAmount", 0.92f );
-		material.Set( "g_vSourceReflectTint", Vector3.One );
+		material.Set( "g_vR2NormalLayerScroll", new Vector4( scroll1.x, scroll1.y, scroll2.x, scroll2.y ) );
+		material.Set( "g_vR2RefractTint", refractTint );
+		material.Set( "g_vR2WaterColor", waterColor );
+		material.Set( "g_flR2WaterAbsorption", absorption );
+		material.Set( "g_flR2Alpha", alpha );
+		material.Set( "g_flR2RefractAmount", isFrozenOrCard ? 0.04f : 0.03f );
+		material.Set( "g_flR2ReflectAmount", 0.92f );
+		material.Set( "g_vR2ReflectTint", Vector3.One );
 		return material;
 	}
 
@@ -1094,25 +1185,36 @@ internal sealed partial class RespawnAssets
 		if ( name is null || constants is null )
 			return;
 		float F( int offset ) => BinaryPrimitives.ReadSingleLittleEndian( constants.AsSpan( offset ) );
-		material.Set( "g_vR2AlbedoTint", new Vector4( F( 96 ), F( 100 ), F( 104 ), F( 108 ) ) );
+
+		// Unlit + Adf shader sets are atmosphere effect cards (godrays, dust, haze); hide them.
 		if ( features.Contains( "Unlit" ) && features.Contains( "Adf" ) )
 		{
 			_effectCards[material.Name] = true;
+			material.SetFeature( "F_TRANSLUCENT", 0 );
+			material.SetFeature( "F_ADDITIVE", 0 );
 			material.SetFeature( "F_ALPHA_TEST", 0 );
 			material.SetFeature( "F_R2_HIDDEN", 1 );
+			material.Attributes.Set( "translucent", 1 );
+			material.Attributes.Set( "DoNotCastShadows", 1 );
 		}
+
+		material.Set( "g_vR2AlbedoTint", new Vector4( F( 96 ), F( 100 ), F( 104 ), F( 108 ) ) );
 		if ( features.Contains( "Unlit" ) )
 			material.Set( "g_flR2Unlit", 1f );
 		if ( features.Contains( "Emit" ) )
-			material.Set( "g_vR2EmissiveTint", new Vector4( F( 160 ), F( 164 ), F( 168 ), F( 128 ) > 0 ? 1 : 0 ) );
+			material.Set( "g_vR2EmissiveTint", new Vector4( F( 160 ), F( 164 ), F( 168 ), F( 128 ) > 0f ? 1f : 0f ) );
 		if ( features.Contains( "Aef" ) )
-			material.Set( "g_vR2AlphaEdgeFade", new Vector4( F( 116 ), F( 120 ), F( 124 ), 1 ) );
+			material.Set( "g_vR2AlphaEdgeFade", new Vector4( F( 116 ), F( 120 ), F( 124 ), 1f ) );
 		if ( features.Contains( "Adf" ) )
-			material.Set( "g_vR2AlphaDistanceFade", new Vector3( F( 144 ), F( 148 ), 1 ) );
+			material.Set( "g_vR2AlphaDistanceFade", new Vector3( F( 144 ), F( 148 ), 1f ) );
 		if ( features.Contains( "Opam" ) )
 			material.Set( "g_flUseColorAlpha", 1f );
-		if ( features.Contains( "Cut" ) && F( 152 ) is > 0 and <= 1 )
-			material.Set( "g_flR2AlphaReference", F( 152 ) );
+		if ( features.Contains( "Cut" ) )
+		{
+			var alphaReference = F( 152 );
+			if ( alphaReference > 0f && alphaReference <= 1f )
+				material.Set( "g_flR2AlphaReference", alphaReference );
+		}
 		if ( features.Contains( "Lyr" ) && boundSlots.ContainsKey( "g_tColor2" ) )
 		{
 			material.Set( "g_flR2Layered", 1f );
@@ -1139,18 +1241,21 @@ internal sealed partial class RespawnAssets
 			var rotScale = new Vector4( F( offset ), F( offset + 4 ), F( offset + 8 ), F( offset + 12 ) );
 			var tx = F( offset + 16 );
 			var ty = F( offset + 20 );
-			static bool IsValidUvValue( float v ) => float.IsFinite( v ) && MathF.Abs( v ) <= 1_000_000f;
 			if ( !IsValidUvValue( rotScale.x ) || !IsValidUvValue( rotScale.y )
 				|| !IsValidUvValue( rotScale.z ) || !IsValidUvValue( rotScale.w )
 				|| !IsValidUvValue( tx ) || !IsValidUvValue( ty ) )
 				return;
+
 			var isIdentity = rotScale == new Vector4( 1f, 0f, 0f, 1f ) && tx == 0f && ty == 0f;
 			if ( !hasPrefix && isIdentity )
 				return;
+
 			var animated = features.Any( f => f.StartsWith( prefix ) && f.Contains( 'a' ) );
 			material.Set( "g_flR2HasUvTransform", 1f );
 			material.Set( rotScaleAttr, rotScale );
 			material.Set( translateAttr, new Vector3( tx, ty, animated ? 1 : 0 ) );
+
+			static bool IsValidUvValue( float v ) => float.IsFinite( v ) && MathF.Abs( v ) <= 1_000_000f;
 		}
 	}
 
@@ -1163,6 +1268,12 @@ internal sealed partial class RespawnAssets
 		if ( channels.Length != rawHandles.Count )
 			return;
 
+		material.Set( "g_vR2SurfaceUvChannels", new Vector4(
+			ChannelOf( "g_tColor" ), ChannelOf( "g_tNormal" ), ChannelOf( "g_tGloss" ), ChannelOf( "g_tSpecular" ) ) );
+		material.Set( "g_vR2AuxUvChannels", new Vector4(
+			ChannelOf( "g_tOcclusion" ), ChannelOf( "g_tCavity" ), ChannelOf( "g_tEmissive" ), ChannelOf( "g_tOpacity" ) ) );
+		material.Set( "g_flR2EmissiveMultiplyUvChannel", ChannelOf( "g_tEmissiveMultiply" ) );
+
 		// Emul (t17) sits immediately after _ilm (t4) in the shader set's UV selector order.
 		static int ChannelOrder( int handleIndex ) => handleIndex == EmissiveMultiplySlot ? 9 : handleIndex * 2;
 		float ChannelOf( string attribute )
@@ -1173,34 +1284,64 @@ internal sealed partial class RespawnAssets
 			var slotOrderIndex = rawHandles.Count( candidate => ChannelOrder( candidate ) < order );
 			return slotOrderIndex < channels.Length ? channels[slotOrderIndex] - '0' : -1f;
 		}
-
-		material.Set( "g_vR2SurfaceUvChannels", new Vector4(
-			ChannelOf( "g_tColor" ), ChannelOf( "g_tNormal" ), ChannelOf( "g_tGloss" ), ChannelOf( "g_tSpecular" ) ) );
-		material.Set( "g_vR2AuxUvChannels", new Vector4(
-			ChannelOf( "g_tOcclusion" ), ChannelOf( "g_tCavity" ), ChannelOf( "g_tEmissive" ), ChannelOf( "g_tOpacity" ) ) );
-		material.Set( "g_flR2EmissiveMultiplyUvChannel", ChannelOf( "g_tEmissiveMultiply" ) );
 	}
 
 	/// <summary>
-	/// Blending, alpha testing and culling from the material's first D3D state (at 0x50): a blend word per render target
-	/// (bit 1 enables it; bits 2-6 and 7-11 are the source and destination D3D11_BLEND values minus one), depth flags, raster flags.
+	/// Reads blending, alpha testing, culling and decal preset bits from the material's D3D states (0x50 and 0x70): a blend
+	/// word per render target (bit 1 enables it; bits 2-6 and 7-11 are D3D11_BLEND src/dst minus one) and raster flags.
 	/// </summary>
-	private void ApplyRenderState( Material material, ulong guid, bool hasOpacity )
+	private bool TryReadRenderState( ulong guid, HashSet<string> features, out MaterialRenderState result )
 	{
-		if ( !TryResolveAsset( guid, out var pak, out _ ) || !Extract( pak ).MaterialHeaders.TryGetValue( guid, out var header ) )
+		result = default;
+		if ( !TryResolveAsset( guid, out var pakIndex, out _ )
+			|| !Extract( pakIndex ).MaterialHeaders.TryGetValue( guid, out var header ) )
+			return false;
+
+		const uint BlendEnabledBit = 2;
+		const uint BlendOne = 2;
+		const uint BlendSourceAlpha = 5;
+		const int DecalPresetMask = 0x70;
+		const int DecalPreset = 0x10;
+		const int CullModeMask = 0b110;
+		const int CullModeNone = 0b010;
+		const uint AlphaTestFlag = 0x10;
+
+		var firstState = header.AsSpan( 0x50, 0x20 );
+		var secondState = header.AsSpan( 0x70, 0x20 );
+		var firstBlend = BinaryPrimitives.ReadUInt32LittleEndian( firstState );
+		var secondBlend = BinaryPrimitives.ReadUInt32LittleEndian( secondState );
+		var blend = (firstBlend & BlendEnabledBit) != 0 ? firstBlend : secondBlend;
+		var firstRasterizer = BinaryPrimitives.ReadUInt16LittleEndian( firstState[0x16..] );
+		var secondRasterizer = BinaryPrimitives.ReadUInt16LittleEndian( secondState[0x16..] );
+
+		var isDecal = (firstRasterizer & DecalPresetMask) == DecalPreset || (secondRasterizer & DecalPresetMask) == DecalPreset;
+		var doubleSided = (firstRasterizer & CullModeMask) == CullModeNone || (secondRasterizer & CullModeMask) == CullModeNone;
+		var translucent = (blend & BlendEnabledBit) != 0;
+		var sourceBlend = ((blend >> 2) & 0x1F) + 1;
+		var destBlend = ((blend >> 7) & 0x1F) + 1;
+		var additive = translucent && destBlend == BlendOne;
+		var straightAlpha = translucent && !additive && sourceBlend == BlendSourceAlpha;
+		var alphaTest = (BinaryPrimitives.ReadUInt32LittleEndian( header.AsSpan( 0xC0 ) ) & AlphaTestFlag) != 0
+			|| features.Contains( "Cut" );
+
+		result = new MaterialRenderState( isDecal, translucent, additive, straightAlpha, alphaTest, doubleSided );
+		return true;
+	}
+
+	private static void ApplyRenderState( Material material, bool hasRenderState, MaterialRenderState renderState, bool hasOpacity, bool isDecal )
+	{
+		if ( !hasRenderState )
 			return;
-		var state = header.AsSpan()[0x50..0x70];
-		var blend = BinaryPrimitives.ReadUInt32LittleEndian( state );
-		var rasterizer = BinaryPrimitives.ReadUInt16LittleEndian( state[0x16..] );
-		// Bit 0x10 of the header's flags at 0xC0 marks alpha-tested materials (foliage, grilles, vista cards); their mask is the colour alpha
-		// unless the material binds an _opa texture.
-		var alphaTest = hasOpacity || (BinaryPrimitives.ReadUInt32LittleEndian( header.AsSpan()[0xC0..] ) & 0x10) != 0;
-		const int One = 2;
-		if ( (blend & 2) != 0 )
+
+		var alphaTest = renderState.AlphaTest || hasOpacity;
+		if ( renderState.Translucent )
 		{
-			var additive = ((blend >> 7) & 31) + 1 == One;
-			material.SetFeature( additive ? "F_ADDITIVE" : "F_TRANSLUCENT", 1 );
+			var feature = renderState.Additive
+				? "F_ADDITIVE"
+				: isDecal && renderState.StraightAlpha ? "F_ALPHA_BLEND" : "F_TRANSLUCENT";
+			material.SetFeature( feature, 1 );
 			material.Attributes.Set( "translucent", 1 );
+			material.Attributes.Set( "DoNotCastShadows", 1 );
 			if ( !hasOpacity )
 				material.Set( "g_flUseColorAlpha", 1f );
 		}
@@ -1210,41 +1351,48 @@ internal sealed partial class RespawnAssets
 			if ( !hasOpacity )
 				material.Set( "g_flUseColorAlpha", 1f );
 		}
-		if ( (rasterizer & 0b110) == 0b010 )
+		if ( renderState.DoubleSided )
 			material.SetFeature( "F_DOUBLE_SIDED", 1 );
-		// Raster bit 0x10 is the decals' depth bias: set on every decal, poster and painted line, never on what they lie on.
-		if ( (rasterizer & 0x10) != 0 )
-			material.SetFeature( "F_R2_DECAL", 1 );
 	}
 
-	private static Texture flatNormal;
-	private static Texture FlatNormal => flatNormal ??= Texture.Create( 1, 1 ).WithData( new byte[] { 128, 128, 255, 255 } ).Finish();
-	private static readonly ConcurrentDictionary<float, Texture> solids = new();
 	private static Texture SolidTexture( float value ) => solids.GetOrAdd( value, v =>
 	{
-		var b = (byte)Math.Round( v * 255 );
-		return Texture.Create( 1, 1 ).WithData( new byte[] { b, b, b, 255 } ).Finish();
+		var b = (byte)Math.Round( v * 255f );
+		return Texture.Create( 1, 1, ImageFormat.RGBA8888 ).WithData( new byte[] { b, b, b, 255 } ).Finish();
 	} );
 
-	public Texture LoadTexture( ulong guid )
+	public Texture LoadTexture( ulong guid ) => LoadTexture( guid, MaxTextureDimension() );
+
+	private Texture LoadTexture( ulong guid, int maxDimension )
 	{
-		if ( TryGetCachedTexture( guid, out var cached ) )
+		if ( TryGetCachedTexture( guid, maxDimension, out var cached ) )
 			return cached;
-		if ( _missingTextures.ContainsKey( guid ) )
+		var missingKey = new MissingTextureKey( guid, maxDimension );
+		if ( _missingTextures.ContainsKey( missingKey ) )
 			return null;
 		if ( !TryResolveAsset( guid, out var pakIndex, out var asset ) || asset.Type != Txtr )
 			return null;
-		var texture = CreateTexture( guid, pakIndex, asset );
+		var texture = CreateTexture( guid, pakIndex, asset, maxDimension );
 		if ( texture is null )
 		{
-			_missingTextures.TryAdd( guid, 0 );
+			_missingTextures.TryAdd( missingKey, 0 );
 			return null;
 		}
 		if ( IsPersistentPak( pakIndex ) )
-			_commonTextures[guid] = texture;
+		{
+			var common = _commonTextures.GetOrAdd( guid, _ => new ConcurrentDictionary<int, Texture>() );
+			common[maxDimension] = texture;
+		}
 		else
-			_weakTextures[guid] = new WeakReference<Texture>( texture );
-		ReleaseTextureMip( pakIndex, guid );
+		{
+			lock ( _weakTextureCacheLock )
+			{
+				var weak = _weakTextures.GetOrAdd( guid, _ => new ConcurrentDictionary<int, WeakReference<Texture>>() );
+				weak[maxDimension] = new WeakReference<Texture>( texture );
+			}
+		}
+		if ( maxDimension >= MaxTextureDimension() )
+			ReleaseTextureMip( pakIndex, guid );
 		return texture;
 	}
 
@@ -1269,20 +1417,35 @@ internal sealed partial class RespawnAssets
 			return HeadlessMaxTextureDimension;
 		return Application.RenderSettings?.TextureQuality switch
 		{
-			TextureQuality.Low => 1024,
-			TextureQuality.Medium => 2048,
-			TextureQuality.High => 4096,
-			TextureQuality.Ultra => int.MaxValue,
+			TextureQuality.Low => 512,
+			TextureQuality.Medium => 1024,
+			TextureQuality.High => 2048,
+			TextureQuality.Ultra => 4096,
 			_ => DefaultMaxTextureDimension
 		};
 	}
 
-	/// <summary>
-	/// Texture v8: mips are stored smallest first. Permanent mips sit in the asset's CPU page; streamed (largest) mips
-	/// in the starpak at the asset's stream offset. Each mip is padded to 16 bytes.
-	/// </summary>
-	private Texture CreateTexture( ulong guid, int pakIndex, RPakFile.Asset asset )
+	private static int MaxTextureDimensionForSlot( string attribute )
 	{
+		var maxDimension = MaxTextureDimension();
+		return attribute switch
+		{
+			"g_tNormal" or "g_tNormal2" => Math.Max( 256, maxDimension >> 1 ),
+			"g_tCavity" or "g_tGloss2" or "g_tOcclusion" or "g_tSpecular2" or "g_tGloss" or "g_tSpecular" or "g_tLayerBlend"
+				=> Math.Max( 256, Math.Min( 1024, maxDimension >> 2 ) ),
+			_ => maxDimension,
+		};
+	}
+
+	/// <summary>
+	/// Texture v8: mips are stored smallest first. Permanent mips sit in the asset's CPU page; streamed (largest) mips in the
+	/// starpak at the asset's stream offset. Each mip is padded to 16 bytes.
+	/// </summary>
+	private Texture CreateTexture( ulong guid, int pakIndex, RPakFile.Asset asset, int maxDimension = 0 )
+	{
+		if ( maxDimension <= 0 )
+			maxDimension = MaxTextureDimension();
+
 		var pak = Extract( pakIndex );
 		if ( !pak.Textures.TryGetValue( guid, out var texture ) || TextureLayout.Read( texture.Header ) is not { } layout )
 		{
@@ -1311,10 +1474,12 @@ internal sealed partial class RespawnAssets
 			}
 		}
 
-		var maxDimension = MaxTextureDimension();
 		// Cap the largest mip uploaded so 2K/4K StarPak textures follow the player's TextureQuality setting.
-		while ( first + 1 < total && Math.Max( Math.Max( 1, width >> first ), Math.Max( 1, height >> first ) ) > maxDimension )
+		while ( first + 1 < total
+			&& Math.Max( Math.Max( 1, width >> first ), Math.Max( 1, height >> first ) ) > maxDimension )
+		{
 			first++;
+		}
 		if ( first >= streamedCount )
 			starpak = null;
 

@@ -19,6 +19,8 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 	private const float EmitterStopFade = 0.5f;
 	private const float SoundscapeStopFade = 1.0f;
 	private const float SoundscapeVolumeScale = 0.6f;
+	private const float FailedEmitterRetryCooldown = 30f;
+	private const float FailedSoundscapeRetryCooldown = 10f;
 
 	public readonly record struct Emitter( string SoundName, Vector3 Position, float Radius, float Volume );
 	public readonly record struct SoundscapeZone( string SoundName, Vector3 Position, float Radius );
@@ -33,8 +35,9 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		public float StopDistanceSquared;
 		public GameObject Anchor;
 		public R2.MilesPlayer.Voices Voices;
+		public float NextRetryAt;
 		public bool Keep;
-		public bool IsPlaying => Anchor.IsValid() && Voices is { Stopped: false };
+		public bool IsPlaying => Anchor.IsValid() && Voices is { IsActive: true };
 	}
 
 	private sealed class ZoneState
@@ -49,10 +52,12 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 	private readonly List<EmitterState> _emitters = [];
 	private readonly List<ZoneState> _zones = [];
 	private readonly List<(EmitterState State, float DistanceSquared)> _candidates = [];
+	private int _nextStartEmitter;
 
 	private RealTimeSince _sinceRefresh;
 	private string _activeSoundscape;
 	private R2.MilesPlayer.Voices _soundscapeVoices;
+	private float _soundscapeRetryAt;
 	private bool _restored;
 
 	internal void Configure( IReadOnlyList<Emitter> emitters, IReadOnlyList<SoundscapeZone> zones )
@@ -60,6 +65,7 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		StopAll();
 		_emitters.Clear();
 		_zones.Clear();
+		_nextStartEmitter = 0;
 		_restored = false;
 
 		var serializedEmitters = new SerializedEmitter[emitters?.Count ?? 0];
@@ -178,50 +184,68 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		for ( var i = 0; i < keepCount; i++ )
 			_candidates[i].State.Keep = true;
 
-		var startsRemaining = MaxStartsPerRefresh;
 		for ( var i = 0; i < _emitters.Count; i++ )
 		{
 			var state = _emitters[i];
-			if ( !state.Keep )
-			{
-				if ( state.IsPlaying || state.Anchor.IsValid() || state.Voices is not null )
-					StopEmitter( state );
-				continue;
-			}
+			if ( !state.Keep && (state.IsPlaying || state.Anchor.IsValid() || state.Voices is not null) )
+				StopEmitter( state );
+		}
 
-			if ( state.IsPlaying || startsRemaining <= 0 )
+		// Retries and replays share the start budget, so rotate through emitters instead of letting the first ones spend it every refresh.
+		var startCursor = _nextStartEmitter;
+		var startsRemaining = MaxStartsPerRefresh;
+		for ( var offset = 0; offset < _emitters.Count && startsRemaining > 0; offset++ )
+		{
+			var i = (startCursor + offset) % _emitters.Count;
+			var state = _emitters[i];
+			if ( !state.Keep || state.IsPlaying || RealTime.Now < state.NextRetryAt )
 				continue;
 
 			startsRemaining--;
+			_nextStartEmitter = (i + 1) % _emitters.Count;
 			StartEmitter( state, i );
 		}
 	}
 
 	private void StartEmitter( EmitterState state, int index )
 	{
-		StopEmitter( state );
-		var anchor = new GameObject( GameObject, true, $"r2_ambient_{index}" )
+		StopEmitterVoices( state );
+		if ( !state.Anchor.IsValid() )
 		{
-			Flags = GameObjectFlags.NotSaved | GameObjectFlags.Hidden,
-			NetworkMode = NetworkMode.Never,
-			WorldPosition = state.Definition.Position,
-		};
-		state.Anchor = anchor;
+			state.Anchor = new GameObject( GameObject, true, $"r2_ambient_{index}" )
+			{
+				Flags = GameObjectFlags.NotSaved | GameObjectFlags.Hidden,
+				NetworkMode = NetworkMode.Never,
+				WorldPosition = state.Definition.Position,
+			};
+		}
+
 		state.Voices = R2.MilesPlayer.Play(
 			state.Definition.SoundName,
-			anchor,
+			state.Anchor,
 			world: true,
 			volumeScale: state.Definition.Volume,
 			captions: false );
+
+		if ( state.Voices is not { IsActive: true } )
+		{
+			StopEmitter( state );
+			state.NextRetryAt = RealTime.Now + FailedEmitterRetryCooldown;
+		}
 	}
 
 	private static void StopEmitter( EmitterState state )
 	{
-		state.Voices?.Stop( EmitterStopFade );
-		state.Voices = null;
+		StopEmitterVoices( state );
 		if ( state.Anchor.IsValid() )
 			state.Anchor.Destroy();
 		state.Anchor = null;
+	}
+
+	private static void StopEmitterVoices( EmitterState state )
+	{
+		state.Voices?.Stop( EmitterStopFade );
+		state.Voices = null;
 	}
 
 	private void UpdateSoundscapes( Vector3 listener )
@@ -246,31 +270,48 @@ public sealed class RespawnMapAudio : Component, Component.DontExecuteOnServer
 		}
 
 		var nextSound = bestZone?.Definition.SoundName;
-		if ( string.Equals( nextSound, _activeSoundscape, StringComparison.OrdinalIgnoreCase ) )
-			return;
+		var playing = _soundscapeVoices is { IsActive: true };
+		var unchanged = string.Equals( nextSound, _activeSoundscape, StringComparison.OrdinalIgnoreCase );
+		if ( unchanged )
+		{
+			if ( nextSound is null || playing || RealTime.Now < _soundscapeRetryAt )
+				return;
+		}
 
 		_soundscapeVoices?.Stop( SoundscapeStopFade );
 		_soundscapeVoices = null;
-		_activeSoundscape = nextSound;
 
-		if ( !string.IsNullOrEmpty( nextSound ) )
+		if ( !unchanged )
 		{
-			_soundscapeVoices = R2.MilesPlayer.Play(
-				nextSound,
-				GameObject,
-				world: false,
-				volumeScale: SoundscapeVolumeScale,
-				captions: false );
+			_activeSoundscape = nextSound;
+			_soundscapeRetryAt = 0f;
 		}
+
+		if ( string.IsNullOrEmpty( nextSound ) )
+			return;
+
+		_soundscapeVoices = R2.MilesPlayer.Play(
+			nextSound,
+			GameObject,
+			world: false,
+			volumeScale: SoundscapeVolumeScale,
+			captions: false );
+
+		if ( _soundscapeVoices is not { IsActive: true } )
+			_soundscapeRetryAt = RealTime.Now + FailedSoundscapeRetryCooldown;
 	}
 
 	private void StopAll()
 	{
 		foreach ( var state in _emitters )
+		{
 			StopEmitter( state );
+			state.NextRetryAt = 0f;
+		}
 
 		_soundscapeVoices?.Stop( SoundscapeStopFade );
 		_soundscapeVoices = null;
 		_activeSoundscape = null;
+		_soundscapeRetryAt = 0f;
 	}
 }

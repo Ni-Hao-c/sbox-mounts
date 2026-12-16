@@ -27,6 +27,10 @@ internal sealed partial class MdlFile
 	public (int Offset, int Size) EmbeddedVvd { get; private set; }
 	public (int Offset, int Size) EmbeddedVvc { get; private set; }
 	public (int Offset, int Size) EmbeddedPhy { get; private set; }
+	public float DefaultFadeDistance { get; private set; }
+
+	/// <summary>Authored Respawn studio collision contents, interpreted by R2 collision rules.</summary>
+	public uint Contents => unchecked((uint)_header.Contents);
 
 	internal static int PeekVersion( Stream stream )
 	{
@@ -96,6 +100,7 @@ internal sealed partial class MdlFile
 			NumAllowedRootLods = data[0x166],
 			VertAnimFixedPointScale = Single( data, 0x174 ),
 		};
+		DefaultFadeDistance = Single( data, 0x168 );
 		IlluminationAttachment = I( 0x188 );
 		EmbeddedVtx = (I( 0x1AC ), I( 0x1BC ));
 		EmbeddedVvd = (I( 0x1B0 ), I( 0x1C0 ));

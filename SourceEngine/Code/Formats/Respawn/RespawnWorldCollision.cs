@@ -26,7 +26,14 @@ internal static class RespawnWorldCollision
 		internal List<int> TricollTexData { get; } = [];
 	}
 
-	internal static IReadOnlyDictionary<uint, Group> Read( Func<int, byte[]> lump )
+	/// <summary>All collision-bearing models in an rBSP: model 0 is the world, the rest are inline brush models.</summary>
+	internal sealed class Map
+	{
+		internal required IReadOnlyDictionary<uint, Group> World { get; init; }
+		internal required IReadOnlyDictionary<int, IReadOnlyDictionary<uint, Group>> Inline { get; init; }
+	}
+
+	internal static Map Read( Func<int, byte[]> lump )
 	{
 		var grid = lump( Grid );
 		if ( grid.Length == 0 )
@@ -40,15 +47,18 @@ internal static class RespawnWorldCollision
 		}
 		if ( grid.Length != 28 ) throw new InvalidDataException( "Invalid CM grid size." );
 
+		var cells = Table( lump, Cells, CellSize );
+		var models = Table( lump, Models, ModelSize );
 		var sets = Table( lump, GeoSets, SetSize );
-		var end = WorldSetCount( grid, Table( lump, Cells, CellSize ), Table( lump, Models, ModelSize ), sets.Length / SetSize );
+		var totalSetCount = sets.Length / SetSize;
+		var inlineSets = ValidateCells( grid, cells, models, totalSetCount );
 		var primitives = Table( lump, Primitives, 4 );
 		var contents = Table( lump, Contents, 4 );
 		var geometry = new Geometry( lump, I32( grid, 24 ) );
-		var groups = new Dictionary<uint, Group>();
-		var seen = new HashSet<(Kind, int, uint)>();
+		var world = new Dictionary<uint, Group>();
+		var worldSeen = new HashSet<(Kind, int, uint)>();
 
-		void Add( uint packed )
+		void Add( Dictionary<uint, Group> target, HashSet<(Kind, int, uint)> seen, uint packed )
 		{
 			var kind = (Kind)(packed >> 29);
 			if ( kind == Kind.StaticProp ) return;
@@ -56,7 +66,7 @@ internal static class RespawnWorldCollision
 			var index = Index( packed );
 			var mask = U32( Record( contents, packed & 0xff, 4, Contents ), 0 );
 			if ( !seen.Add( (kind, index, mask) ) ) return;
-			if ( !groups.TryGetValue( mask, out var output ) ) groups.Add( mask, output = new Group() );
+			if ( !target.TryGetValue( mask, out var output ) ) target.Add( mask, output = new Group() );
 			switch ( kind )
 			{
 				case Kind.Brush: output.BrushHulls.Add( geometry.ReadBrushHull( index ) ); break;
@@ -65,22 +75,45 @@ internal static class RespawnWorldCollision
 			}
 		}
 
-		for ( var i = 0; i < end; i++ )
+		void AddSets( Dictionary<uint, Group> target, HashSet<(Kind, int, uint)> seen, int firstSet, int setCount )
 		{
-			var count = U16( sets, i * SetSize + 2 );
-			if ( count == 0 ) continue;
-			var packed = U32( sets, i * SetSize + 4 );
-			if ( count == 1 ) { Add( packed ); continue; }
+			for ( var i = firstSet; i < firstSet + setCount; i++ )
+			{
+				var count = U16( sets, i * SetSize + 2 );
+				if ( count == 0 ) continue;
+				var packed = U32( sets, i * SetSize + 4 );
+				if ( count == 1 ) { Add( target, seen, packed ); continue; }
 
-			var first = Index( packed );
-			Range( first, count, primitives.Length / 4, Primitives );
-			for ( var p = first; p < first + count; p++ ) Add( U32( primitives, p * 4 ) );
+				var first = Index( packed );
+				Range( first, count, primitives.Length / 4, Primitives );
+				for ( var p = first; p < first + count; p++ ) Add( target, seen, U32( primitives, p * 4 ) );
+			}
 		}
-		return groups;
+
+		// Model 0 owns every geoset not claimed by an inline model cell, including patched world cells appended after inline sets.
+		for ( var i = 0; i < totalSetCount; i++ )
+			if ( !inlineSets[i] ) AddSets( world, worldSeen, i, 1 );
+
+		// Each inline model owns one cell after the world XY grid; its sets reference the same CM primitives.
+		var inline = new Dictionary<int, IReadOnlyDictionary<uint, Group>>();
+		var modelCount = models.Length / ModelSize;
+		var xy = (int)((long)I32( grid, 12 ) * I32( grid, 16 ));
+		for ( var modelIndex = 1; modelIndex < modelCount; modelIndex++ )
+		{
+			var cell = cells.AsSpan( (xy + modelIndex) * CellSize );
+			var firstSet = U16( cell, 0 );
+			var setCount = U16( cell, 2 );
+			if ( setCount == 0 ) continue;
+			var groups = new Dictionary<uint, Group>();
+			AddSets( groups, new HashSet<(Kind, int, uint)>(), firstSet, setCount );
+			if ( groups.Count > 0 ) inline.Add( modelIndex, groups );
+		}
+		return new Map { World = world, Inline = inline };
 	}
 
-	// Model 0 owns the prefix before the first nonempty inline cell, including sets not referenced by the XY grid.
-	private static int WorldSetCount( byte[] grid, byte[] cells, byte[] models, int setCount )
+	// Validates all cell ranges and marks geosets owned by inline models so world cells (including sets
+	// appended after inline models in community-patched BSPs) never overlap inline model geosets.
+	private static bool[] ValidateCells( byte[] grid, byte[] cells, byte[] models, int setCount )
 	{
 		var width = I32( grid, 12 );
 		var height = I32( grid, 16 );
@@ -90,7 +123,7 @@ internal static class RespawnWorldCollision
 			throw new InvalidDataException( "CM cell count does not match grid and models." );
 		if ( setCount == 0 ) throw new InvalidDataException( "Missing CM geosets." );
 
-		var end = setCount;
+		var inlineSets = new bool[setCount];
 		var cellCount = cells.Length / CellSize;
 		for ( var i = (int)xy + 1; i < cellCount; i++ )
 		{
@@ -98,15 +131,18 @@ internal static class RespawnWorldCollision
 			var count = U16( cells, i * CellSize + 2 );
 			if ( count == 0 ) continue;
 			Range( start, count, setCount, GeoSets );
-			if ( end == setCount ) end = start;
-			if ( start < end ) throw new InvalidDataException( "Inline CM cell overlaps world geosets." );
+			Array.Fill( inlineSets, true, start, count );
 		}
 		for ( var i = 0; i <= xy; i++ )
 		{
+			var start = U16( cells, i * CellSize );
 			var count = U16( cells, i * CellSize + 2 );
-			if ( count != 0 ) Range( U16( cells, i * CellSize ), count, end, GeoSets );
+			if ( count == 0 ) continue;
+			Range( start, count, setCount, GeoSets );
+			for ( var s = start; s < start + count; s++ )
+				if ( inlineSets[s] ) throw new InvalidDataException( "World CM cell overlaps inline model geosets." );
 		}
-		return end;
+		return inlineSets;
 	}
 
 	private sealed class Geometry( Func<int, byte[]> lump, int firstBrushPlane )
@@ -219,8 +255,10 @@ internal static class RespawnWorldCollision
 		{
 			if ( sideProperties.Length == 0 || texDataCount == 0 || bestSide < 0 ) return -1;
 			var sideBase = (long)brushIndex * 6 + firstPlaneOffset;
-			Range( sideBase, sideCount, sideProperties.Length / 2, BrushSideProperties );
-			var raw = U16( sideProperties, (int)(sideBase + bestSide) * 2 );
+			var entryIndex = sideBase + bestSide;
+			// Community-patched BSPs can append brush plane offsets without extending optional CM_BRUSH_SIDE_PROPERTIES.
+			if ( sideBase < 0 || entryIndex < 0 || entryIndex >= sideProperties.Length / 2 ) return -1;
+			var raw = U16( sideProperties, (int)entryIndex * 2 );
 			if ( (raw & BrushSideAmbiguousMask) != 0 ) return -1;
 			var candidate = raw & BrushSideTexDataMask;
 			return candidate < texDataCount ? candidate : -1;

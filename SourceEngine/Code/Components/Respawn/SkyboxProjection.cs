@@ -9,34 +9,22 @@ public sealed class RespawnSkyboxProjection : Component, Component.ExecuteInEdit
 {
 	private const float SkyProjectionNear = 0.001f;
 
-	protected override void OnEnabled() => Apply();
+	private bool CanApply => !Application.IsHeadless && !Application.IsDedicatedServer && Scene.IsValid() && Scene.SceneWorld.IsValid();
 
-	protected override void OnPreRender() => Apply();
+	protected override void OnEnabled()
+	{
+		if ( !CanApply )
+			return;
+		// Kept on the scene rather than stamped per skybox ModelRenderer: setting SceneObject.Attributes disqualifies
+		// every object from Borealis GPU-driven Resident culling, and r2_model.shader (ISurface) does not read
+		// R2SkyProjectionNear.
+		Scene.RenderAttributes.Set( "R2SkyProjectionNear", SkyProjectionNear );
+	}
 
 	protected override void OnDisabled()
 	{
-		if ( !Scene.IsValid() )
+		if ( !Scene.IsValid() || !Scene.SceneWorld.IsValid() )
 			return;
-		ApplyToScene( 0f );
-	}
-
-	private void Apply()
-	{
-		if ( Application.IsHeadless || Application.IsDedicatedServer || !Scene.IsValid() )
-			return;
-		ApplyToScene( SkyProjectionNear );
-	}
-
-	private void ApplyToScene( float projectionNear )
-	{
-		// SceneSkybox3D renders this SceneWorld from the main camera without binding this Scene's RenderAttributes,
-		// so push skybox projection onto every skybox ModelRenderer's SceneObject attributes directly.
-		Scene.RenderAttributes.Set( "R2SkyProjectionNear", projectionNear );
-		foreach ( var renderer in Scene.GetAllComponents<ModelRenderer>() )
-		{
-			if ( !renderer.IsValid() || !renderer.SceneObject.IsValid() )
-				continue;
-			renderer.SceneObject.Attributes.Set( "R2SkyProjectionNear", projectionNear );
-		}
+		Scene.RenderAttributes.Set( "R2SkyProjectionNear", 0f );
 	}
 }
